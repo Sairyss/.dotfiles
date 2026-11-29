@@ -3,8 +3,10 @@
 
 Prints every television channel as one JSON object {name: channel}, for the
 `tv` mod of the herdr app (mods/tv). A channel is its TOML file as parsed, plus
-`_custom` (true when it comes from cable/custom). Same-named channels: the one
-in cable/custom wins, as in tv. Directory: --dir, else $TELEVISION_CONFIG, else
+`_group` (the name of the subfolder of cable it comes from, e.g. "custom" or
+"atlassian": ours, while `tv update-channels` puts the defaults straight into
+cable, so those have none) and `_custom` (true when there is a group). Same-named
+channels: ours win, as in tv. Directory: --dir, else $TELEVISION_CONFIG, else
 ${XDG_CONFIG_HOME:-$HOME/.config}/television.
 Needs python3 >= 3.11 (tomllib). A file that fails to parse is skipped and
 named on stderr.
@@ -31,11 +33,12 @@ def main(argv):
         for n in names:
             if n.endswith(".toml"):
                 path = os.path.join(root, n)
-                custom = "custom" in os.path.relpath(path, cable).split(os.sep)[:-1]
-                files.append((custom, path))
+                parts = os.path.relpath(path, cable).split(os.sep)
+                group = parts[0] if len(parts) > 1 else ""
+                files.append((bool(group), group, path))
     channels = {}
     # custom last, so it replaces a default of the same name
-    for custom, path in sorted(files):
+    for custom, group, path in sorted(files):
         try:
             with open(path, "rb") as f:
                 data = tomllib.load(f)
@@ -46,6 +49,7 @@ def main(argv):
         name = (meta.get("name") if isinstance(meta, dict) else None) or os.path.splitext(os.path.basename(path))[0]
         name = str(name)
         data["_custom"] = custom
+        data["_group"] = group
         channels[name] = data
     json.dump(channels, sys.stdout, separators=(",", ":"), default=str)  # default: TOML dates
 

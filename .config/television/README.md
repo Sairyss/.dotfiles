@@ -11,14 +11,15 @@ this directory.
 | `config.toml` | Global settings: theme, keybindings, UI |
 | `themes/` | Our own themes (`theme` in `config.toml` picks one) |
 | `cable/` | Default channels, downloaded by `tv update-channels` |
-| `cable/custom/` | Our own channels |
+| `cable/<folder>/` | Our own channels, one folder per group (`custom/`, ...) |
 | `scripts/` | One script per feature, named after the channel that uses it |
 | `scripts/lib/` | Sourceable libraries (functions only) |
 
-`tv` reads `cable/` recursively, so `cable/custom/` needs no configuration.
-When two channels have the same name, the one in `custom/` is used (seen in
-tests, not documented by television). New channels of ours go in `custom/`, so
-an `update-channels` never mixes with them.
+`tv` reads `cable/` recursively, so the folders under it need no
+configuration. When two channels have the same name, the one in a folder is
+used (seen in tests, not documented by television). New channels of ours go in
+a folder (`custom/` or a group of their own), so an `update-channels` never
+mixes with them.
 
 ## Shared code
 
@@ -57,8 +58,9 @@ Before copying a block between scripts, check whether it belongs in a library.
 - **Channels that start commands use `herdr-run`** (see the
   herdr-task-runner plugin's README). `herdr-run --work-dir DIR` without a
   command only goes to the directory.
-- **The `channels` channel** previews the channel's file from `cable/custom`
-  first, then from `cable`. Keep that order if the directories change again.
+- **The `channels` channel** previews the channel's file from the
+  folders under `cable` first, then from `cable` itself. Keep that order if
+  the directories change again.
 
 ## Checking a change
 

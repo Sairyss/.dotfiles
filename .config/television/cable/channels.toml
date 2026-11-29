@@ -7,8 +7,8 @@ requirements = ["tv", "bat"]
 command = ["tv list-channels"]
 
 [preview]
-# our own channels are in cable/custom and win over a default of the same name
-command = '''d="${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/cable"; f="$d/custom/{}.toml"; [ -f "$f" ] || f="$d/{}.toml"; bat -pn --color always "$f"'''
+# our own channels are in the subfolders of cable (custom, atlassian, ...) and win over a default of the same name
+command = '''d="${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/cable"; f=; for x in "$d"/*/; do [ -f "$x{}.toml" ] && f="$x{}.toml" && break; done; [ -n "$f" ] || f="$d/{}.toml"; bat -pn --color always "$f"'''
 shell = "bash"
 
 [keybindings]

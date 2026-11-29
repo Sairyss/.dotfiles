@@ -1,0 +1,42 @@
+[metadata]
+name = "bitbucket-pipelines"
+description = "Your Bitbucket pipelines (ctrl-s: everybody's), with the steps and the failed log in the preview; enter opens one in the browser"
+requirements = ["curl", "jq"]
+
+[source]
+# Output format: build number<TAB>pipeline uuid<TAB>url<TAB>status<TAB>branch<TAB>"#number name · age"<TAB>label
+# Two sources, ctrl-s (cycle_sources) switches: the pipelines you started, then everybody's (the last 100 each).
+# Settings (repository, account, token) are those of herdr-app's bitbucket-pipelines mod, see the script.
+command = [
+  "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/bitbucket-pipelines list mine",
+  "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/bitbucket-pipelines list all",
+]
+display = "{split:\\t:6}"
+no_sort = true
+frecency = false
+# Used only by herdr-app's tv mod (see mods/README.md, "row decoration"): a status bar, the branch and a pill
+# in the colour of the pipeline's result, the pipeline's name and age dimmed after the branch
+color = "{split:\\t:3}"
+title = "{split:\\t:4}"
+detail = "{split:\\t:5}"
+badge = "{split:\\t:3}"
+
+[preview]
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/bitbucket-pipelines preview '{split:\\t:1}'"
+
+[ui.preview_panel]
+footer = "enter: open in browser  ^y: copy url  ^s: mine / all  ^r: reload"
+
+[keybindings]
+enter = "actions:open"
+ctrl-y = "actions:copy"
+
+[actions.open]
+description = "Open the pipeline in the browser"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/bitbucket-pipelines open '{split:\\t:2}'"
+mode = "execute"
+
+[actions.copy]
+description = "Copy the pipeline's URL to the clipboard"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/bitbucket-pipelines copy '{split:\\t:2}'"
+mode = "execute"

@@ -12,7 +12,8 @@
 // Row decoration, all optional `[source]` keys that tv ignores (templates as in `display`):
 //   color  a status word: a bar in front of the row (dotted, solid, outlined or low line, see shape()) and the
 //          text take its colour (modified amber, untracked cyan,
-//          new/staged/open green, deleted red, renamed purple, ignored dim; "" or "clean": none)
+//          new/staged/open/successful green, deleted/failed red, renamed purple, ignored/stopped dim,
+//          in_progress/pending amber, paused (a manual step waits) blue; "" or "clean": none)
 //   title  the bold part of the row, and detail: the dim part after it. They replace `display` on screen only:
 //          filtering and highlighting still use `display`, whose characters are mapped onto the two parts
 //   badge  a small pill at the right edge, in the status colour (e.g. "modified", "open")
@@ -284,6 +285,12 @@ function tone(t, word) {
   if (/^staged/.test(word)) return t.ansi2; // staged_new, staged_modified, staged_deleted: green
   if (/delet/.test(word)) return t.ansi1;
   if (/renam/.test(word)) return t.ansi5;
+  // pipelines: the result, or the state while it runs
+  if (/^success/.test(word)) return t.ansi2;
+  if (/fail|error|expired/.test(word)) return t.ansi1;
+  if (/stopped|cancel|halted/.test(word)) return t.dim;
+  if (/paused/.test(word)) return t.ansi4; // waiting for a manual step to be run: not running, blue
+  if (/progress|pending|running/.test(word)) return t.ansi3;
   if (/untracked/.test(word)) return t.ansi6; // apart from staged, which is green
   if (/new|staged|open/.test(word)) return t.ansi2;
   return t.ansi3; // modified, conflicted, ...
@@ -291,7 +298,7 @@ function tone(t, word) {
 
 // the shape of a status word's bar, like fff.nvim's signs plus one: dots (untracked, ignored), a low line
 // (deleted), an outline (a new file: staged_new), else a solid bar. The colour says staged or not.
-const shape = (word) => (/untracked|ignored/.test(word) ? "dots" : /delet/.test(word) ? "under" : /new/.test(word) ? "hollow" : "solid");
+const shape = (word) => (/untracked|ignored|progress|pending/.test(word) ? "dots" : /delet/.test(word) ? "under" : /new|paused/.test(word) ? "hollow" : "solid");
 
 // "ctrl-d" -> "^d", "enter" -> "⏎", for the key chips
 const pretty = (k) =>
@@ -364,7 +371,7 @@ export default class Tv extends View {
       const defs = JSON.parse(r.stdout);
       const list = Object.entries(defs)
         .filter(([name]) => name !== "channels") // tv's own channel switcher, this mod is that
-        .map(([name, def]) => ({ name, def, desc: def.metadata?.description ?? "", reqs: def.metadata?.requirements ?? [], custom: !!def._custom, missing: [] }));
+        .map(([name, def]) => ({ name, def, desc: def.metadata?.description ?? "", reqs: def.metadata?.requirements ?? [], custom: !!def._custom, group: String(def._group ?? ""), missing: [] }));
       const reqs = [...new Set(list.flatMap((c) => c.reqs.map((r) => (typeof r === "string" ? r : r.bin ?? r.name ?? ""))))].filter((r) => /^[\w.+-]+$/.test(r));
       if (reqs.length) {
         const r = await exec("sh", ["-c", 'for b; do command -v "$b" >/dev/null 2>&1 || printf "%s\\n" "$b"; done', "sh", ...reqs]);
@@ -693,7 +700,7 @@ export default class Tv extends View {
   }
 
   segs(t, text, pos, color) {
-    return segments(text, pos).map((s) => div().flex_none().when(!!color && !s.hit, (d) => d.text_color(color)).when(s.hit, (d) => d.text_color(t.match).font_semibold()).child(s.text));
+    return segments(text, pos).map((s) => div().flex_none().whitespace_nowrap().when(!!color && !s.hit, (d) => d.text_color(color)).when(s.hit, (d) => d.text_color(t.match).font_semibold()).child(s.text));
   }
 
   // The status bar in front of a row (always 5px wide, so the text lines up whatever the shape)
@@ -763,12 +770,12 @@ export default class Tv extends View {
     if (!rows.length) return v_flex().flex_1().min_w(0).p(16).child(div().text_size(12).text_color(this.error ? t.blocked : t.dim).child(this.error || (this.channels ? "No channel matches" : "Loading…")));
     return v_flex().flex_1().min_w(0).h(this.bodyH).child(this.windowed(t, "tv-channels", "scrollPx", rows.length, this.bodyH, ROW, (i) => {
       const r = rows[i], on = i === this.sel;
-      return h_flex().id(`tvc-${r.c.name}`).h(ROW).flex_none().px(10).gap(10).items_center().rounded(7).cursor_pointer()
+      return h_flex().id(`tvc-${r.c.name}`).h(ROW).flex_none().px(10).gap(10).items_center().rounded(7).overflow_hidden().cursor_pointer()
         .when(on, (e) => e.bg(t.selected)).hover((s) => s.bg(t.hover))
         .on_click((_e, cx) => (this.sel = i, this.openChannel(r.c, cx)))
         .child(h_flex().flex_none().w(170).overflow_hidden().text_size(13).text_color(r.c.missing.length ? t.dim : t.foreground).children(this.segs(t, r.c.name, r.pos)))
-        .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(r.c.desc))
-        .when(r.c.custom, (e) => e.child(div().flex_none().px(6).py(1).rounded(4).text_size(10).border_1().border_color(t.border).text_color(t.dim).child("custom")))
+        .child(h_flex().flex_1().min_w(0).h(ROW).items_center().overflow_hidden().child(div().flex_none().whitespace_nowrap().text_size(11.5).text_color(t.dim).child(String(r.c.desc).replace(/\s+/g, " ").slice(0, 160))))
+        .when(r.c.custom, (e) => e.child(div().flex_none().px(6).py(1).rounded(4).text_size(10).border_1().border_color(t.border).text_color(t.dim).child(r.c.group || "custom")))
         .when(r.c.missing.length > 0, (e) => e.child(div().flex_none().px(6).py(1).rounded(4).text_size(10).text_color(t.blocked).child("missing tool")));
     }));
   }

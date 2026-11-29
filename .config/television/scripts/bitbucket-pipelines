@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+# Usage: bitbucket-pipelines list [mine|all] | preview <pipeline-uuid> | open <url> | copy <url>
+# Your Bitbucket pipelines, newest first (the last 100 of the repository; `mine`, the default, keeps those you
+# started, `all` shows everybody's). `list` prints tab-separated: build number, uuid, url, status word,
+# branch, "#number name · age", a one-line label (see the channel for how the tv mod decorates them).
+# `preview` shows the steps of a pipeline and the tail of the first failed step's log. Read-only.
+# Settings are the ones of herdr-app's bitbucket-pipelines mod and are looked up the same way, nothing is stored
+# here: BITBUCKET_USER (account email), BITBUCKET_PIPELINES_TOKEN or BITBUCKET_TOKEN (an API token with the scopes
+# read:pipeline:bitbucket and read:user:bitbucket), BITBUCKET_REPO ("workspace/repo"), optional
+# BITBUCKET_PIPELINE_USERS (comma-separated account ids or uuids, default: the token's user). Each comes from the
+# environment, else from `secret-get NAME` ($SECRET_GET, else PATH, else ~/.config/.zsh/scripts/secret-get); the
+# optional BITBUCKET_PIPELINE_USERS only from the environment, as in the mod.
+# The token goes to curl on stdin (-K -), never on a command line.
+# Needs curl, jq, and xdg-open or open (open), wl-copy, xclip or pbcopy (copy).
+set -euo pipefail
+
+API=https://api.bitbucket.org/2.0
+die() { echo "bitbucket-pipelines: $*" >&2; exit 1; }
+usage() { echo "usage: bitbucket-pipelines list [mine|all] | preview <pipeline-uuid> | open <url> | copy <url>" >&2; exit 2; }
+
+# value of setting $1 from secret-get (silent when it has none); the caller has looked at the environment already
+keyring() {
+  local sg=${SECRET_GET:-}
+  [[ -n $sg ]] || sg=$(command -v secret-get || echo "${XDG_CONFIG_HOME:-$HOME/.config}/.zsh/scripts/secret-get")
+  [[ -x $sg ]] && "$sg" -q "$1" 2>/dev/null || true
+}
+# value of setting $1: the environment, else the keyring
+setting() { local v=${!1:-}; [[ -n $v ]] || v=$(keyring "$1"); printf '%s' "$v"; }
+
+load_settings() {
+  [[ -z ${repo:-} ]] || return 0
+  user=$(setting BITBUCKET_USER)
+  repo=$(setting BITBUCKET_REPO)
+  # the repository-specific token wins over the generic one; the keyring is only asked when the environment
+  # has neither (so a complete environment never reaches it)
+  token=${BITBUCKET_PIPELINES_TOKEN:-${BITBUCKET_TOKEN:-}}
+  if [[ -z $token ]]; then token=$(keyring BITBUCKET_PIPELINES_TOKEN); [[ -n $token ]] || token=$(keyring BITBUCKET_TOKEN); fi
+  [[ -n $user && -n $token ]] || die "set BITBUCKET_USER and BITBUCKET_TOKEN"
+  [[ $repo =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "set BITBUCKET_REPO (workspace/repo)"
+}
+
+# api URL: the body of a successful answer; the error text of a failed one
+api() {
+  local out code cred="$user:$token"
+  cred=${cred//\\/\\\\}; cred=${cred//\"/\\\"}
+  out=$(printf 'user = "%s"\n' "$cred" | curl -sSL -g --max-time 20 -K - -H "Accept: ${ACCEPT:-application/json}" -w '\n%{http_code}' "$1") \
+    || die "cannot reach Bitbucket"
+  code=${out##*$'\n'}
+  case $code in
+    2??) printf '%s' "${out%$'\n'*}" ;;
+    401) die "Bitbucket rejected the credentials" ;;
+    403) die "the token lacks a scope (read:pipeline:bitbucket, read:user:bitbucket) or access" ;;
+    404) die "repository or pipeline not found" ;;
+    *)   die "Bitbucket answered $code" ;;
+  esac
+}
+
+list() {
+  local mode=${1:-mine} who='[]' me
+  load_settings
+  if [[ $mode == mine ]]; then
+    who=$(jq -cn --arg s "${BITBUCKET_PIPELINE_USERS:-}" '$s | split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(. != ""))')
+    if [[ $who == '[]' ]]; then   # none given (or only blanks): the token's own user, as in the mod
+      me=$(api "$API/user")
+      who=$(jq -c '[.account_id, .uuid] | map(select(. != null))' <<<"$me")
+    fi
+  fi
+  api "$API/repositories/$repo/pipelines/?sort=-created_on&pagelen=100" | jq -r --arg repo "$repo" --arg mode "$mode" --argjson who "$who" '
+    def ago: try ((now - (sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | fromdateiso8601)) as $s
+      | if $s < 90 then "just now" elif $s < 5400 then "\(($s / 60) | round)m ago"
+        elif $s < 129600 then "\(($s / 3600) | round)h ago" else "\(($s / 86400) | round)d ago" end) catch "";
+    (.values // [])[]
+    | select($mode == "all" or ((.creator.account_id // "") as $a | (.creator.uuid // "") as $u | ($who | index($a)) != null or ($who | index($u)) != null))
+    # a pipeline waiting for someone to press the Run button of a manual step is IN_PROGRESS with stage PAUSED:
+    # its status is "paused", so it is not mistaken for one that is running
+    | (if .state.name == "COMPLETED" then (.state.result.name // "completed")
+       elif (.state.stage.name // "RUNNING") != "RUNNING" then .state.stage.name
+       else .state.name end | ascii_downcase) as $status
+    | (.target.ref_name // "(no branch)") as $ref
+    | ((.target.selector // {}) | if (.pattern // "") != "" and .pattern != "**" then .pattern else (.type // "") end) as $name
+    | (.created_on | ago) as $age
+    | [ (.build_number | tostring), .uuid, "https://bitbucket.org/\($repo)/pipelines/results/\(.build_number)", $status, $ref,
+        ("#\(.build_number) " + ([$name, $age] | map(select(. != "")) | join(" · "))),
+        ("#\(.build_number)  \($ref)  " + ([$name, $status, $age] | map(select(. != "")) | join("  "))) ]
+    | @tsv'
+}
+
+preview() {
+  local uuid=$1 p steps failed
+  load_settings
+  p=$(api "$API/repositories/$repo/pipelines/$uuid")
+  jq -r '"\u001b[1m#\(.build_number)  \(.target.ref_name // "(no branch)")\u001b[0m  \((.state.result.name // .state.stage.name // .state.name) | ascii_downcase)\n\((.target.commit.hash // "")[0:7])  \((.created_on // "")[0:19] | sub("T"; " "))  \(if .duration_in_seconds then "\(.duration_in_seconds)s" else "" end)\n"' <<<"$p"
+  # Bitbucket pages this list (10 by default, 100 at most): ask for the most and follow `next` for the rest
+  local url="$API/repositories/$repo/pipelines/$uuid/steps/?pagelen=100" page pages=0
+  steps='{"values":[]}'
+  while [[ -n $url && $pages -lt 10 ]]; do
+    page=$(api "$url")
+    steps=$(jq -c --argjson more "$page" '.values += ($more.values // [])' <<<"$steps")
+    url=$(jq -r '.next // empty' <<<"$page"); pages=$((pages + 1))
+    [[ -z $url || $url == "$API"/* ]] || break   # never send the credentials anywhere but the API
+  done
+  jq -r '(.values // [])[] | (.state.result.name // .state.name) as $r
+    | (if $r == "SUCCESSFUL" then "\u001b[32m✔\u001b[0m" elif ($r == "FAILED" or $r == "ERROR") then "\u001b[31m✘\u001b[0m" elif $r == "STOPPED" then "\u001b[2m■\u001b[0m" else "\u001b[33m●\u001b[0m" end)
+      + " \(.name)  \u001b[2m\($r | ascii_downcase)  \(if .duration_in_seconds then "\(.duration_in_seconds)s" else "" end)\u001b[0m"' <<<"$steps"
+  failed=$(jq -r '[(.values // [])[] | select((.state.result.name // "") | IN("FAILED", "ERROR"))][0].uuid // empty' <<<"$steps")
+  if [[ -n $failed ]]; then
+    printf '\n\033[1mlog of the failed step (last 40 lines)\033[0m\n'
+    # plain text, written by the build: kept as it is except for escape sequences other than colours (those would
+    # move a terminal's cursor), and an error is shown as text, not as a JSON body
+    local esc=$'\033' log
+    log=$(ACCEPT='*/*' api "$API/repositories/$repo/pipelines/$uuid/steps/$failed/log" 2>&1) || true
+    printf '%s\n' "$log" | tr -d '\r' | sed -E "s/${esc}\[[0-9;?]*[A-Za-ln-z]//g; s/${esc}\][^${esc}]*(\a|${esc}\\\\)//g" | tail -n 40
+  fi
+}
+
+case ${1:-} in
+  list)    case ${2:-mine} in mine|all) list "${2:-mine}" ;; *) echo "bitbucket-pipelines: unknown scope: $2" >&2; exit 2 ;; esac ;;
+  preview) [[ $# -ge 2 ]] || usage; preview "$2" ;;
+  open)    [[ $# -ge 2 ]] || usage
+           if command -v xdg-open >/dev/null 2>&1; then nohup xdg-open "$2" >/dev/null 2>&1 &
+           elif command -v open >/dev/null 2>&1; then open "$2" >/dev/null 2>&1 &
+           else die "no xdg-open or open to start a browser"; fi ;;
+  copy)    [[ $# -ge 2 ]] || usage
+           printf %s "$2" | { wl-copy || xclip -selection clipboard || pbcopy; } >/dev/null 2>&1 \
+             || die "no clipboard tool (wl-copy, xclip, pbcopy)" ;;
+  *) usage ;;
+esac

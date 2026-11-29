@@ -94,10 +94,12 @@ like `display`, that tv ignores. A channel sets only the ones it wants; without
 them a row is its `display` text.
 
 - `color`: a status word. A bar in front of the row and the text take its
-  colour: `modified` amber, `untracked` cyan, `new`, `staged*` and `open`
-  green, `deleted` red, `renamed` purple, `ignored` dim. The bar is dotted for
-  `untracked` and `ignored`, an outline for new files, a low line for
-  `deleted`, else solid. Empty or `clean`: none.
+  colour: `modified` amber, `untracked` cyan, `new`, `staged*`, `open` and
+  `successful` green, `deleted` and `failed` red, `renamed` purple, `ignored`
+  and `stopped` dim, `in_progress` and `pending` amber, `paused` blue. The bar
+  is dotted for `untracked`, `ignored` and running pipelines, an outline for
+  new files and `paused`, a low line for `deleted`, else solid. Empty or
+  `clean`: none.
 - `title`: the bold part of the row.
 - `detail`: the dim part after the title.
 - `badge`: a small pill at the right edge, in the status colour.
