@@ -1,0 +1,58 @@
+[metadata]
+name = "fff-files"
+description = "Fuzzy-find a file of the current project with fff (changed files first, previewed as a diff) and open it in the nvim of its herdr workspace"
+requirements = ["python3", "git", "bat", "herdr"]
+
+[source]
+# Output format: absolute path<TAB>path relative to the project<TAB>git status<TAB>file name<TAB>directory. tv filters and sorts this list itself (its
+# matcher, not fff's); `no_sort` keeps fff's order (recently changed first) while the list is filtered.
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/fff-files list"
+display = "{split:\\t:1}"
+no_sort = true
+# Used only by herdr-app's tv mod (see mods/README.md, "row decoration"): a bar, the file name and a pill in
+# the colour of the git status (modified, untracked, ...) like fff.nvim, and the directory dimmed after the name
+color = "{split:\\t:2}"
+title = "{split:\\t:3}"
+detail = "{split:\\t:4}"
+badge = "{split:\\t:2}"
+# Used only by herdr-app's tv mod: ask this command on every keystroke instead of filtering the list, so
+# the order is fff's own ranking. {} is the query (quoted like every field).
+live_command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/fff-files search '{}'"
+
+[preview]
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/fff-files preview '{split:\\t:0}' '{split:\\t:2}'"
+
+[ui.preview_panel]
+footer = "enter: open in nvim  ^s: stage/unstage  ^y: copy path  ^o: paste in last terminal  ^l: paste to agent"
+
+[keybindings]
+enter = "actions:edit"
+ctrl-s = "actions:stage"
+ctrl-y = "actions:copy"
+ctrl-o = "actions:paste"
+ctrl-l = "actions:agent"
+
+[actions.edit]
+description = "Open the selected file in neovim through herdr-run --edit: in the nvim whose directory contains it (any workspace, you are taken there), else in an nvim of this workspace, else in a new tab running nvim in the file's git root"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/fff-files open '{split:\\t:0}'"
+mode = "execute"
+
+[actions.stage]
+description = "Stage the file (git add), or unstage it when it is staged; the list is reloaded"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/fff-files stage '{split:\\t:0}' '{split:\\t:2}'"
+mode = "fork"
+
+[actions.copy]
+description = "Copy the file's absolute path to the clipboard"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/fff-files copy '{split:\\t:0}'"
+mode = "execute"
+
+[actions.paste]
+description = "Type the file's path into the terminal that was focused before this picker (relative to its folder when below it); no Enter. Needs herdr-app's tv mod"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/fff-files paste '{split:\\t:0}'"
+mode = "execute"
+
+[actions.agent]
+description = "Type @path (the plain path for agents other than claude code) into the agent running in this tab, else this space; no Enter, so you can finish the prompt. Needs herdr-app's tv mod"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/fff-files agent '{split:\\t:0}'"
+mode = "execute"

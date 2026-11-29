@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Usage: herdr-zoxide list | preview <dir> [workspace-id] | open <dir> | run <dir> <command> | close <workspace-id>
 # A sesh-like workspace picker for herdr: `list` prints the open herdr workspaces first, then the
-# zoxide directories, as: directory, workspace id (empty when none is open), name, marker, display label.
+# zoxide directories, as: directory, workspace id (empty when none is open), name, marker, status ("open" or empty:
+# the tv mod colours open workspaces by it), directory with ~, display label.
 # `open` and `run` jump to the directory through herdr-run (the workspace already open there, else a
 # new one named after it); `run` also starts <command> there.
 # In the herdr desktop app (see herdr_target) the workspaces are the app's spaces, found with herdr-app and hc.
@@ -35,17 +36,17 @@ workspaces() {
 case ${1:-} in
   list)
     # one row per open workspace (the directory of its first pane), then the zoxide directories that no
-    # workspace is in yet: directory, workspace id (empty if none), name, marker, display (added by align_rows)
+    # workspace is in yet: directory, workspace id (empty if none), name, marker, status, ~ directory, display (added by align_rows)
     declare -A seen=()
     {
       while IFS=$'\t' read -r dir ws label; do
         [[ -n $dir ]] || continue
         seen[$dir]=1
-        printf '%s\t%s\t%s\t●\n' "$dir" "$ws" "$label"
+        printf '%s\t%s\t%s\t●\topen\t%s\n' "$dir" "$ws" "$label" "${dir/#"$HOME"/\~}"
       done < <(workspaces)
       if command -v zoxide >/dev/null 2>&1; then
         while IFS= read -r dir; do
-          [[ -d $dir && -z ${seen[$dir]:-} ]] && printf '%s\t\t%s\t \n' "$dir" "${dir##*/}"
+          [[ -d $dir && -z ${seen[$dir]:-} ]] && printf '%s\t\t%s\t \t\t%s\n' "$dir" "${dir##*/}" "${dir/#"$HOME"/\~}"
         done < <(zoxide query --list 2>/dev/null || true)
       fi
     } | align_rows 3 1 20 4 ;;

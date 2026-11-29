@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""Usage: fff-search [--limit N] DIR [QUERY]
+
+Fuzzy file search with fff (github.com/dmtrKovalenko/fff), through its C library
+(libfff_c): indexes DIR (.gitignore is respected, hidden files are kept) and
+prints the best matches of QUERY, best first, one per line as
+"absolute path<TAB>path relative to DIR<TAB>git status<TAB>file name<TAB>its directory"
+(git status is fff's word: modified, untracked, staged_new, deleted, renamed, ignored,
+...; empty for a clean file; the directory is empty at the top level). Without QUERY it prints the files in
+fff's default order (recently modified first). Default limit: 200.
+Files changed in git (modified, new) come first, as in fff.nvim: fff only ranks them
+up when it has a frecency database, so one is always opened: $FFF_FRECENCY_DB, else
+the neovim plugin's (${XDG_CACHE_HOME:-~/.cache}/nvim/fff_nvim, so both share what
+you opened), else ${XDG_STATE_HOME:-~/.local/state}/fff/frecency.
+A one-shot run costs about 15 ms on a normal project, so no daemon is needed.
+
+Library: $FFF_LIB, else libfff_c.so in $FFF_LIB_DIR, ${XDG_DATA_HOME:-~/.local/share}/fff,
+the neovim plugin's build (.../nvim/lazy/fff.nvim/target/release), else the
+system library path. Get one from the c-lib-* assets of an fff release, or
+`cargo build --release -p fff-c` in a checkout of the repo.
+Needs python3 (stdlib only).
+"""
+import ctypes as C
+import os
+import re
+import sys
+
+
+class Opts(C.Structure):
+    # mirrors FffCreateOptions (crates/fff-c/include/fff.h); fields are append-only, so a
+    # library that knows an older `version` just ignores the tail
+    _fields_ = [
+        ("version", C.c_uint32), ("base_path", C.c_char_p), ("frecency_db_path", C.c_char_p),
+        ("history_db_path", C.c_char_p), ("enable_mmap_cache", C.c_bool),
+        ("enable_content_indexing", C.c_bool), ("watch", C.c_bool), ("ai_mode", C.c_bool),
+        ("log_file_path", C.c_char_p), ("log_level", C.c_char_p),
+        ("cache_budget_max_files", C.c_uint64), ("cache_budget_max_bytes", C.c_uint64),
+        ("cache_budget_max_file_size", C.c_uint64), ("enable_fs_root_scanning", C.c_bool),
+        ("enable_home_dir_scanning", C.c_bool), ("follow_symlinks", C.c_bool),
+        ("extra_ignore", C.c_char_p), ("disable_git", C.c_bool), ("disable_ignore_files", C.c_bool),
+    ]
+
+
+class Result(C.Structure):
+    _fields_ = [("success", C.c_bool), ("error", C.c_char_p), ("handle", C.c_void_p), ("int_value", C.c_int64)]
+
+
+class SearchResult(C.Structure):  # only the part we read: the item count
+    _fields_ = [("items", C.c_void_p), ("scores", C.c_void_p), ("count", C.c_uint32)]
+
+
+def die(msg):
+    print(f"fff-search: {msg}", file=sys.stderr)
+    sys.exit(1)
+
+
+def find_lib():
+    env = os.environ
+    if env.get("FFF_LIB"):
+        return env["FFF_LIB"]
+    data = env.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
+    dirs = [env.get("FFF_LIB_DIR"), os.path.join(data, "fff"), os.path.join(data, "nvim", "lazy", "fff.nvim", "target", "release")]
+    for d in filter(None, dirs):
+        p = os.path.join(d, "libfff_c.so")
+        if os.path.exists(p):
+            return p
+    return "libfff_c.so"  # the loader's search path
+
+
+def frecency_db():
+    env = os.environ
+    if env.get("FFF_FRECENCY_DB"):
+        path = env["FFF_FRECENCY_DB"]
+    else:
+        cache = env.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+        path = os.path.join(cache, "nvim", "fff_nvim")
+        if not os.path.isdir(path):
+            state = env.get("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local", "state")
+            path = os.path.join(state, "fff", "frecency")
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+def load():
+    try:
+        lib = C.CDLL(find_lib())
+    except OSError as err:
+        die(f"cannot load libfff_c ({err}); set FFF_LIB, see the usage notes in this script")
+    P = C.c_void_p
+    lib.fff_create_instance_with.restype = C.POINTER(Result)
+    lib.fff_create_instance_with.argtypes = [C.POINTER(Opts)]
+    lib.fff_wait_for_scan.restype = C.POINTER(Result)
+    lib.fff_wait_for_scan.argtypes = [P, C.c_uint64]
+    lib.fff_search.restype = C.POINTER(Result)
+    lib.fff_search.argtypes = [P, C.c_char_p, C.c_char_p, C.c_uint32, C.c_uint32, C.c_uint32, C.c_int32, C.c_uint32]
+    lib.fff_search_result_get_item.restype = P
+    lib.fff_search_result_get_item.argtypes = [P, C.c_uint32]
+    lib.fff_file_item_get_relative_path.restype = C.c_char_p
+    lib.fff_file_item_get_relative_path.argtypes = [P]
+    lib.fff_file_item_get_git_status.restype = C.c_char_p
+    lib.fff_file_item_get_git_status.argtypes = [P]
+    lib.fff_refresh_git_status.restype = C.POINTER(Result)
+    lib.fff_refresh_git_status.argtypes = [P]
+    lib.fff_destroy.argtypes = [P]
+    return lib
+
+
+def main(argv):
+    limit = 200
+    if len(argv) >= 2 and argv[0] == "--limit":
+        limit, argv = int(argv[1]), argv[2:]
+    if not argv:
+        die("usage: fff-search [--limit N] DIR [QUERY]")
+    base = os.path.abspath(argv[0])
+    query = " ".join(argv[1:])
+    if not os.path.isdir(base):
+        die(f"not a directory: {base}")
+    lib = load()
+    # the library names the newest options version it understands in its error: start high, step down
+    version = 3
+    db = frecency_db().encode()
+    while True:
+        opts = Opts(version=version, base_path=base.encode(), frecency_db_path=db)
+        res = lib.fff_create_instance_with(C.byref(opts)).contents
+        if res.success:
+            break
+        m = re.search(rb"up to (\d+)", res.error or b"")
+        if m and int(m.group(1)) < version:
+            version = int(m.group(1))
+            continue
+        die((res.error or b"cannot create the index").decode())
+    handle = res.handle
+    # a 10 s cap: a huge tree is searched with what has been indexed by then
+    lib.fff_wait_for_scan(handle, 10000)
+    lib.fff_refresh_git_status(handle)  # so the changed files are known before the first search
+    res = lib.fff_search(handle, query.encode(), None, 0, 0, limit, 0, 0).contents
+    if not res.success:
+        die((res.error or b"search failed").decode())
+    sr = C.cast(res.handle, C.POINTER(SearchResult)).contents
+    out = sys.stdout
+    for i in range(sr.count):
+        item = lib.fff_search_result_get_item(res.handle, i)
+        rel = lib.fff_file_item_get_relative_path(item).decode(errors="replace")
+        status = (lib.fff_file_item_get_git_status(item) or b"").decode(errors="replace")
+        if status == "clean":
+            status = ""
+        out.write(f"{os.path.join(base, rel)}\t{rel}\t{status}\t{os.path.basename(rel)}\t{os.path.dirname(rel)}\n")
+    out.flush()
+    # no teardown: the process ends now and the library's threads go with it
+    os._exit(0)
+
+
+try:
+    main(sys.argv[1:])
+except BrokenPipeError:
+    os._exit(0)

@@ -4,9 +4,15 @@ description = "Sesh-like picker: open herdr workspaces and zoxide directories, w
 requirements = ["herdr", "jq", "zoxide"]
 
 [source]
-# Output format: directory<TAB>workspace id (empty if not open)<TAB>name<TAB>marker<TAB>display label
+# Output format: directory<TAB>workspace id (empty if not open)<TAB>name<TAB>marker<TAB>status<TAB>directory with ~<TAB>display label
 command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/herdr-zoxide list"
-display = "{split:\t:4}"
+display = "{split:\t:6}"
+# Used only by herdr-app's tv mod (see mods/README.md, "row decoration"): open workspaces get a green bar, a
+# bold name, the directory dimmed after it and an "open" pill; closed zoxide directories are plain
+color = "{split:\t:4}"
+title = "{split:\t:2}"
+detail = "{split:\t:5}"
+badge = "{split:\t:4}"
 no_sort = true
 frecency = false
 
