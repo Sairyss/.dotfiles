@@ -14,11 +14,12 @@ import { run, focused, props, closeOverlay, openOverlay, notify, home, exec, the
 const RUN_SH = 'exec "${HERDR_APP_RUN:-${HERDR_APP_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr-app}/bin/herdr-app-run}" --from "$@"';
 const app = (name, ...argv) => ["run", { name, argv }];
 
-// Runs a program in a popup over the current tab (like the old TUI's), as a peek of a hidden sub-terminal
-// of the focused terminal. The peek closes by itself when the program exits.
-// "window": the first version, a floating window over a hidden terminal (fast, but needs a click to focus);
+// Runs a program in a popup over the current tab (like the old TUI's). It closes when the program exits.
+// "dialog": a modal dialog over a hidden terminal: appears at once and takes the keyboard (as in the
+//   lazygit mods of scarrillo/herdr-mods and kevinpita/herdr-lazygit);
+// "window": a floating window (fast, but needs a click to focus);
 // "peek": Herdr's peek of a sub-terminal (takes the keyboard, a bit slower to appear).
-const POPUP_MODE = "peek";
+const POPUP_MODE = "dialog";
 // true: new tabs, splits and popups start in the folder you were in; false: Herdr's own default
 // (the space's folder when no terminal is focused), for comparing.
 const KEEP_FOLDER = true;
@@ -47,6 +48,16 @@ const KEYS = {
   "|": ["pane.split", { direction: "right" }],
   "-": ["pane.split", { direction: "down" }],
   z: ["pane.zoom"],
+  // copy mode (mods/copy-mode): it waits for the terminal that was focused before this popup
+  "[": ["mod.open", { name: "copy-mode" }],
+  y: ["mod.open", { name: "copy-mode" }],
+  // the review panel (comments made in copy mode with c)
+  P: ["layout.toggle", { id: "review" }],
+  // review comments to the agent: R pastes them into its prompt (you press Enter), E sends them
+  R: ["review.paste"],
+  // p: show the review panel if hidden and give it the keyboard (then j k e t d ... work, see README)
+  p: ["review.focus"],
+  E: ["review.send"],
   x: ["pane.close"],
   // tabs, spaces, app
   c: ["tab.new"],
@@ -104,18 +115,20 @@ export default class Prefix extends View {
       return;
     }
     const [name, extra] = hit;
-    if (name === "popup" && POPUP_MODE === "window") {
-      // Stays open until the window is up, as in the first version.
+    if (name === "popup" && POPUP_MODE !== "peek") {
       cx.spawn(async () => {
         try {
           const r = await hc(["run", "--bg", "--json", "--no-parent", "--rm", "--cwd", f.cwd ?? home(), "--", ...extra.argv]);
           const terminal = JSON.parse(r.stdout).address;
-          openOverlay({ kind: "window", key: `popup-${extra.name}`, width: 0.9, height: 0.9,
-            layout: { type: "block", content: { terminal } } });
+          // Closed before the dialog opens: closing it afterwards hands the keyboard back to the pane behind.
+          closeOverlay(overlay);
+          openOverlay(POPUP_MODE === "window"
+            ? { kind: "window", key: `popup-${extra.name}`, width: 0.9, height: 0.9, layout: { type: "block", content: { terminal } } }
+            : { kind: "dialog", modal: true, width: 0.9, height: 0.9, layout: { type: "block", content: { terminal } } });
         } catch (err) {
+          closeOverlay(overlay);
           notify({ title: `${extra.name} failed to start`, body: String(err), level: "error" });
         }
-        closeOverlay(overlay);
       });
       return;
     }
@@ -140,6 +153,14 @@ export default class Prefix extends View {
       exec("sh", ["-c", RUN_SH, "sh", f.terminal ?? "", "--", ...extra.argv])
         .then((r) => r.code && notify({ title: `${extra.name} failed to start`, body: r.stderr.slice(0, 200), level: "error" }))
         .catch(() => {});
+      return;
+    }
+    if (name === "review.focus") {
+      closeOverlay(overlay);
+      // The panel takes the keyboard when it sees this (a panel that was hidden starts after the show; it
+      // honours a request of the last few seconds). A timer here would die with this popup.
+      setShared("review.focus", { at: Date.now(), terminal: f.terminal ?? null });
+      run("layout.show", { id: "review" });
       return;
     }
     closeOverlay(overlay);

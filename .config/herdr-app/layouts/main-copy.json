@@ -243,6 +243,20 @@
         "px": 368
       },
       "hidden": true
+    },
+    {
+      "id": "review",
+      "type": "block",
+      "content": {
+        "mod": "review",
+        "props": {
+          "block": "review"
+        }
+      },
+      "size": {
+        "px": 368
+      },
+      "hidden": true
     }
   ],
   "background": "canvas",

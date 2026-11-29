@@ -1,0 +1,755 @@
+// Review: comments on terminal text, collected and sent to an agent.
+//
+//   copy mode (mods/copy-mode)  --capture-->  review  --paste (paste.py) or send (hc send)-->  agent
+//
+// Copy mode's `c` publishes a capture (the contract is "Capture API" in mods/copy-mode/main.js) and shows
+// the layout block "review". This mod holds the one panel (the block, props.block) and the dialog that asks
+// for the comment (the same mod opened as an overlay with props.compose), so it is one `main.js`: a mod's
+// imports can't go through stow's links. Everything is in sections: shared state, pure helpers (prompt text,
+// labels), agent targeting, the panel, the dialog. Nothing here knows how a capture was made.
+//
+// State lives in shared state (persisted by the app, so comments survive a restart):
+//   review.items    [{ id, at, text, comment, kind, terminal, machine, cwd, title, program, branch }]  in the order
+//                   they are sent (kind: null, or a tag, see KINDS)
+//                   A comment from neovim (nvim/lua/plugins/herdr/app-review.lua) also has ref ("@path#L10-12"), path, start, end, lang: the agent
+//                   gets the reference, the panel shows `text` (the code) highlighted.
+//   review.sent     { items } the last batch that went out, for Undo (cleared by the next comment)
+//   review.archive  [{ id, at, target, items }] the last 20 batches that went out
+//   review.target   the agent's address the person chose (else it is guessed, see pickTarget)
+//   review.handled  id of the last capture this mod took, so one capture opens one dialog
+//
+// Neovim hands comments over as files in <app home>/data/review-inbox (app-review.lua in the nvim config says how); the panel takes them
+// when it starts and on the "review.inbox" command, and deletes each file once it is in review.items.
+
+import { View, div, image, svg } from "gpui-kit";
+import { v_flex, h_flex, TextareaState, Textarea, Editor, EditorState } from "gpui-base";
+import { focused, theme, settings, shared, setShared, props, run, hc, exec, home, appHome, readTextFile, writeTextFile, checking, agents, panes, spaces, nextCommand, openOverlay, closeOverlay, notify } from "herdr";
+
+// ---- Shared state -----------------------------------------------------------------------------------------
+
+const K = { items: "review.items", sent: "review.sent", archive: "review.archive", target: "review.target", handled: "review.handled" };
+const CAPTURE = "copy-mode.capture";
+const BLOCK = "review";
+const ARCHIVE_KEEP = 20;
+// Tags a comment may carry (none by default). `color` names a theme colour.
+const KINDS = [
+  { id: "bug", label: "Bug", color: "ansi1" },
+  { id: "fix", label: "Must fix", color: "ansi3" },
+  { id: "question", label: "Question", color: "ansi4" },
+  { id: "nit", label: "Nit", color: "dim" },
+];
+const kindOf = (id) => KINDS.find((k) => k.id === id) ?? null;
+// none -> Bug -> Must fix -> Question -> Nit -> none
+const nextKind = (id) => KINDS[KINDS.findIndex((k) => k.id === id) + 1]?.id ?? (id ? null : KINDS[0].id);
+const INBOX_MAX_TEXT = 60000; // characters of code kept from one neovim comment
+
+const getItems = () => shared(K.items) ?? [];
+const putItems = (list) => setShared(K.items, list);
+const newId = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+
+// ---- Pure helpers (no host calls) -------------------------------------------------------------------------
+
+// A code fence that the text cannot close: one backtick longer than its longest run (at least three).
+function fence(text) {
+  const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
+  return "`".repeat(Math.max(3, longest + 1));
+}
+
+const tilde = (path) => {
+  const h = home();
+  return path && h && (path === h || path.startsWith(`${h}/`)) ? `~${path.slice(h.length)}` : path;
+};
+const baseName = (path) => (path ? path.replace(/\/+$/, "").split("/").pop() || "/" : "");
+
+// Where a comment was made, for a person: "api · claude" (folder and program), or what is known.
+function sourceLabel(item) {
+  return [baseName(item.cwd), item.program && item.program !== "shell" ? item.program : null].filter(Boolean).join(" · ") || "terminal";
+}
+
+// Removes the indent every non-blank line shares (terminal text is often indented).
+function dedent(text) {
+  const rows = text.split("\n");
+  const indents = rows.filter((r) => r.trim()).map((r) => r.match(/^[ \t]*/)[0].length);
+  const cut = indents.length ? Math.min(...indents) : 0;
+  return cut ? rows.map((r) => r.slice(Math.min(cut, r.match(/^[ \t]*/)[0].length))).join("\n") : text;
+}
+
+// The message the agent gets. Comments are in the order they were made. ESC is removed: it would end a paste.
+function buildPrompt(list) {
+  const n = list.length;
+  const out = [
+    `# Review comments on terminal output (${n})`,
+    "",
+    "Each comment below quotes the terminal text it is about, or names the file and lines (@path#Lstart-end) it is about. Go through them in order and tell me what you changed or why you didn't.",
+  ];
+  // Where the comments were made (machine, folder, branch): said once when it is the same for all, else per comment.
+  const whereOf = (item) => [item.machine, tilde(item.cwd), item.branch ? `branch ${item.branch}` : null].filter(Boolean).join(", ");
+  const same = list.every((item) => whereOf(item) === whereOf(list[0])) && whereOf(list[0]);
+  if (same) out.push("", `Context: ${same}.`);
+  list.forEach((item, i) => {
+    const where = same ? "" : whereOf(item);
+    const tag = kindOf(item.kind);
+    out.push("", `## ${i + 1}.${tag ? ` [${tag.label}]` : ""}${where ? ` (${where})` : ""}`, "");
+    if (item.ref) out.push(item.ref, "");
+    else {
+      const text = dedent(item.text).replace(/^(?:[ \t]*\n)+/, "").replace(/\s+$/, "");
+      const f = fence(text);
+      out.push(f, text, f, "");
+    }
+    for (const line of item.comment.split(/\r?\n/)) out.push(`> ${line}`);
+  });
+  // Control characters other than newline and tab are dropped (ESC would end a paste), as paste.py does.
+  return out.join("\n").replace(/\r\n?/g, "\n").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "");
+}
+
+const when = (ms) => {
+  const d = new Date(ms);
+  const pad = (n) => String(n).padStart(2, "0");
+  const hm = `${d.getHours()}:${pad(d.getMinutes())}`;
+  return new Date().toDateString() === d.toDateString() ? hm : `${d.getDate()}/${d.getMonth() + 1} ${hm}`;
+};
+
+// First lines of a quote for a closed card, with "…" when cut.
+function clipQuote(text, lines = 4, width = 56) {
+  const rows = text.split("\n").map((l) => (l.length > width ? `${l.slice(0, width - 1)}…` : l));
+  return rows.length > lines ? [...rows.slice(0, lines - 1), `… ${rows.length - lines + 1} more lines`].join("\n") : rows.join("\n");
+}
+
+// Neovim's comment as a review item, or null when the file is not one. Everything is checked: it is a file anyone
+// could have dropped there.
+function inboxItem(raw) {
+  const str = (v) => (typeof v === "string" ? v : null);
+  const num = (v) => (Number.isInteger(v) && v > 0 ? v : null);
+  if (!raw || typeof raw !== "object") return null;
+  const id = str(raw.id), ref = str(raw.ref), comment = str(raw.comment)?.trim(), text = str(raw.text);
+  if (!id || !/^[0-9a-z]{1,40}$/i.test(id) || !ref?.startsWith("@") || !comment || text === null) return null;
+  const start = num(raw.start), end = num(raw.end);
+  return {
+    id, at: Number.isFinite(raw.at) ? raw.at : Date.now(), ref: ref.replace(/[\r\n\x1b]/g, " ").slice(0, 500),
+    path: str(raw.path), start, end, lang: str(raw.lang),
+    text: text.length > INBOX_MAX_TEXT ? `${text.slice(0, INBOX_MAX_TEXT)}\n…` : text,
+    kind: kindOf(raw.kind)?.id ?? null, comment: comment.slice(0, 4000), terminal: str(raw.terminal), machine: null, cwd: str(raw.cwd), title: null,
+    program: str(raw.program) ?? "nvim", branch: str(raw.branch),
+  };
+}
+
+// The editor's name for a language: the file's extension (as the files mod does), else neovim's filetype.
+const EDITOR_LANG = { ts: "js", tsx: "js", mts: "js", cts: "js", jsx: "js", mjs: "js", toml: "yaml", jsonc: "json", svelte: "html", vue: "html" };
+function editorLang(item) {
+  const name = item.path ? item.path.split("/").pop() : "";
+  const ext = name.lastIndexOf(".") > 0 ? name.split(".").pop().toLowerCase() : item.lang || "txt";
+  return EDITOR_LANG[ext] ?? ext;
+}
+
+// ---- Agents: where the review goes --------------------------------------------------------------------------
+
+const agentLabel = (a) => `${a.program?.name ?? a.app ?? "agent"} · ${a.pane_name ?? a.tab_name}`;
+const statusColor = (t, status) => ({ working: t.working, blocked: t.blocked, done: t.done, idle: t.idle })[status] ?? t.unknown;
+
+// The agent chosen by hand, else one beside the newest comment (same tab, then same space), else the focused one,
+// else the first.
+function pickTarget(list) {
+  const all = agents();
+  const chosen = shared(K.target);
+  const byAddress = (address) => all.find((a) => a.address === address);
+  if (chosen && byAddress(chosen)) return byAddress(chosen);
+  const last = list.at(-1);
+  const tab = last && panes().find((p) => p.terminal === last.terminal)?.tab;
+  const space = tab && spaces().find((sp) => sp.tabs.some((tb) => tb.id === tab))?.id;
+  const other = (a) => !last || a.address !== last.terminal;
+  return all.find((a) => tab && a.tab === tab && other(a))
+    ?? all.find((a) => space && a.space === space && other(a))
+    ?? all.find((a) => a.focused) ?? all[0] ?? null;
+}
+
+// ---- Look: small pieces shared by the panel and the dialog --------------------------------------------------------
+
+// The keys shown on the buttons. They are bound in mods/prefix/main.js (R, E): keep the two in step.
+const KEY_HINTS = { paste: ["prefix", "R"], send: ["prefix", "E"] };
+const STATUS_WORD = { working: "working", blocked: "needs input", done: "done", idle: "idle" };
+
+const glyph = (name, size, color) => svg(`mods/workspace-chrome/${name}.svg`).size(size).flex_none().text_color(color);
+// The agent's own icon from the app's program table (a one-colour glyph or a picture), else a terminal glyph.
+const agentIcon = (a, size, color) => {
+  const p = a?.program;
+  if (!p?.icon) return glyph("terminal", size, color);
+  return p.tint ? svg(p.icon).size(size).flex_none().text_color(color) : image(p.icon).w(size).h(size).flex_none();
+};
+
+// A key as a small cap. `onSolid`: on the primary button, where the colours come from the button.
+function keycap(t, label, { onSolid = false } = {}) {
+  return div().h(16).px(5).flex().items_center().rounded(4).border_1().flex_none()
+    .border_color(onSolid ? t.solid_foreground : t.input).bg(onSolid ? t.solid : t.background)
+    .text_color(onSolid ? t.solid_foreground : t.muted).opacity(onSolid ? 0.75 : 1)
+    .text_size(10).font_family(settings().font_family).child(label);
+}
+
+// A flat icon button, 24px.
+function iconButton(t, id, name, onClick, tip) {
+  const el = div().id(id).w(24).h(24).flex().items_center().justify_center().rounded(7).flex_none().cursor_pointer()
+    .hover((s) => s.bg(t.hover)).on_click(onClick).child(glyph(name, 13, t.dim));
+  return tip ? el.tooltip(tip) : el;
+}
+
+// A compact action button: label, then its keys as small caps. `grow`: takes the space left in its row.
+function wideButton(t, id, label, keys, { primary = false, disabled = false, grow = false, onClick }) {
+  const solid = primary && !disabled;
+  return h_flex().id(id).h(30).px(10).items_center().justify_center().gap(7).rounded(8).border_1().min_w(0)
+    .when(grow, (el) => el.flex_1()).when(!grow, (el) => el.flex_none())
+    .border_color(solid ? t.solid : t.border).bg(solid ? t.solid : t.surface)
+    .text_color(solid ? t.solid_foreground : t.foreground).opacity(disabled ? 0.45 : 1)
+    .when(!disabled, (el) => el.cursor_pointer().hover((s) => s.opacity(0.88)).on_click(onClick))
+    .child(div().truncate().text_size(12).font_medium().child(label))
+    .child(h_flex().gap(3).flex_none().children(keys.map((k) => keycap(t, k, { onSolid: solid }))));
+}
+
+// The quote of a comment: an accent bar and monospace text, one child per line (the layout keeps no line breaks).
+function quoteBlock(t, lines) {
+  return h_flex().rounded(8).bg(t.background).overflow_hidden()
+    .child(div().w(3).bg(t.accent).flex_none())
+    .child(v_flex().flex_1().min_w(0).px(10).py(8).text_size(11.5).text_color(t.muted).font_family(settings().font_family)
+      .children(lines.map((line) => div().child(line || " "))));
+}
+
+// ---- The mod: the panel, or the dialog when props().compose is set --------------------------------------------
+
+export default class Review extends View {
+  init(_props, cx) {
+    this.compose = props()?.compose ?? null;
+    if (this.compose) this.initCompose(cx);
+    else {
+      this.picking = false;
+      this.view = "list"; // or "archive"
+      this.sel = 0; // the card the keys act on
+      this.handle = cx.focus_handle();
+      this.editors = new Map(); // item id -> read-only code editor state (made in handlers, never in render)
+      cx.spawn(async (cx2) => { await this.takeInbox(cx2); });
+      // Key commands (review.paste, review.send: keys.json or the prefix popup, see README), delivered to the shown panel.
+      cx.spawn(async (cx2) => {
+        for (;;) {
+          const command = await nextCommand();
+          if (command === "send" || command === "paste") await this.deliver(command, cx2);
+          else if (command === "inbox") await this.takeInbox(cx2);
+          else if (command === "focus") this.handle.focus();
+        }
+      });
+    }
+  }
+
+  render(cx) {
+    return this.compose ? this.renderCompose(cx) : this.renderPanel(cx);
+  }
+
+  // ---- Panel ----------------------------------------------------------------------------------------------
+
+  // Code editor states for the comments that carry code from neovim. Safe to run any time.
+  ensureEditors(cx) {
+    const t = theme(), font = settings();
+    // Forget the editors of comments that are gone for good (not those a pending Undo brings back).
+    const keep = new Set([...getItems(), ...(shared(K.sent)?.items ?? [])].map((i) => i.id));
+    for (const [id, state] of this.editors) if (!keep.has(id)) { state.release(); this.editors.delete(id); }
+    for (const item of getItems()) {
+      if (!item.ref || this.editors.has(item.id)) continue;
+      try {
+        this.editors.set(item.id, EditorState.new({
+          language: editorLang(item), readonly: true, value: item.text, line_numbers: false, folding: false, soft_wrap: false,
+          font_family: font.font_family, font_size: Math.max(11, font.font_size - 2),
+          syntax: { keyword: t.ansi5, string: t.ansi2, comment: t.dim, function: t.ansi4, type: t.ansi3, number: t.ansi1, constant: t.ansi6 },
+        }));
+      } catch { /* no preview: the card falls back to plain text */ }
+    }
+    cx?.notify();
+  }
+
+  // Moves comments dropped by neovim (nvim/lua/plugins/herdr/app-review.lua) from the inbox folder into the review, oldest first.
+  async takeInbox(cx) {
+    if (checking()) return;
+    if (this.taking) { this.again = true; return; } // a file may have landed after the folder was listed
+    this.taking = true;
+    try {
+      const dir = `${appHome()}/data/review-inbox`;
+      const found = await exec("find", [dir, "-maxdepth", "1", "-name", "*.json", "-type", "f"], { timeout: 5000 });
+      const files = found.code === 0 ? found.stdout.split("\n").filter(Boolean).sort() : [];
+      const found2 = [];
+      for (const file of files) {
+        let item = null;
+        try { item = inboxItem(JSON.parse((await readTextFile(file)) ?? "null")); } catch { /* not ours: dropped below */ }
+        if (item) found2.push(item);
+        await exec("rm", ["-f", file], { timeout: 5000 });
+      }
+      // oldest first (the file names do not sort by time within a second)
+      const added = found2.sort((a, b) => a.at - b.at).filter((item) => !getItems().some((i) => i.id === item.id));
+      if (added.length) putItems([...getItems(), ...added]);
+      if (added.length) setShared(K.sent, null);
+    } catch { /* no folder yet, or no find: nothing to take */ } finally {
+      this.taking = false;
+      this.ensureEditors(cx);
+      if (this.again) { this.again = false; await this.takeInbox(cx); }
+    }
+  }
+
+  // Takes a new capture from copy mode: opens the dialog for its comment. Safe to run on every render.
+  takeCapture() {
+    const c = shared(CAPTURE);
+    if (!c || c.id === shared(K.handled)) return;
+    setShared(K.handled, c.id);
+    // modal: a click beside the dialog must not throw the capture away (it is handled already)
+    openOverlay({ mod: BLOCK, kind: "dialog", width: 580, modal: true, props: { compose: { capture: c } } });
+  }
+
+  edit(item) {
+    openOverlay({ mod: BLOCK, kind: "dialog", width: 580, modal: true, props: { compose: { edit: item.id } } });
+  }
+
+  remove(item) {
+    putItems(getItems().filter((i) => i.id !== item.id));
+  }
+
+  // mode "paste": into the agent's prompt as a paste, nothing submitted (you read it, edit it, press Enter).
+  // mode "send": typed and submitted. Either way the comments are archived only once delivered.
+  // `only`: the id of the one comment to deliver (the rest stay), else all of them.
+  async deliver(mode, cx, only = null) {
+    if (this.sending) return;
+    const all = getItems();
+    const list = only ? all.filter((i) => i.id === only) : all;
+    const target = pickTarget(all);
+    if (!list.length) return;
+    if (!target) return notify({ title: "No agent to send to", body: "Start an agent, or use Copy.", level: "warning", timeout: 4000 });
+    if (target.status === "blocked") {
+      return notify({ title: "Agent is waiting for you", body: `${agentLabel(target)} needs an answer first. Nothing was sent.`, level: "warning", timeout: 5000 });
+    }
+    if (mode === "paste" && target.address.includes("/")) {
+      return notify({ title: "Can't paste there", body: "Pasting works for agents on this computer. Use Send for that one.", level: "warning", timeout: 5000 });
+    }
+    this.sending = mode;
+    cx.notify();
+    try {
+      const text = buildPrompt(list);
+      if (mode === "paste") await this.paste(target.address, text);
+      else {
+        if (new TextEncoder().encode(text).length > 100000) throw new Error("the message is over 100 KB: send fewer comments at a time");
+        // A person's unfinished draft makes `hc send` wait: stop waiting after a while (the draft is left alone).
+        const r = await Promise.race([hc(["send", target.address, text]), new Promise((_, no) => cx.timer.after(60000, () => no(new Error("the agent's prompt has an unfinished draft; clear it or use Paste to chat"))))]);
+        if (r.code !== 0) throw new Error(r.stderr.trim() || `hc send exited with ${r.code}`);
+      }
+      setShared(K.archive, [{ id: newId(), at: Date.now(), mode, target: target.address, items: list }, ...(shared(K.archive) ?? [])].slice(0, ARCHIVE_KEEP));
+      setShared(K.sent, { items: list, to: agentLabel(target), verb: mode === "paste" ? "Pasted" : "Sent" });
+      // from the list as it is now (comments may have come in or changed while this was being delivered)
+      const gone = new Set(list.map((i) => i.id));
+      putItems(getItems().filter((i) => !gone.has(i.id)));
+      this.sel = Math.min(this.sel, Math.max(0, getItems().length - 1));
+      // A paste waits for you in the prompt: go there.
+      if (mode === "paste" && panes().some((p) => p.terminal === target.address)) run("pane.focus", { terminal: target.address });
+    } catch (err) {
+      notify({ title: mode === "paste" ? "Review not pasted" : "Review not sent", body: `${String(err.message ?? err).slice(0, 200)} Your comments are kept.`, level: "error", timeout: 6000 });
+    } finally {
+      this.sending = null;
+      cx.notify();
+    }
+  }
+
+  // The text goes through a file (any length, nothing on a command line) to paste.py, which deletes it.
+  async paste(terminal, text) {
+    const file = `${appHome()}/data/review-paste-${newId()}.txt`;
+    await writeTextFile(file, text, null);
+    // paste.py deletes the file itself; if it never ran, the comments must not stay on disk
+    const r = await exec("python3", ["-I", `${appHome()}/mods/review/paste.py`, terminal, file], { timeout: 20000 })
+      .catch(async (err) => { await exec("rm", ["-f", file]).catch(() => {}); throw err; });
+    if (r.code !== 0) await exec("rm", ["-f", file]).catch(() => {});
+    if (r.code !== 0) throw new Error(r.stderr.trim() || "the agent's prompt did not take the paste");
+  }
+
+  copy(cx) {
+    const list = getItems();
+    if (!list.length) return;
+    cx.write_to_clipboard(buildPrompt(list));
+    notify({ title: "Copied", body: `${list.length} comment${list.length > 1 ? "s" : ""} as Markdown.`, level: "success", timeout: 2500 });
+  }
+
+  undo(cx) {
+    const sent = shared(K.sent);
+    if (!sent) return;
+    putItems([...sent.items, ...getItems()]);
+    this.ensureEditors(cx);
+    setShared(K.sent, null);
+    setShared(K.archive, (shared(K.archive) ?? []).slice(1));
+  }
+
+  setKind(item) {
+    putItems(getItems().map((i) => (i.id === item.id ? { ...i, kind: nextKind(i.kind) } : i)));
+  }
+
+  // Moves a comment up (-1) or down (1) in the list, which is the order it is sent in.
+  move(item, by) {
+    const list = [...getItems()];
+    const from = list.findIndex((i) => i.id === item.id), to = from + by;
+    if (from < 0 || to < 0 || to >= list.length) return;
+    [list[from], list[to]] = [list[to], list[from]];
+    putItems(list);
+    this.sel = to;
+  }
+
+  // Back to the comments of a batch that went out (not those already there).
+  restore(batch, cx) {
+    const have = new Set(getItems().map((i) => i.id));
+    putItems([...getItems(), ...batch.items.filter((i) => !have.has(i.id))]);
+    setShared(K.sent, null);
+    this.view = "list";
+    this.ensureEditors(cx);
+  }
+
+  dropBatch(batch) {
+    setShared(K.archive, (shared(K.archive) ?? []).filter((b) => b.id !== batch.id));
+  }
+
+  // $NVIM_BIN, else nvim from PATH (the app's PATH may differ from the shell's)
+  async nvimBin() {
+    const r = await exec("sh", ["-c", 'printf %s "${NVIM_BIN:-nvim}"'], { timeout: 5000 });
+    return r.stdout || "nvim";
+  }
+
+  // Goes to where a comment was made: its terminal, and for neovim's comments the file and line in that neovim.
+  async jump(item) {
+    this.leaving = Date.now(); // the panel's own click handler must not take the keyboard back (see renderPanel)
+    if (item.terminal) run("pane.focus", { terminal: item.terminal });
+    if (!item.ref || !item.path || !item.terminal || item.terminal.includes("/")) return;
+    try {
+      if (!item.path.startsWith("/") && !item.cwd) throw new Error("the folder of this comment is not known");
+      const abs = item.path.startsWith("/") ? item.path : `${item.cwd}/${item.path}`;
+      // nvim's socket for a terminal: the convention of nvim/lua/plugins/herdr/server.lua
+      const dir = (await exec("sh", ["-c", 'printf %s "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}"'], { timeout: 5000 })).stdout;
+      const sock = `${dir}/herdr-nvim-${item.terminal.replace(/[^A-Za-z0-9]/g, "_")}.sock`;
+      const expr = `luaeval("require('plugins.herdr.app-review').open(_A[1], _A[2])", ${JSON.stringify([abs, item.start ?? 1])})`;
+      const r = await exec(await this.nvimBin(), ["--server", sock, "--remote-expr", expr], { timeout: 5000 });
+      if (r.code !== 0) throw new Error(r.stderr.trim() || "that neovim did not answer");
+    } catch (err) {
+      notify({ title: "Could not open the file", body: String(err.message ?? err).slice(0, 160), level: "warning", timeout: 4000 });
+    }
+  }
+
+  // Gives the keyboard back to the terminal that had it before the panel took it (else the pane to the left).
+  leave() {
+    if (this.back && panes().some((p) => p.terminal === this.back)) run("pane.focus", { terminal: this.back });
+    else run("pane.go", { direction: "left" });
+  }
+
+  // Keys when the panel has the keyboard (click it, or pane.go onto it).
+  key(e, cx) {
+    if (e.modifiers.control || e.modifiers.alt || e.modifiers.platform) return;
+    const list = getItems();
+    const item = list[this.sel];
+    const raw = e.key;
+    const shift = Boolean(e.modifiers.shift) || (raw.length === 1 && raw !== raw.toLowerCase());
+    const k = raw.length === 1 ? raw.toLowerCase() : raw;
+    // Esc: back from the history, else drop the selection (nothing selected: the key is not ours)
+    if (k === "escape") {
+      if (this.view !== "list") this.view = "list";
+      else if (this.keyed && list.length) this.keyed = false; // a selection is only there to drop if a card shows it
+      else { this.leave(); cx.stop_propagation(); return; }
+      cx.stop_propagation();
+      cx.notify();
+      return;
+    }
+    // The selection is shown only once keys are used: the first key (not a move) shows it instead of acting on
+    // a card you cannot see yet.
+    if (!this.keyed && list.length && !["j", "k", "down", "up", "h"].includes(k)) {
+      this.keyed = true;
+      cx.stop_propagation();
+      cx.notify();
+      return;
+    }
+    this.keyed = true;
+    const at = (n) => { this.sel = Math.max(0, Math.min(list.length - 1, n)); };
+    if (k === "h") this.view = this.view === "list" ? "archive" : "list";
+    else if (this.view !== "list") return;
+    else if ((k === "j" || k === "down") && !shift) at(this.sel + 1);
+    else if ((k === "k" || k === "up") && !shift) at(this.sel - 1);
+    else if ((k === "j" || k === "down") && item) this.move(item, 1);
+    else if ((k === "k" || k === "up") && item) this.move(item, -1);
+    else if ((k === "e" || k === "enter") && item) this.edit(item);
+    else if ((k === "d" || k === "x" || k === "backspace" || k === "delete") && item) { this.remove(item); at(this.sel); if (list.length < 2) this.keyed = false; }
+    else if (k === "t" && item) this.setKind(item);
+    else if (k === "p") this.deliver("paste", cx, shift && item ? item.id : null);
+    else if (k === "s") this.deliver("send", cx, shift && item ? item.id : null);
+    else return;
+    cx.stop_propagation();
+    cx.notify();
+  }
+
+  // A comment from neovim: the file and lines it points at, over the code, highlighted.
+  codePreview(t, item) {
+    const state = this.editors.get(item.id);
+    const rows = item.text.split("\n").length;
+    const lineH = Math.round(Math.max(11, settings().font_size - 2) * 1.5);
+    return v_flex().rounded(8).bg(t.background).overflow_hidden()
+      .child(h_flex().h(26).px(10).items_center().gap(6).border_b(1).border_color(t.border)
+        .child(glyph("file-text", 12, t.dim))
+        .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(item.ref.slice(1).replace("#L", ":")))
+        .child(div().flex_none().text_size(10.5).text_color(t.dim).child(`${rows} line${rows > 1 ? "s" : ""}`)))
+      .child(state
+        ? div().h(Math.min(rows, 10) * lineH + 14).child(Editor.new(state).size_full())
+        : quoteBlock(t, clipQuote(item.text).split("\n")));
+  }
+
+  renderPanel(cx) {
+    this.takeCapture();
+    // `prefix p` asks for the keyboard through shared state (the popup it comes from cannot wait for us)
+    const asked = shared("review.focus");
+    if (asked?.at && asked.at !== this.askedAt && Date.now() - asked.at < 4000) {
+      this.askedAt = asked.at;
+      if (asked.terminal) this.back = asked.terminal;
+      cx?.timer.after(150, () => this.handle.focus());
+    }
+    // where Esc goes back to: the terminal that had the keyboard last
+    const was = focused();
+    if (was?.terminal) this.back = was.terminal;
+    const t = theme();
+    const list = getItems();
+    const sent = shared(K.sent);
+    const target = pickTarget(list);
+    const busy = Boolean(this.sending);
+    const archiveView = this.view === "archive";
+    this.sel = Math.max(0, Math.min(this.sel, list.length - 1));
+
+    const meta = (item) =>
+      h_flex().items_center().gap(6).min_w(0)
+        .child(glyph("folder", 12, t.dim))
+        .child(div().truncate().text_size(11.5).text_color(t.muted).child(baseName(item.cwd) || sourceLabel(item)))
+        .when(Boolean(item.branch), (el) => el.child(glyph("git-branch", 12, t.dim)).child(div().truncate().text_size(11.5).text_color(t.dim).child(item.branch)))
+        .child(div().text_size(11).text_color(t.dim).flex_none().child(when(item.at)));
+
+    const mini = (name) => (id, onClick, off, tip) =>
+      div().id(id).w(22).h(22).flex().items_center().justify_center().rounded(6).flex_none().opacity(off ? 0.3 : 1)
+        .when(!off, (el) => el.cursor_pointer().hover((st) => st.bg(t.hover)).on_click(onClick)).tooltip(tip).child(svg(name).size(13).flex_none().text_color(t.dim));
+    const upBtn = mini("mods/review/chevron-up.svg"), downBtn = mini("mods/workspace-chrome/chevron-down.svg");
+    const pasteBtn = mini("mods/review/paste.svg"), sendBtn = mini("mods/review/send.svg");
+
+    const kindPill = (item) => {
+      const k = kindOf(item.kind);
+      const c = k ? t[k.color] : t.dim;
+      return div().id(`rv-kind-${item.id}`).h(20).px(8).flex().items_center().rounded(10).flex_none().cursor_pointer().text_size(10.5).font_medium()
+        .border_1().border_color(k ? c : t.border).text_color(c).when(Boolean(k), (el) => el.bg(t.selected))
+        .hover((st) => st.bg(t.hover)).on_click((_e, cx2) => { this.setKind(item); cx2.notify(); }).tooltip(k ? `Tag: ${k.label}. Click to change it (Bug, Must fix, Question, Nit, none)` : "Add a tag (Bug, Must fix, Question, Nit)").child(k ? k.label : "Tag");
+    };
+
+    const card = (item, i) =>
+      v_flex().id(`rv-${item.id}`).gap(10).p(12).rounded(12).bg(t.surface).border_1()
+        .border_color(this.keyed && i === this.sel ? t.accent : t.border)
+        .on_click(() => { this.sel = i; })
+        .child(h_flex().items_center().gap(8)
+          .child(div().w(20).h(20).flex().items_center().justify_center().rounded(6).bg(t.selected).flex_none().text_size(10.5).font_medium().text_color(t.muted).child(String(i + 1)))
+          .child(div().id(`rv-src-${item.id}`).flex_1().min_w(0).cursor_pointer().on_click(() => this.jump(item))
+            .tooltip(item.ref ? "Open this file at this line in neovim" : "Go to the terminal this came from").child(meta(item)))
+          .child(kindPill(item)))
+        .child(item.ref ? this.codePreview(t, item) : quoteBlock(t, clipQuote(dedent(item.text)).split("\n")))
+        .child(v_flex().px(2).text_size(13).text_color(t.foreground).children(item.comment.split("\n").map((line) => div().child(line || " "))))
+        .child(h_flex().items_center().gap(2)
+          .child(upBtn(`rv-up-${item.id}`, () => this.move(item, -1), i === 0, "Move up (sent earlier)"))
+          .child(downBtn(`rv-dn-${item.id}`, () => this.move(item, 1), i === list.length - 1, "Move down (sent later)"))
+          .child(div().flex_1())
+          .child(pasteBtn(`rv-p1-${item.id}`, (_e, cx2) => this.deliver("paste", cx2, item.id), !target || busy, "Paste only this comment into the agent's prompt (no Enter)"))
+          .child(sendBtn(`rv-s1-${item.id}`, (_e, cx2) => this.deliver("send", cx2, item.id), !target || busy, "Send only this comment to the agent"))
+          .child(iconButton(t, `rv-ed-${item.id}`, "square-pen", () => this.edit(item), "Edit the comment and its tag"))
+          .child(iconButton(t, `rv-rm-${item.id}`, "x", () => this.remove(item), "Delete this comment")));
+
+    const archive = shared(K.archive) ?? [];
+    const batchRow = (b) =>
+      v_flex().id(`rv-b-${b.id}`).gap(8).p(12).rounded(12).bg(t.surface).border_1().border_color(t.border)
+        .child(h_flex().items_center().gap(8)
+          .child(div().flex_1().min_w(0).truncate().text_size(12).font_medium().child(`${b.mode === "paste" ? "Pasted" : "Sent"} ${b.items.length} comment${b.items.length > 1 ? "s" : ""}`))
+          .child(div().text_size(11).text_color(t.dim).flex_none().child(when(b.at)))
+          .child(div().id(`rv-rs-${b.id}`).px(8).h(22).flex().items_center().rounded(6).text_size(11.5).font_medium().text_color(t.accent).cursor_pointer()
+            .hover((st) => st.bg(t.hover)).on_click((_e, cx2) => { this.restore(b, cx2); cx2.notify(); }).child("Restore"))
+          .child(iconButton(t, `rv-bx-${b.id}`, "x", () => this.dropBatch(b), "Remove from the history")))
+        .child(v_flex().gap(3).children(b.items.slice(0, 3).map((it) =>
+          h_flex().gap(6).min_w(0)
+            .when(Boolean(kindOf(it.kind)), (el) => el.child(div().text_size(11.5).font_medium().flex_none().text_color(t[kindOf(it.kind).color]).child(kindOf(it.kind).label)))
+            .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.muted).child(it.comment)))))
+        .when(b.items.length > 3, (el) => el.child(div().text_size(11).text_color(t.dim).child(`+ ${b.items.length - 3} more`)));
+
+    const agentRow = (a, { current = false, onClick = null } = {}) =>
+      h_flex().gap(10).items_center().min_w(0)
+        .child(div().w(30).h(30).flex().items_center().justify_center().rounded(8).bg(t.raised).border_1().border_color(t.border).flex_none().child(agentIcon(a, 16, t.foreground)))
+        .child(v_flex().flex_1().min_w(0).gap(1)
+          .child(div().truncate().text_size(12.5).font_medium().text_color(t.foreground).child(a ? agentLabel(a) : "No agent running"))
+          .child(a
+            ? h_flex().items_center().gap(5).child(div().w(6).h(6).rounded(3).bg(statusColor(t, a.status)).flex_none())
+                .child(div().truncate().text_size(11).text_color(t.dim).child(`${a.space_name} · ${STATUS_WORD[a.status] ?? a.status}`))
+            : div().text_size(11).text_color(t.dim).child("Start one to deliver the review")))
+        .when(current, (el) => el.child(glyph("check", 14, t.accent)));
+
+    const targetPicker = () =>
+      v_flex().gap(6)
+        .child(div().px(4).text_size(10.5).font_medium().text_color(t.dim).child("DELIVER TO"))
+        .child(h_flex().id("rv-target").px(10).py(8).items_center().gap(8).rounded(10).bg(t.surface).border_1().border_color(t.border)
+          .cursor_pointer().hover((s) => s.bg(t.raised)).on_click((_e, cx2) => { this.picking = !this.picking; cx2.notify(); })
+          .child(div().flex_1().min_w(0).child(agentRow(target)))
+          .child(glyph("chevron-down", 14, t.dim)))
+        .when(this.picking, (el) => el.child(v_flex().p(4).rounded(10).bg(t.popover).border_1().border_color(t.border)
+          .children(agents().map((a) =>
+            div().id(`rv-pick-${a.address}`).px(8).py(6).rounded(8).cursor_pointer().hover((s) => s.bg(t.hover))
+              .on_click((_e, cx2) => { setShared(K.target, a.address); this.picking = false; cx2.notify(); })
+              .child(agentRow(a, { current: a.address === target?.address }))))));
+
+    const empty = () =>
+      v_flex().flex_1().items_center().justify_center().gap(14).px(28)
+        .child(div().w(46).h(46).flex().items_center().justify_center().rounded(14).bg(t.surface).border_1().border_color(t.border).child(glyph("file-text", 20, t.dim)))
+        .child(v_flex().items_center().gap(4)
+          .child(div().text_size(14).font_semibold().text_color(t.foreground).child("No comments yet"))
+          .child(div().text_size(12).text_color(t.dim).child("Comment on terminal text, then hand it all to an agent.")))
+        .child(v_flex().gap(8).pt(6)
+          .children([["Open copy mode", ["prefix", "y"]], ["Select text", ["v"]], ["Comment on it", ["c"]]].map(([label, keys], i) =>
+            h_flex().items_center().gap(8)
+              .child(div().w(18).h(18).flex().items_center().justify_center().rounded(9).bg(t.selected).text_size(10.5).text_color(t.muted).child(String(i + 1)))
+              .child(div().text_size(12).text_color(t.muted).child(label))
+              .child(div().flex_1())
+              .children(keys.map((k) => keycap(t, k))))));
+
+    const undoBar = () =>
+      h_flex().mx(12).mb(10).pl(12).pr(6).h(36).items_center().gap(8).rounded(10).bg(t.raised).border_1().border_color(t.border)
+        .child(glyph("circle-check", 14, t.done))
+        .child(div().flex_1().truncate().text_size(12).text_color(t.muted).child(`${sent.verb ?? "Sent"} ${sent.items.length} ${sent.verb === "Pasted" ? "into" : "to"} ${sent.to}`))
+        .child(div().id("rv-undo").px(8).h(24).flex().items_center().rounded(6).text_size(12).font_medium().text_color(t.accent).cursor_pointer()
+          .hover((s) => s.bg(t.hover)).on_click((_e, cx2) => this.undo(cx2)).child("Undo"))
+        .child(iconButton(t, "rv-undo-x", "x", () => setShared(K.sent, null), "Dismiss"));
+
+    const link = (id, label, onClick) =>
+      div().id(id).text_size(11.5).text_color(t.dim).cursor_pointer().hover((s) => s.text_color(t.foreground)).on_click(onClick).child(label);
+
+    return v_flex().id("review").size_full().bg(t.chrome ?? t.surface).text_color(t.foreground)
+      .track_focus(this.handle)
+      .on_key_down((e, cx2) => this.key(e, cx2))
+      // a click gives the panel the keyboard, unless it was a click that moved to a terminal
+      .on_click(() => { if (!this.leaving || Date.now() - this.leaving > 400) this.handle.focus(); })
+      .child(h_flex().h(48).px(16).items_center().gap(8)
+        .child(div().text_size(14).font_semibold().child("Review"))
+        .when(list.length > 0, (el) => el.child(div().px(8).h(18).flex().items_center().rounded(9).bg(t.selected).text_size(11).font_medium().text_color(t.muted).child(String(list.length))))
+        .child(div().flex_1())
+        .when(archive.length > 0 || archiveView, (el) => el.child(div().id("rv-hist").h(24).px(8).flex().items_center().gap(5).rounded(7).flex_none().cursor_pointer()
+          .bg(archiveView ? t.selected : t.chrome ?? t.surface).hover((st) => st.bg(t.hover))
+          .tooltip(archiveView ? "Back to the comments" : "Batches already sent, with Restore")
+          .on_click((_e, cx2) => { this.view = archiveView ? "list" : "archive"; cx2.notify(); })
+          .child(glyph("clock", 12, t.dim)).child(div().text_size(11.5).text_color(t.muted).child(archiveView ? "Back" : "History"))))
+        .child(iconButton(t, "rv-close", "x", () => run("layout.hide", { id: BLOCK }), "Hide the panel")))
+      .when(!archiveView && list.length > 0, (el) => el.child(v_flex().px(12).pb(10).child(targetPicker())))
+      .child(archiveView
+        ? (archive.length
+          ? v_flex().id("rv-archive").flex_1().min_h(0).overflow_y_scrollbar().px(12).pb(12).gap(10).children(archive.map(batchRow))
+          : v_flex().flex_1().items_center().justify_center().child(div().text_size(12).text_color(t.dim).child("Nothing has been sent yet.")))
+        : list.length
+        ? v_flex().id("rv-list").flex_1().min_h(0).overflow_y_scrollbar().px(12).pb(12).gap(10).children(list.map(card))
+        : empty())
+      .when(Boolean(sent) && !archiveView, (el) => el.child(undoBar()))
+      .when(!archiveView && list.length > 0, (el) => el.child(v_flex().px(12).py(10).gap(8).border_t(1).border_color(t.border)
+        .child(h_flex().gap(8)
+          .child(wideButton(t, "rv-paste", this.sending === "paste" ? "Pasting…" : "Paste to chat", KEY_HINTS.paste,
+            { grow: true, disabled: !target || busy, onClick: (_e, cx2) => this.deliver("paste", cx2) }))
+          .child(wideButton(t, "rv-send", this.sending === "send" ? "Sending…" : "Send", KEY_HINTS.send,
+            { disabled: !target || busy, onClick: (_e, cx2) => this.deliver("send", cx2) })))
+        .child(h_flex().gap(16).justify_center().pt(2)
+          .child(link("rv-copy", "Copy as Markdown", (_e, cx2) => this.copy(cx2)))
+          .child(link("rv-clear", this.confirmClear ? "Really clear?" : "Clear all", (_e, cx2) => {
+            if (this.confirmClear) { putItems([]); this.confirmClear = false; } else { this.confirmClear = true; cx2.timer.after(2500, (c3) => { this.confirmClear = false; c3.notify(); }); }
+            cx2.notify();
+          })))
+        .child(div().text_size(10.5).text_color(t.dim).text_center().child("prefix p focuses this panel · j k select · J K move · e edit · t tag · d delete · p paste · s send (⇧: only the selected) · h history · esc back (last: to the terminal)"))));
+  }
+
+  // ---- Dialog: the comment on a capture, or an existing comment being edited ---------------------------------
+
+  initCompose(cx) {
+    const { capture, edit } = this.compose;
+    this.item = edit ? getItems().find((i) => i.id === edit) : null;
+    this.capture = capture ?? this.item;
+    if (!this.capture) {
+      closeOverlay(props().overlay);
+      return;
+    }
+    this.handle = cx.focus_handle();
+    this.kind = this.item?.kind ?? null;
+    this.area = TextareaState.new({ value: this.item?.comment ?? "", placeholder: "What should change?" });
+    this.area.set_auto_grow(3, 8);
+    this.area.on("submit", (e) => { if (!e?.shift) this.save(); });
+    this.area.on("change", (_e, cx2) => cx2.notify());
+    this.area.focus();
+    cx.timer.after(150, () => { if (!this.closed) this.area.focus(); });
+    // Release the keyboard text state with the dialog.
+    this.closed = false;
+  }
+
+  async close() {
+    for (const state of this.editors?.values() ?? []) state.release();
+    this.editors?.clear();
+    if (this.area && !this.closed) {
+      this.closed = true;
+      this.area.release();
+    }
+  }
+
+  save() {
+    const comment = this.area.value().trim();
+    if (!comment) return;
+    const c = this.capture;
+    if (this.item) {
+      putItems(getItems().map((i) => (i.id === this.item.id ? { ...i, comment, kind: this.kind } : i)));
+    } else {
+      setShared(K.sent, null); // a new comment ends the Undo of the last batch
+      putItems([...getItems(), {
+        id: newId(), at: c.at ?? Date.now(), text: c.text, comment, kind: this.kind,
+        terminal: c.terminal, machine: c.machine ?? null, cwd: c.cwd ?? null,
+        title: c.title ?? null, program: c.program ?? null, branch: c.branch ?? null,
+      }]);
+    }
+    closeOverlay(props().overlay);
+  }
+
+  renderCompose() {
+    const t = theme();
+    if (!this.capture) return div();
+    const c = this.capture;
+    const has = this.area.value().trim().length > 0;
+    const lines = dedent(c.text).split("\n");
+    const chip = (name, text) =>
+      h_flex().items_center().gap(5).px(8).h(22).rounded(11).bg(t.raised).border_1().border_color(t.border).flex_none()
+        .child(glyph(name, 12, t.dim)).child(div().text_size(11).text_color(t.muted).child(text));
+    const button = (id, label, primary, onClick) =>
+      h_flex().id(id).h(34).px(16).items_center().rounded(9).text_size(12.5).font_medium().cursor_pointer()
+        .border_1().border_color(primary ? t.solid : t.input).bg(primary ? t.solid : t.raised)
+        .text_color(primary ? t.solid_foreground : t.foreground).opacity(primary && !has ? 0.45 : 1)
+        .hover((s) => s.opacity(0.9)).on_click(onClick).child(label);
+    const kindChip = (k) => {
+      const on = this.kind === k.id;
+      return div().id(`rc-kind-${k.id}`).h(24).px(10).flex().items_center().rounded(12).border_1().cursor_pointer().text_size(11.5).font_medium()
+        .border_color(on ? t[k.color] : t.border).bg(on ? t.selected : t.raised).text_color(on ? t[k.color] : t.muted)
+        .hover((st) => st.bg(t.hover)).on_click((_e, cx2) => { this.kind = on ? null : k.id; cx2.notify(); }).child(k.label);
+    };
+    const hint = (keys, text) => h_flex().items_center().gap(5).children(keys.map((k) => keycap(t, k))).child(div().text_size(11).text_color(t.dim).child(text));
+    return v_flex().id("review-compose").track_focus(this.handle)
+      .on_key_down((e, cx) => {
+        if (e.key === "escape") { closeOverlay(props().overlay); cx.stop_propagation(); }
+        else if (e.key === "enter" && (e.modifiers.control || e.modifiers.platform)) { this.save(); cx.stop_propagation(); }
+      })
+      .w_full().min_h(0).p(20).gap(14).bg(t.popover).text_color(t.foreground)
+      .child(h_flex().items_center().gap(8)
+        .child(div().text_size(15).font_semibold().child(this.item ? "Edit comment" : "Add comment"))
+        .child(div().flex_1())
+        .when(Boolean(c.cwd), (el) => el.child(chip("folder", baseName(c.cwd))))
+        .when(Boolean(c.branch), (el) => el.child(chip("git-branch", c.branch))))
+      .child(v_flex().gap(6)
+        .child(h_flex().px(2).items_center()
+          .child(div().flex_1().text_size(10.5).font_medium().text_color(t.dim).child("SELECTED TEXT"))
+          .child(div().text_size(10.5).text_color(t.dim).child(`${lines.length} line${lines.length > 1 ? "s" : ""}`)))
+        .child(div().id("rc-quote").max_h(170).overflow_y_scrollbar().rounded(8).child(quoteBlock(t, lines))))
+      .child(v_flex().gap(6)
+        .child(div().px(2).text_size(10.5).font_medium().text_color(t.dim).child("TAG (OPTIONAL)"))
+        .child(h_flex().gap(6).flex_wrap().children(KINDS.map(kindChip))))
+      .child(v_flex().gap(6)
+        .child(div().px(2).text_size(10.5).font_medium().text_color(t.dim).child("YOUR COMMENT"))
+        .child(Textarea.new(this.area).px(12).py(10).rounded(10).border_1().border_color(t.accent).bg(t.background).text_size(13).text_color(t.foreground)))
+      .child(h_flex().items_center().gap(8)
+        .child(h_flex().flex_1().items_center().gap(14)
+          .child(hint(["↵"], "save")).child(hint(["⇧", "↵"], "new line")).child(hint(["esc"], "cancel")))
+        .child(button("rc-cancel", "Cancel", false, () => closeOverlay(props().overlay)))
+        .child(button("rc-save", this.item ? "Save" : "Add comment", true, () => this.save())));
+  }
+}

@@ -77,4 +77,5 @@ elseif (vim.env.HC_TERMINAL_ID or "") ~= "" then
   require("plugins.herdr.server")
   require("plugins.herdr.app-labels")
   require("plugins.herdr.app-agent")
+  require("plugins.herdr.app-review")
 end

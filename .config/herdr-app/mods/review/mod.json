@@ -1,0 +1,15 @@
+{
+  "place": "none",
+  "title": "Review",
+  "focusable": true,
+  "palette": [
+    {
+      "title": "Toggle Review",
+      "command": "layout.toggle",
+      "args": {
+        "id": "review"
+      },
+      "words": "comments annotate copy mode agent send"
+    }
+  ]
+}
