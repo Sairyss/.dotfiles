@@ -22,7 +22,8 @@ an `update-channels` never mixes with them.
 
 ## Shared code
 
-- `scripts/lib/herdr-run.sh`: `herdr_run_bin`, the path of `herdr-run`.
+- `scripts/lib/herdr-run.sh`: `herdr_run_bin`, the path of `herdr-run`, and
+  `herdr_target`, `app` or `tui`, for scripts that list or control spaces.
 - `scripts/lib/scope-dirs.sh`: `scope_dirs`, "the current project, else the top
   zoxide directories".
 - `scripts/lib/align-rows.sh`: `align_rows`, aligns the columns of a `list`

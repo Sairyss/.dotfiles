@@ -245,24 +245,28 @@ return {
     },
     -- See Configuration below
     ---@type AtlasConfig
-    opts = {
-      providers = {
-        bitbucket = {
-          user = os.getenv("BITBUCKET_USER"),
-          token = os.getenv("BITBUCKET_TOKEN"),
-          cache_ttl = 300, -- Set to 0 to disable caching.
+    opts = function()
+      -- Evaluated when the plugin first loads (an Atlas key), so the keyring is only asked then.
+      local secret = require("config.secrets").get
+      return {
+        providers = {
+          bitbucket = {
+            user = secret("BITBUCKET_USER"),
+            token = secret("BITBUCKET_TOKEN"),
+            cache_ttl = 300, -- Set to 0 to disable caching.
+          },
+          ---@type AtlasJiraConfig
+          jira = {
+            base_url = secret("JIRA_URL"),
+            email = secret("JIRA_EMAIL"), -- Required for basic authentication only.
+            --- See: https://support.atlassian.com/atlassian-account/docs/manage-api-tokens-for-your-atlassian-account/
+            token = secret("JIRA_TOKEN"),
+            auth_method = "basic", -- "basic" or "bearer", defaults to "basic". If using bearer, set `token` to your API token.
+            api_type = "cloud", -- either "cloud" or "server", defaults to "cloud". Cloud API is v3, server API is v2
+            cache_ttl = 300, -- Set to 0 to disable caching.
+          },
         },
-        ---@type AtlasJiraConfig
-        jira = {
-          base_url = os.getenv("JIRA_URL"),
-          email = os.getenv("JIRA_EMAIL"), -- Required for basic authentication only.
-          --- See: https://support.atlassian.com/atlassian-account/docs/manage-api-tokens-for-your-atlassian-account/
-          token = os.getenv("JIRA_TOKEN"),
-          auth_method = "basic", -- "basic" or "bearer", defaults to "basic". If using bearer, set `token` to your API token.
-          api_type = "cloud", -- either "cloud" or "server", defaults to "cloud". Cloud API is v3, server API is v2
-          cache_ttl = 300, -- Set to 0 to disable caching.
-        },
-      },
-    },
+      }
+    end,
   },
 }

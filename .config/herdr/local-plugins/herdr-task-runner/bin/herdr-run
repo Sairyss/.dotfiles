@@ -40,6 +40,9 @@
 #              focused workspace already runs exactly <command> (compared without quotes) as its foreground
 #              process, jump to its tab instead of starting another. Only for the default and --tab modes; without it every call opens one
 #
+# In the herdr desktop app (not this TUI) this script hands over to ~/.config/herdr-app/bin/herdr-app-run, see
+# the README of the herdr-app config. HERDR_RUN_TARGET=tui|app forces one side, $HERDR_APP_RUN names the script.
+#
 # Transparent panes: a pane with the pane token transparent=1 (a sidebar plugin sets it) is not where you
 #   work. When it has the focus, herdr-run acts as if the pane next to it (right, else left) had it and focuses
 #   that pane, so a sidebar never makes its tab "busy". Without a usable pane next to it nothing changes.
@@ -86,6 +89,23 @@
 # No dependencies beyond bash, grep, cut, head and date: herdr's replies are compact one-line
 # JSON with sorted keys, so the few fields needed are pulled out with grep (see jstr/jnum).
 set -Eeuo pipefail
+
+# Inside a terminal of the herdr desktop app (it sets HC_TERMINAL_ID; the TUI sets HERDR_PANE_ID or
+# HERDR_SOCKET_PATH instead) hand over to the app's own script. HERDR_RUN_TARGET=tui|app forces one side.
+_target=${HERDR_RUN_TARGET:-}
+if [[ -z $_target ]]; then
+  if [[ -n ${HERDR_PANE_ID:-}${HERDR_SOCKET_PATH:-} ]]; then _target=tui
+  elif [[ -n ${HC_TERMINAL_ID:-} ]]; then _target=app; fi
+fi
+if [[ $_target == app ]]; then
+  _app_run="${HERDR_APP_RUN:-${HERDR_APP_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr-app}/bin/herdr-app-run}"
+  [[ ! -x $_app_run ]] || exec "$_app_run" "$@"
+  # detected: the TUI path may still work; forced: say so instead of quietly using the TUI
+  if [[ -n ${HERDR_RUN_TARGET:-} ]]; then
+    echo "herdr-run: HERDR_RUN_TARGET=app but $_app_run is not executable (set HERDR_APP_RUN)" >&2
+    exit 2
+  fi
+fi
 
 herdr="${HERDR_BIN_PATH:-herdr}"
 # source name of the job entries: the plugin's [jobs] source, written by sidebar.py (see hooks.zsh)

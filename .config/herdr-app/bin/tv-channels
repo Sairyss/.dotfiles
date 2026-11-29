@@ -1,0 +1,53 @@
+#!/usr/bin/env python3
+"""Usage: tv-channels [--dir TELEVISION_CONFIG_DIR]
+
+Prints every television channel as one JSON object {name: channel}, for the
+`tv` mod of the herdr app (mods/tv). A channel is its TOML file as parsed, plus
+`_custom` (true when it comes from cable/custom). Same-named channels: the one
+in cable/custom wins, as in tv. Directory: --dir, else $TELEVISION_CONFIG, else
+${XDG_CONFIG_HOME:-$HOME/.config}/television.
+Needs python3 >= 3.11 (tomllib). A file that fails to parse is skipped and
+named on stderr.
+"""
+import json
+import os
+import sys
+import tomllib
+
+
+def config_dir(argv):
+    if len(argv) >= 3 and argv[1] == "--dir":
+        return argv[2]
+    if os.environ.get("TELEVISION_CONFIG"):
+        return os.environ["TELEVISION_CONFIG"]
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+    return os.path.join(base, "television")
+
+
+def main(argv):
+    cable = os.path.join(config_dir(argv), "cable")
+    files = []
+    for root, _dirs, names in os.walk(cable):
+        for n in names:
+            if n.endswith(".toml"):
+                path = os.path.join(root, n)
+                custom = "custom" in os.path.relpath(path, cable).split(os.sep)[:-1]
+                files.append((custom, path))
+    channels = {}
+    # custom last, so it replaces a default of the same name
+    for custom, path in sorted(files):
+        try:
+            with open(path, "rb") as f:
+                data = tomllib.load(f)
+        except (OSError, ValueError) as err:  # ValueError: bad TOML or encoding
+            print(f"tv-channels: skipped {os.path.basename(path)}: {err}", file=sys.stderr)
+            continue
+        meta = data.get("metadata")
+        name = (meta.get("name") if isinstance(meta, dict) else None) or os.path.splitext(os.path.basename(path))[0]
+        name = str(name)
+        data["_custom"] = custom
+        channels[name] = data
+    json.dump(channels, sys.stdout, separators=(",", ":"), default=str)  # default: TOML dates
+
+
+main(sys.argv)

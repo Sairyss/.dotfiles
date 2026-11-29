@@ -15,6 +15,16 @@ _task_runner="${HERDR_TASK_RUNNER_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr/l
 [ -r "$_task_runner/shell.sh" ] && source "$_task_runner/shell.sh"
 unset _task_runner
 
+# herdr desktop app: slow commands show in its jobs panel (does nothing outside the app or when the file is missing)
+_herdr_app_jobs="${HERDR_APP_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr-app}/zsh/jobs.zsh"
+[ -r "$_herdr_app_jobs" ] && source "$_herdr_app_jobs"
+unset _herdr_app_jobs
+
+# our scripts (secret-get, ...) on PATH
+_zsh_scripts="${XDG_CONFIG_HOME:-$HOME/.config}/.zsh/scripts"
+[ -d "$_zsh_scripts" ] && export PATH="$_zsh_scripts:$PATH"
+unset _zsh_scripts
+
 source $CONFIG_DIR/functions.sh
 source $CONFIG_DIR/aliases.sh
 

@@ -71,4 +71,10 @@ vim.g.matchparen_insert_timeout = 2
 if (vim.env.HERDR_PANE_ID or "") ~= "" then
   require("plugins.herdr.claude")
   require("plugins.herdr.server")
+elseif (vim.env.HC_TERMINAL_ID or "") ~= "" then
+  -- the desktop app's terminals: the socket for herdr-run --edit, the labels for the app's nvim mod and claude's
+  -- state as an agent (claude.lua reports to the TUI's agents panel instead)
+  require("plugins.herdr.server")
+  require("plugins.herdr.app-labels")
+  require("plugins.herdr.app-agent")
 end

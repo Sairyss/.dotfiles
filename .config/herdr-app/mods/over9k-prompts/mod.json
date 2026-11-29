@@ -1,0 +1,7 @@
+{
+  "place": "right",
+  "size": 368,
+  "palette": [
+    { "title": "Toggle Timeline", "command": "layout.toggle", "args": { "id": "timeline" }, "words": "prompts history hide show" }
+  ]
+}

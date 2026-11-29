@@ -1,0 +1,537 @@
+#!/usr/bin/env bash
+# Usage: herdr-app-run [options] <command...>
+# herdr-run for the herdr desktop app. herdr-run hands over to this script by itself when it runs inside an app
+# terminal, so callers keep using `herdr-run`. Needs: bash, python3 (JSON), herdr-app and hc on PATH or in
+# ~/.local/bin ($HERDR_APP_BIN and $HC_BIN override them).
+#
+# Where it runs (same words as herdr-run):
+#   (default)  in the focused terminal if its program is a shell, else in a new tab
+#   --tab      always in a new tab
+#   --split    always in a new pane to the right of the focused one
+#   --workspace  where the command has to run in --cwd (or the focused terminal's directory), matched exactly:
+#              in the focused terminal if it is there and idle; else in a space that has a terminal exactly there
+#              (an idle one runs the command, a busy one gets a new tab); else in a new space
+#   --work-dir DIR  like --workspace for DIR. Without a command it only goes there
+#   --here     run in this very terminal (e.g. in a popup)
+#   --job      shortcut: --tab --linger default (HERDR_RUN_LINGER, else 1m)
+#   --background, --bg  start it without taking you there (no focus change). Not with --here/--split
+#   --from TERMINAL  treat this terminal (address, e.g. t7) as the focused one. For callers that run while a popup
+#              has the keyboard, like the prefix mod, where the app reports no focused terminal
+#              $HERDR_APP_RUN_FROM is the same, for callers that can only set the environment (the tv mod)
+#   --cwd DIR  run in DIR instead of the focused terminal's directory (an idle terminal is only reused when it
+#              is already in DIR, otherwise a new tab opens)
+#   --reuse    jump to a terminal of the focused space that runs the same program in the same directory instead
+#              of starting another (looser than herdr-run: the arguments are not compared)
+#   --edit FILE [--line N]  open FILE in a running nvim (:drop) and go there; else a new tab with nvim [+N] FILE in
+#              the file's git root. $HERDR_RUN_NVIM replaces nvim. An nvim is found by its socket, named after
+#              its terminal (~/.config/nvim/lua/plugins/herdr/server.lua defines the name); one whose directory contains
+#              the file wins in any space, an nvim elsewhere only counts in the focused space
+#
+# Around the command (new tabs and splits; an idle terminal is yours and always stays open):
+#   --keep     leave the shell open when the command exits (default: the tab closes)
+#   --linger D keep it open for D (90, 90s, 1m, 1h, 1d; `default` too) after the command exits, then close it. A
+#              failure (non-zero, except Ctrl-C) stays open. During the countdown `k` keeps it, any other key
+#              or Ctrl-C closes it now
+#   --ask, --ask-if R  prompt for extra arguments (R: only when the command matches this bash ERE)
+#
+# Other: --dry-run prints the mode and the exact herdr-app/hc calls without doing anything; -h, --help; -- ends
+# the options. Not in the app: done/failed marks in the sidebar and the "Started in background" toast.
+# Outside the app (no window reachable) the command just runs as is.
+# Failures are appended to ${XDG_STATE_HOME:-~/.local/state}/herdr/herdr-run.log, the same file as herdr-run.
+set -Eeuo pipefail
+
+PATH="$PATH:$HOME/.local/bin"
+app="${HERDR_APP_BIN:-herdr-app}"
+hc="${HC_BIN:-hc}"
+self="${HERDR_APP_RUN:-${HERDR_APP_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr-app}/bin/herdr-app-run}"
+log="${XDG_STATE_HOME:-$HOME/.local/state}/herdr/herdr-run.log"
+
+fail() {
+  local msg="$1" code="${2:-1}"
+  { mkdir -p "$(dirname "$log")" && printf '%s herdr-app-run: %s\n' "$(date '+%F %T')" "$msg" >>"$log"; } 2>/dev/null || true
+  echo "herdr-app-run: $msg" >&2
+  exit "$code"
+}
+trap 'fail "line $LINENO: $BASH_COMMAND"' ERR
+
+# dbg TEXT: with HERDR_APP_RUN_DEBUG=1, a timestamped trace line in the log (what it saw, what it did, how long)
+# (bash 5's $EPOCHREALTIME gives the milliseconds; older bash falls back to whole seconds). Its decimal
+# separator follows the locale (a comma in some), so every non-digit goes
+us() { local t=${EPOCHREALTIME:-$SECONDS.000000}; echo $((10#${t//[!0-9]/})); }
+t0=$(us)
+dbg() {
+  [[ -z ${HERDR_APP_RUN_DEBUG:-} ]] && return 0
+  local ms=$((($(us) - t0) / 1000))
+  { mkdir -p "$(dirname "$log")" && printf '%s herdr-app-run[%s] +%d.%03ds: %s\n' \
+    "$(date '+%F %T')" "$$" $((ms / 1000)) $((ms % 1000)) "$*" >>"$log"; } 2>/dev/null || true
+}
+
+usage() { sed -n '2,/^set -/{/^#/s/^# \{0,1\}//p;}' "${BASH_SOURCE[0]}"; }
+
+from=${HERDR_APP_RUN_FROM:-} mode= mode_flag= keep= linger= bg= reuse= dry= ask= ask_if= opt_cwd= workdir= edit_file= edit_line=
+cmd_args=()
+
+# set_mode MODE FLAG: the options that pick where to run exclude each other
+set_mode() {
+  if [[ -n $mode && $mode != "$1" ]]; then fail "$2 conflicts with $mode_flag" 2; fi
+  mode=$1 mode_flag=${mode_flag:+$mode_flag/}$2
+}
+
+while (($#)); do
+  case $1 in
+    --tab) set_mode tab --tab ;;
+    --job) set_mode tab --job; [[ -n $linger$keep ]] || linger=default ;;
+    --split) set_mode split --split ;;
+    --workspace) set_mode workspace --workspace ;;
+    --work-dir) (($# > 1)) || fail "--work-dir needs a directory" 2; set_mode workdir --work-dir; workdir=$2; shift ;;
+    --here) set_mode here --here ;;
+    --background|--bg) bg=1 ;;
+    --from) (($# > 1)) || fail "--from needs a terminal" 2; from=$2; shift ;;
+    --cwd) (($# > 1)) || fail "--cwd needs a directory" 2; opt_cwd=$2; shift ;;
+    --reuse) reuse=1 ;;
+    --keep) keep=1; linger= ;;
+    --linger) (($# > 1)) || fail "--linger needs a duration" 2; linger=$2; keep=; [[ $linger == default || $linger =~ ^[0-9]+[smhd]?$ ]] || fail "bad duration: $linger" 2; shift ;;
+    --ask) ask=1 ;;
+    --ask-if) (($# > 1)) || fail "--ask-if needs a regex" 2; ask_if=$2; shift ;;
+    --edit) (($# > 1)) || fail "--edit needs a file" 2; edit_file=$2; shift ;;
+    --line) (($# > 1)) || fail "--line needs a number" 2; edit_line=$2; shift
+      [[ $edit_line =~ ^[0-9]*$ ]] || fail "bad --line: $edit_line" 2 ;;
+    --dry-run) dry=1 ;;
+    -h|--help) usage; exit 0 ;;
+    --) shift; cmd_args+=("$@"); break ;;
+    -*) fail "unknown option $1 (see --help)" 2 ;;
+    *) cmd_args+=("$@"); break ;;
+  esac
+  shift
+done
+
+cmd="${cmd_args[*]:-}"
+[[ -z $bg || ( $mode != here && $mode != split ) ]] || fail "--background conflicts with $mode_flag" 2
+[[ -z $opt_cwd || $mode != workdir ]] || fail "--cwd conflicts with --work-dir" 2
+if [[ -n $edit_file ]]; then
+  [[ -z $cmd ]] || fail "--edit takes no command" 2
+  [[ -z $opt_cwd ]] || fail "--edit conflicts with --cwd" 2
+  [[ -z $mode ]] || fail "--edit conflicts with $mode_flag" 2
+  [[ -e $edit_file ]] || fail "--edit: no such file: $edit_file"
+  edit_file=$(cd -P -- "$(dirname -- "$edit_file")" && printf '%s/%s' "$PWD" "$(basename -- "$edit_file")")
+  opt_cwd=$(git -C "$(dirname -- "$edit_file")" rev-parse --show-toplevel 2>/dev/null || dirname -- "$edit_file")
+  # a 0 or empty line number means none
+  if [[ ${edit_line:-0} =~ ^[1-9][0-9]*$ ]]; then
+    printf -v cmd '%q +%s %q' "${HERDR_RUN_NVIM:-nvim}" "$edit_line" "$edit_file"
+  else
+    edit_line=
+    printf -v cmd '%q %q' "${HERDR_RUN_NVIM:-nvim}" "$edit_file"
+  fi
+  mode=tab reuse=
+fi
+[[ -n $cmd || $mode == workdir || $mode == workspace ]] || fail "no command given (see --help)" 2
+[[ -z $edit_line || -n $edit_file ]] || fail "--line only works with --edit" 2
+[[ $linger != default || ${HERDR_RUN_LINGER:-1m} =~ ^[0-9]+[smhd]?$ ]] ||
+  fail "bad linger duration: $HERDR_RUN_LINGER (check HERDR_RUN_LINGER)" 2
+
+# ---------- helpers ----------
+
+# dir_real DIR: the directory with symlinks resolved (as `hc ls` reports it), else DIR as given
+dir_real() { (cd -P -- "$1" 2>/dev/null && pwd) || printf '%s\n' "$1"; }
+
+# json_str TEXT: TEXT as a JSON string
+json_str() { python3 -I -c 'import json, sys; sys.stdout.write(json.dumps(sys.argv[1]))' "$1"; }
+
+# secs DURATION: 90, 90s, 1m, 2h, 1d -> seconds ("default" = $HERDR_RUN_LINGER, else 1m). Base 10, so 08m works
+secs() {
+  local d=$1
+  [[ $d != default ]] || d=${HERDR_RUN_LINGER:-1m}
+  [[ $d =~ ^([0-9]+)([smhd]?)$ ]] || return 1
+  local n=$((10#${BASH_REMATCH[1]}))
+  case ${BASH_REMATCH[2]} in
+    d) echo $((n * 86400)) ;;
+    h) echo $((n * 3600)) ;;
+    m) echo $((n * 60)) ;;
+    *) echo "$n" ;;
+  esac
+}
+
+# label_of COMMAND: tab name from the first real word (skips sudo, env assignments, options)
+label_of() {
+  local words w out
+  read -ra words <<<"$1"
+  for w in "${words[@]}"; do
+    case $w in sudo|doas|command|builtin|exec|nohup|time|nice|env|*=*|-*) continue ;; esac
+    out=${w##*/}; out=${out,,}; out=${out//[^a-z0-9_-]/-}
+    [[ $out == [a-z]* ]] && { echo "${out:0:32}"; return; }
+    break
+  done
+  echo shell
+}
+
+# is_shell PROGRAM: an idle terminal runs a shell in the foreground
+is_shell() { case $1 in sh|bash|zsh|fish|dash|ksh|nu|xonsh) return 0 ;; *) return 1 ;; esac; }
+
+# do_app COMMAND [--arg value]...: one herdr-app call; with --dry-run only printed
+do_app() {
+  if [[ -n $dry ]]; then printf 'herdr-app do'; printf ' %q' "$@"; echo; return 0; fi
+  dbg "herdr-app do $*"
+  local out; out=$("$app" do "$@" 2>&1) || true
+  dbg "  -> ${out//$'\n'/ }"
+  [[ $out != *'"error"'* ]] || fail "herdr-app do $1: ${out//$'\n'/ }"
+}
+do_hc() {
+  if [[ -n $dry ]]; then printf 'hc'; printf ' %q' "$@"; echo; return 0; fi
+  dbg "hc $*"
+  local out rc=0; out=$("$hc" "$@" 2>&1) || rc=$?
+  dbg "  -> rc=$rc ${out//$'\n'/ }"
+  return 0
+}
+
+# Programs that are never jobs. Keep in step with the default of _hj_ignore in zsh/jobs.zsh.
+JOBS_IGNORE='nvim vim vi emacs nano less more man ssh mosh tmux screen zellij htop top btop lazygit lazydocker tig fzf yazi ranger broot k9s herdr claude zsh bash sh fish dash su python python3 node psql mysql sqlite3'
+
+# In a new tab or split: run the command, then close the terminal (hc kill of its own id: herdr starts argv
+# inside an interactive shell that stays open afterwards, so closing is the wrapper's job). Arguments: command,
+# keep flag, linger seconds, job name, ignore list. It also sets the job labels the sidebar's jobs mod shows.
+WRAP='cmd=$1 keep=$2 secs=$3 name=$4 ignore=$5 thr=${HERDR_APP_JOBS_THRESHOLD:-5}
+export PATH="$PATH:$HOME/.local/bin"
+# the job labels the sidebar mod shows (the same ones zsh/jobs.zsh sets for typed commands), after the threshold
+lbl() { hc label "$HC_TERMINAL_ID" "$@" >/dev/null 2>&1; }
+# interactive programs are never jobs (same list as zsh/jobs.zsh): no labels at all for them
+case " $ignore " in *" $name "*) lbl() { :; } ;; esac
+clearjob() { lbl job= job.cmd= job.start= job.end= job.state= job.until=; }
+bye() { hc kill "$HC_TERMINAL_ID" >/dev/null 2>&1; exit 0; }
+c=$(printf %s "${cmd:0:120}" | tr "\n" " ")
+# a file that exists once the command is over: a watcher that wakes up late sees it and sets nothing
+flag="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/herdr-app-job-$$"
+rm -f "$flag"
+start=$(date +%s)
+{ sleep "$thr"; [ -e "$flag" ] || lbl "job=$name" "job.cmd=$c" "job.start=$start" job.state=working; } &
+watcher=$!
+# the shell around this wrapper stays open: a killed wrapper must not leave a "working" job behind
+fin=
+trap "[ -n \"\$fin\" ] || { : > \"\$flag\"; kill \$watcher 2>/dev/null; clearjob; }; rm -f \"\$flag\"" EXIT
+trap "exit 143" TERM
+trap "exit 129" HUP
+trap : INT # Ctrl-C is for the command; this wrapper has to go on
+eval "$cmd"; rc=$?
+trap - INT
+: > "$flag"; kill "$watcher" >/dev/null 2>&1
+state=done; { [ "$rc" -eq 0 ] || [ "$rc" -eq 130 ]; } || state=failed
+now=$(date +%s)
+[ -n "$keep$secs" ] && [ $((now - start)) -ge "$thr" ] &&
+  lbl "job=$name" "job.cmd=$c" "job.start=$start" "job.state=$state" "job.end=$now" ${secs:+"job.until=$((now + secs))"}
+fin=1
+[ -z "$keep" ] || exit "$rc"
+[ -n "$secs" ] || bye
+[ "$state" = done ] || exit "$rc"
+printf "\n[closing in %ss: k keeps it, any other key closes now]\n" "$secs"
+trap bye INT
+if read -rsn1 -t "$secs" k && [ "$k" = k ]; then lbl job.until=; exit 0; fi
+bye'
+
+# wrapper_argv: the argv JSON of the command above for $cmd
+wrapper_argv() {
+  local w='<wrapper>'
+  [[ -n $dry ]] || w=$WRAP
+  # one python start for the whole array
+  python3 -I -c 'import json, sys; sys.stdout.write(json.dumps(["bash", "-c"] + sys.argv[1:], separators=(",", ":")))' \
+    "$w" herdr-app-run "$final" "$keep" "${secs_val:-}" "$name" "${HERDR_APP_JOBS_IGNORE:-$JOBS_IGNORE}"
+}
+
+# ---------- outside the app / --here ----------
+
+# one status call both tells whether the app answers and feeds the state below
+app_status=
+in_app() { app_status=$("$app" status 2>/dev/null); }
+
+if [[ $mode == here ]] || ! in_app; then
+  [[ -z $opt_cwd ]] || cd -- "$opt_cwd"
+  [[ -z $workdir ]] || cd -- "$workdir"
+  if [[ -n $ask || -n $ask_if && $cmd =~ $ask_if ]]; then
+    [[ -t 0 ]] || fail "--ask needs a terminal"
+    read -r -p "$cmd " extra || exit 130
+    cmd="$cmd${extra:+ $extra}"
+  fi
+  [[ -z $dry ]] || { echo "mode=${mode:-default} (as is) dir=$PWD"; echo "run: ${cmd:-${SHELL:-sh}}"; exit 0; }
+  [[ -n $cmd ]] || exec "${SHELL:-sh}"
+  exec bash -c "$cmd"
+fi
+
+# ---------- the state of the window ----------
+
+# One row per terminal: address, program, directory, space, tab, pane, focused (1/0), remote (1/0). The program
+# and directory come from hc (herdr-app ls has neither), the places from herdr-app ls. `hc ls` only knows the
+# terminal'"'"'s own program (zsh even while nvim runs in it), so the foreground process comes from `hc get`, one call
+# per local terminal in parallel (a remote one would need ssh: it keeps the `hc ls` values).
+PY='
+import json, subprocess, sys
+from concurrent.futures import ThreadPoolExecutor
+st, tree, hc = (json.loads(a) for a in sys.argv[1:4])
+hcbin = sys.argv[4]
+info = {t["address"]: t for t in hc.get("terminals", [])}
+def fg(addr):
+    try:
+        out = subprocess.run([hcbin, "get", addr, "--json"], capture_output=True, text=True, timeout=5).stdout
+        return json.loads(out).get("foreground") or {}
+    except Exception:
+        return {}
+SHELLS = {"sh", "bash", "zsh", "fish", "dash", "ksh", "nu", "xonsh"}
+local = [a for a in info if "/" not in a]
+with ThreadPoolExecutor(8) as ex:
+    for a, f in zip(local, ex.map(fg, local)):
+        name = f.get("name")
+        if not name:
+            continue
+        if name in SHELLS and "-c" in f.get("argv", []):  # a wrapper (sh -c ...) is not a prompt
+            name += "-c"
+        elif name in SHELLS and info[a].get("agent") not in SHELLS | {None}:  # hc ls knows an agent the process list doesn'"'"'t
+            name = info[a]["agent"]
+        info[a] = {**info[a], "agent": name, "cwd": f.get("cwd") or info[a].get("cwd")}
+fp = st.get("focused_pane")
+for s in tree["spaces"]:
+    for tab in s["tabs"]:
+        for t in tab["terminals"]:
+            i = info.get(t["terminal"], {})
+            print("\t".join([t["terminal"], i.get("agent") or t.get("app") or "-", i.get("cwd") or "-", s["id"], tab["id"],
+                             t.get("pane") or "-", "1" if t.get("pane") and t.get("pane") == fp else "0",
+                             "1" if s.get("machine") or "/" in t["terminal"] else "0"]))
+'
+rows=$(python3 -I -c "$PY" "$app_status" "$("$app" ls)" "$("$hc" ls --json)" "$hc")
+T_ID=() T_PROG=() T_CWD=() T_SPACE=() T_TAB=() T_PANE=() T_REMOTE=() fi=-1
+while IFS=$'\t' read -r id prog cwd space tab pane foc remote; do
+  [[ -n $id ]] || continue
+  T_ID+=("$id") T_PROG+=("$prog") T_CWD+=("$cwd") T_SPACE+=("$space") T_TAB+=("$tab") T_PANE+=("$pane") T_REMOTE+=("$remote")
+  [[ $foc == 1 ]] && fi=$((${#T_ID[@]} - 1))
+done <<<"$rows"
+
+# --from: the caller knows better than the app which terminal was focused (no terminal is while a popup is open)
+if [[ -n $from ]]; then
+  for i in "${!T_ID[@]}"; do [[ ${T_ID[i]} == "$from" ]] && fi=$i; done
+  ((fi >= 0)) || dbg "unknown --from $from: using the focused terminal of the app"
+fi
+
+if ((fi >= 0)); then
+  f_space=${T_SPACE[fi]} f_tab=${T_TAB[fi]} f_cwd=${T_CWD[fi]} f_remote=${T_REMOTE[fi]}
+  is_shell "${T_PROG[fi]}" && f_idle=1 || f_idle=
+else
+  f_space= f_tab= f_cwd=$PWD f_remote=0 f_idle=
+fi
+# a remote terminal's program is not known (`hc ls` says zsh while nvim runs in it): never typed into
+[[ $f_remote == 1 ]] && { f_cwd=-; f_idle=; }
+
+# ---------- actions ----------
+
+# --ask / --ask-if: the prompt needs a terminal, so the command runs through `herdr-app-run --here --ask`
+final=$cmd
+if [[ -n $cmd && ( -n $ask || ( -n $ask_if && $cmd =~ $ask_if ) ) ]]; then
+  printf -v final '%q --here --ask -- %q' "$self" "$cmd"
+fi
+secs_val=
+[[ -z $linger ]] || secs_val=$(secs "$linger")
+name=$(label_of "$cmd")
+
+# go_to INDEX: show the terminal's space, tab and pane
+go_to() {
+  do_app space.select --id "${T_SPACE[$1]}"
+  do_app tab.select --id "${T_TAB[$1]}"
+  do_app pane.focus --pane "${T_PANE[$1]}"
+}
+
+# type_into INDEX: type the command into an idle terminal (the shell's own prompt, so aliases work)
+# Both `hc send` and `hc keys` deliver only after ~3 s of quiet in the terminal (made for agents, so a person's
+# typing isn't mixed up with theirs), so a command typed right after quitting a program lagged by seconds. A
+# client attached to the terminal types like a person: no wait. So a local terminal gets the line through a short
+# `hc attach` under a pty (size = the terminal's own, so nothing is resized; ctrl+\ detaches). Anything that goes
+# wrong falls back to `hc send`, which is slow but sure. With half-typed text at the prompt, the line is appended
+# to it, where `hc send` would wait for you.
+TYPE_PY='
+import fcntl, json, os, pty, select, struct, subprocess, sys, termios, time
+term, text, hc = sys.argv[1:4]
+g = json.loads(subprocess.run([hc, "get", term, "--json"], capture_output=True, text=True, timeout=5).stdout)
+pid, fd = pty.fork()
+if pid == 0:
+    fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", g.get("rows", 24), g.get("cols", 80), 0, 0))
+    os.execvp(hc, [hc, "attach", term])
+# hc attach asks its terminal for colors, the cell size and device attributes first (the last query, device
+# attributes, ends the list) and waits ~0.5 s for the answers, so they are answered here at once (the values only
+# matter for drawing, which nobody sees). Before the keys are written a failure exits 1 and the caller falls back to
+# `hc send`; after that it never does, or the command would be typed twice.
+DA1 = b"\x1b[c"
+REPLY = (b"\x1b]10;rgb:cccc/cccc/cccc\x1b\\\x1b]11;rgb:0000/0000/0000\x1b\\\x1b]12;rgb:cccc/cccc/cccc\x1b\\"
+         b"\x1b[6;16;8t\x1b[?62;c")
+buf = b""
+def wait(sec, until_da1=False):
+    """Read the attach for up to sec seconds and answer its queries. Returns "da1" once they are answered, "data"
+    for other output (unless until_da1), "end" when the attach is gone, "" after silence."""
+    global buf
+    end = time.time() + sec
+    while time.time() < end:
+        if not select.select([fd], [], [], 0.005)[0]:
+            continue
+        try:
+            d = os.read(fd, 65536)
+        except OSError:
+            return "end"
+        if not d:
+            return "end"
+        buf += d
+        if DA1 in buf:
+            os.write(fd, REPLY)
+            buf = b""
+            return "da1"
+        buf = buf[-8:]  # a query may be split between two reads
+        if not until_da1:
+            return "data"
+    return ""
+try:
+    r = wait(1.0, True)  # the queries; a version that asks none just costs this second
+    if r == "end":
+        sys.exit(1)
+    if r == "da1" and wait(2) != "data":  # the first paint: the attach is up
+        sys.exit(1)
+    os.write(fd, text.encode() + b"\r")
+    try:  # typed: from here on any error still exits 0, or the caller would type it again
+        wait(2)  # the shell echoes
+        wait(0.05)
+        os.write(fd, b"\x1c")
+        wait(0.3)
+    except Exception:
+        pass
+finally:
+    # bounded: ask it to end, then insist; never wait for ever
+    gone = False
+    for sig in (15, 9):
+        if gone:
+            break
+        try:
+            os.kill(pid, sig)
+        except ProcessLookupError:
+            break
+        end = time.time() + 0.5
+        while time.time() < end and not gone:
+            try:
+                gone = os.waitpid(pid, os.WNOHANG)[0] != 0
+            except ChildProcessError:
+                gone = True
+            if not gone:
+                time.sleep(0.01)
+'
+type_into() {
+  [[ -n $final ]] || return 0
+  # control characters (a newline, ctrl+\ that would detach) are not typed raw
+  if [[ -z $dry && ${T_REMOTE[$1]} == 0 && $final != *[[:cntrl:]]* ]] && python3 -I -c "$TYPE_PY" "${T_ID[$1]}" "$final" "$hc" 2>/dev/null; then
+    dbg "typed into ${T_ID[$1]} by attach"
+    return 0
+  fi
+  do_hc send "${T_ID[$1]}" "$final"
+}
+
+# new_tab SPACE FOLDER: a tab running the command (or a plain shell without one); unfocused with --background
+new_tab() {
+  local a=(tab.new)
+  [[ -z $1 ]] || a+=(--space "$1")
+  [[ -z $2 || $2 == - ]] || a+=(--folder "$2")
+  [[ -z $cmd ]] || a+=(--argv "$(wrapper_argv)")
+  [[ -z $bg ]] || a+=(--focus false)
+  do_app "${a[@]}"
+}
+
+# here_default: the default mode for a wanted directory ($1, may be empty) in the focused terminal
+default_in_focus() {
+  local want=$1
+  if [[ -n $f_idle && -z $bg ]] && { [[ -z $want ]] || [[ $(dir_real "$want") == "$f_cwd" ]]; }; then
+    ((fi >= 0)) && type_into "$fi" && return 0
+  fi
+  new_tab "$f_space" "${want:-$f_cwd}"
+}
+
+echo_mode() {
+  local foc=none prog=
+  if ((fi >= 0)); then foc=${T_ID[fi]} prog=${T_PROG[fi]}; fi
+  dbg "args: $* | from=${from:-} mode=${mode:-default} cmd=$cmd focused=$foc prog=$prog idle=${f_idle:-no} cwd=$f_cwd"
+  [[ -z $dry ]] || echo "mode=${mode:-default} bg=${bg:-no} focused=$foc idle=${f_idle:-no} cwd=$f_cwd"
+}
+echo_mode
+
+# --edit: hand the file to a running nvim and go to it. Each nvim listens on a socket named after its terminal
+# (~/.config/nvim/lua/plugins/herdr/server.lua); a socket that doesn't answer (nvim crashed) is skipped. Score: the file is
+# below the nvim's directory 10, same space +4, same tab +1; elsewhere without a path match is no candidate.
+if [[ -n $edit_file ]]; then
+  nvim=${HERDR_RUN_NVIM:-nvim}
+  sockdir=${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}
+  best=-1 best_score=0 best_sock=
+  for i in "${!T_ID[@]}"; do
+    [[ ${T_REMOTE[i]} == 0 ]] || continue
+    sock=$sockdir/herdr-nvim-${T_ID[i]//[^[:alnum:]]/_}.sock
+    [[ -S $sock ]] || continue
+    dir=$("$nvim" --server "$sock" --remote-expr 'getcwd()' 2>/dev/null) || continue
+    score=1
+    [[ $edit_file == "$dir"/* ]] && score=10
+    if [[ ${T_SPACE[i]} == "$f_space" ]]; then
+      score=$((score + 4))
+      [[ ${T_TAB[i]} != "$f_tab" ]] || score=$((score + 1))
+    elif ((score < 10)); then
+      continue
+    fi
+    ((score > best_score)) || continue
+    best=$i best_score=$score best_sock=$sock
+  done
+  if ((best >= 0)); then
+    quoted=${edit_file//\'/\'\'} # a vim string: ' is doubled
+    expr="execute('drop${edit_line:+ +$edit_line} ' . fnameescape('$quoted'))"
+    # Go there first: nvim answers only once the file is loaded, and the switch should not wait for that
+    go_to "$best"
+    if [[ -n $dry ]]; then echo "nvim --server $best_sock --remote-expr \"$expr\""; exit 0; fi
+    if "$nvim" --server "$best_sock" --remote-expr "$expr" >/dev/null 2>&1; then exit 0; fi
+  fi
+  [[ -z $dry ]] || echo "edit: no nvim to reuse: new tab in $opt_cwd"
+fi
+
+# --reuse: the same program in the same directory already runs in the focused space
+if [[ -n $reuse && -n $cmd && ( -z $mode || $mode == tab ) ]]; then
+  prog=$(label_of "$cmd")
+  want=$(dir_real "${opt_cwd:-$f_cwd}")
+  for i in "${!T_ID[@]}"; do
+    [[ ${T_SPACE[i]} == "$f_space" && ${T_REMOTE[i]} == 0 && ${T_CWD[i]} == "$want" ]] || continue
+    [[ $(label_of "${T_PROG[i]}") == "$prog" && ${T_PROG[i]} != - ]] && ! is_shell "${T_PROG[i]}" || continue
+    ((i == fi)) || go_to "$i"
+    exit 0
+  done
+fi
+
+case ${mode:-default} in
+  default) default_in_focus "$opt_cwd" ;;
+  tab) new_tab "$f_space" "${opt_cwd:-$f_cwd}" ;;
+  split)
+    a=(terminal.open --place right --argv "$(wrapper_argv)")
+    [[ -z ${opt_cwd:-} && $f_cwd == - ]] || a+=(--folder "${opt_cwd:-$f_cwd}")
+    do_app "${a[@]}"
+    ;;
+  workspace|workdir)
+    if [[ $mode == workdir ]]; then want=$workdir; else want=${opt_cwd:-$f_cwd}; fi
+    [[ $want != - ]] || fail "$mode_flag: the focused terminal's directory is not known, give --cwd"
+    want=$(dir_real "$want")
+    # 1. the focused terminal is there: exactly the default mode
+    if [[ $f_cwd == "$want" ]]; then [[ -z $cmd ]] || default_in_focus "$want"; exit 0; fi
+    # 2. a terminal of any space is exactly there (an idle one first)
+    pick=-1
+    for i in "${!T_ID[@]}"; do
+      [[ ${T_REMOTE[i]} == 0 && ${T_CWD[i]} == "$want" ]] || continue
+      if is_shell "${T_PROG[i]}"; then pick=$i; break; fi
+      ((pick >= 0)) || pick=$i
+    done
+    if ((pick >= 0)); then
+      if is_shell "${T_PROG[pick]}"; then
+        [[ -n $bg ]] || go_to "$pick"
+        [[ -z $cmd ]] || type_into "$pick"
+      elif [[ -z $cmd ]]; then
+        [[ -n $bg ]] || go_to "$pick"
+      else
+        new_tab "${T_SPACE[pick]}" "$want"
+      fi
+      exit 0
+    fi
+    # 3. no such space: a new one, named after the directory
+    a=(space.new --folder "$want" --name "$(basename -- "$want")")
+    [[ -z $cmd ]] || a+=(--argv "$(wrapper_argv)")
+    [[ -z $bg ]] || a+=(--focus false)
+    do_app "${a[@]}"
+    ;;
+esac

@@ -1,0 +1,410 @@
+// slack-unread: new Slack messages in the sidebar, below the agents. Read-only: no replies,
+// reactions or downloads, so the Slack app asks for read scopes only.
+//
+// Needs (all in Slack's API, nothing else is contacted):
+//   - an app-level token (xapp-, scope connections:write): Socket Mode pushes new messages
+//   - a user token (xoxp-, read scopes only, see SCOPES): names, and which conversations you are in
+// Where the tokens come from, first match wins:
+//   1. the environment: SLACK_APP_TOKEN and SLACK_USER_TOKEN, as the app sees them
+//   2. `secret-get NAME` (environment, then the desktop keyring; see ~/.config/.zsh/scripts/secret-get)
+//   3. as your login shell sees them (a shell started with -i, so what .zshrc or .bashrc sources counts)
+// Tokens are never typed into the app or saved by it: without them the block shows how to store them.
+// Props (set on the layout block):
+//   block     the layout block's id, so the block can grow and shrink with its list
+//   channels  "mentions" (default): channel messages only when they mention you (or @here,
+//             @channel, @everyone); "all"; "none"
+//   app_env, user_env  names of the environment variables (SLACK_APP_TOKEN, SLACK_USER_TOKEN)
+//
+// Slack gives a user token no way to mark a conversation read, so a message stays listed until
+// you click its row (opens the conversation in Slack's web client), right-click it (dismisses it)
+// or write in that conversation yourself. The list (conversation, sender, count; never the
+// message text) and the names it has looked up are kept in memory only, so a restart empties
+// them.
+import { View, div } from "gpui-kit";
+import { v_flex, h_flex } from "gpui-base";
+import { WebSocket } from "websocket";
+import { theme, props, exec, run, checking } from "herdr";
+
+
+// SECRET_GET overrides where the script is; then PATH; then the default path (the app may not have the shell's PATH).
+const SECRET_GET = '"${SECRET_GET:-$(command -v secret-get || echo "${XDG_CONFIG_HOME:-$HOME/.config}/.zsh/scripts/secret-get")}" -q "$1"';
+const MAX_ITEMS = 40;
+const ROW = 46, HEAD = 34, MAX_H = 290, SETUP_H = 230, IDLE_H = 28;
+
+// Read-only: no chat:write, reactions:write or files:read. The *:history scopes are what lets
+// Slack deliver message events for a conversation type.
+const SCOPES = [
+  "channels:read", "groups:read", "im:read", "mpim:read",
+  "channels:history", "groups:history", "im:history", "mpim:history",
+  "users:read",
+];
+const MANIFEST = {
+  display_information: { name: "Herdr unread", description: "Shows new Slack messages in Herdr's sidebar. Read-only." },
+  oauth_config: { scopes: { user: SCOPES } },
+  settings: {
+    event_subscriptions: { user_events: ["message.channels", "message.groups", "message.im", "message.mpim"] },
+    interactivity: { is_enabled: false },
+    org_deploy_enabled: false,
+    socket_mode_enabled: true,
+    token_rotation_enabled: false,
+  },
+};
+const MANIFEST_URL = `https://api.slack.com/apps?new_app=1&manifest_json=${encodeURIComponent(JSON.stringify(MANIFEST))}`;
+
+// Errors that mean the token itself is wrong, so the block goes back to setup. Anything else
+// (rate limits, Slack being down) is retried.
+const AUTH_ERRORS = new Set(["invalid_auth", "not_authed", "token_revoked", "token_expired", "account_inactive", "not_allowed_token_type", "missing_scope"]);
+
+const API_TIMEOUT = 15000;
+// A socket that ends sooner than this after opening is a failure, not a routine renewal.
+const MIN_LIFE = 10000;
+// Slack pings often enough that this much silence means the socket is dead (sleep, a network
+// change). Reconnecting on a quiet socket is cheap, so the limit is generous.
+const READ_TIMEOUT = 5 * 60 * 1000;
+
+// An error's text, with anything that looks like a websocket address (it carries a one-time
+// ticket) cut out.
+const reason = (e) => String(e?.message ?? e).replace(/wss?:\/\/\S+/gi, "wss://…").slice(0, 200);
+
+// Gives up on a promise after `ms`. There is no setTimeout, so cx.sleep is the clock.
+const within = (cx, promise, ms, what) => Promise.race([promise, cx.sleep(ms).then(() => { throw new Error(`${what} took too long`); })]);
+
+async function api(cx, token, method, params = {}, post = false) {
+  const res = await within(cx, post
+    ? fetch(`https://slack.com/api/${method}`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json; charset=utf-8" }, body: JSON.stringify(params) })
+    : fetch(`https://slack.com/api/${method}?${new URLSearchParams(params)}`, { headers: { Authorization: `Bearer ${token}` } }), API_TIMEOUT, "Slack");
+  if (res.status === 429) throw new Error("Slack is rate limiting this app");
+  const text = await within(cx, res.text(), API_TIMEOUT, "Slack");
+  try { return JSON.parse(text); } catch (_) { throw new Error(`Slack answered with status ${res.status}`); }
+}
+
+// Unread items and names live in memory only (nothing about messages touches the disk). Older
+// versions stored them in localStorage: drop what they left behind.
+for (const k of ["items", "names"]) { try { localStorage.removeItem(k); } catch (_) {} }
+
+export default class SlackUnread extends View {
+  init(p, cx) {
+    this.opts = props() ?? p ?? {};
+    this.gen = 0;
+    this.status = "starting"; // starting | live | reconnecting | setup
+    this.error = null;
+    this.items = [];
+    this.names = new Map();
+    this.seen = [];
+    this.queues = new Map(); // conversation id -> the last event being handled there
+    this.me = null;
+    this.team = null;
+    this.userToken = null;
+    this.env = null; // the environment's tokens, asked for once
+        this.ws = null;
+    this.px = null;
+
+    if (checking()) { this.status = "setup"; return; }
+    cx.spawn((cx) => this.start(cx));
+  }
+
+  async close(_cx) {
+    this.gen++;
+    await this.ws?.close().catch(() => {});
+  }
+
+  // ── connection ─────────────────────────────────────────────────────────────────────────
+  needSetup(cx, error = null) {
+    this.status = "setup";
+    this.error = error;
+    this.touch(cx);
+  }
+
+  // The tokens from the environment. The app may not have the variables a shell sets up (it can
+  // be started from a launcher), so with `loginShell` a login shell is asked too. The variable
+  // names go in the script, the values only come back on stdout: they never appear in a command
+  // line. Markers keep whatever an interactive shell prints at startup out of the value.
+  async envTokens(loginShell) {
+    const names = { app: this.opts.app_env ?? "SLACK_APP_TOKEN", user: this.opts.user_env ?? "SLACK_USER_TOKEN" };
+    if (Object.values(names).some((n) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(n))) return {};
+    const script = `printf '<A>%s</A><U>%s</U>' "$${names.app}" "$${names.user}"`;
+    const pick = (out, tag) => out?.match(new RegExp(`<${tag}>(\\S*)</${tag}>`))?.[1] || null;
+    const ask = async (cmd, args) => (await exec(cmd, args, { timeout: 15000 }).catch(() => null))?.stdout ?? null;
+    const sh = (await ask("sh", ["-c", script])) ?? "";
+    const got = { app: pick(sh, "A"), user: pick(sh, "U") };
+    if (loginShell) {
+      // The keyring is asked only for what is missing, and only when no tokens are saved.
+      for (const k of ["app", "user"]) {
+        if (!got[k]) got[k] = ((await ask("sh", ["-c", SECRET_GET, "sh", names[k]])) ?? "").trim().match(/^\S+$/)?.[0] ?? null;
+      }
+    }
+    if (loginShell && (!got.app || !got.user)) {
+      const shell = ((await ask("sh", ["-c", 'printf %s "$SHELL"'])) ?? "").trim();
+      if (shell) {
+        const out = (await ask(shell, ["-ic", script])) ?? "";
+        got.app ||= pick(out, "A");
+        got.user ||= pick(out, "U");
+      }
+    }
+    return got;
+  }
+
+  async start(cx) {
+    const gen = ++this.gen;
+    await this.ws?.close().catch(() => {});
+    this.ws = null;
+    this.status = "starting";
+    this.error = null;
+    this.touch(cx);
+    this.env ??= await this.envTokens(true);
+    const app = this.env.app, user = this.env.user;
+    if (gen !== this.gen) return;
+    if (!app || !user) return this.needSetup(cx);
+    this.userToken = user;
+    // Who you are. Only a rejected token goes back to setup; anything else (Slack down, no
+    // network, rate limit) is tried again, with growing pauses.
+    let pause = 5000;
+    for (;;) {
+      try {
+        const who = await api(cx, user, "auth.test");
+        if (gen !== this.gen) return;
+        if (!who.ok && AUTH_ERRORS.has(who.error)) return this.needSetup(cx, `Slack rejected the user token(${who.error}).`);
+        if (!who.ok) throw new Error(`Slack says ${who.error}`);
+        this.me = who.user_id;
+        this.team = who.team_id;
+        break;
+      } catch (e) {
+        if (gen !== this.gen) return;
+        this.status = "reconnecting";
+        this.error = reason(e);
+        this.touch(cx);
+        await cx.sleep(pause);
+        pause = Math.min(pause * 2, 60000);
+        if (gen !== this.gen) return;
+      }
+    }
+    await this.connectLoop(cx, gen, app);
+  }
+
+  // Socket Mode: Slack names a websocket, then pushes every event on it.
+  async connectLoop(cx, gen, appToken) {
+    let wait = 2000;
+    while (gen === this.gen) {
+      // A routine end of a socket (Slack asks for a new one now and then, or it went quiet) is
+      // reconnected at once and without saying so; a failure waits and shows "reconnecting".
+      let routine = false, opened = 0;
+      try {
+        const o = await api(cx, appToken, "apps.connections.open", {}, true);
+        if (gen !== this.gen) return;
+        if (!o.ok && AUTH_ERRORS.has(o.error)) return this.needSetup(cx, `Slack rejected the app token(${o.error}).`);
+        if (!o.ok) throw new Error(`Slack says ${o.error}`);
+        if (!/^wss:\/\/[a-z0-9.-]+\.slack\.com\//i.test(String(o.url))) throw new Error("Slack sent an unexpected socket address");
+        const ws = await within(cx, WebSocket.connect(o.url), API_TIMEOUT, "Connecting to Slack");
+        if (gen !== this.gen) { await ws.close().catch(() => {}); return; }
+        this.ws = ws;
+        opened = Date.now();
+        for (;;) {
+          const reading = ws.read();
+          reading.catch(() => {}); // when the wait below gives up, the read fails once the socket closes
+          let raw;
+          try { raw = await within(cx, reading, READ_TIMEOUT, "Waiting for Slack"); } catch (e) {
+            if (gen !== this.gen) return;
+            if (/took too long/.test(String(e?.message))) { routine = true; break; }
+            throw e;
+          }
+          if (gen !== this.gen) return;
+          let msg;
+          try { msg = JSON.parse(typeof raw === "string" ? raw : new TextDecoder().decode(raw)); } catch (_) { continue; }
+          if (msg.envelope_id) await ws.write(JSON.stringify({ envelope_id: msg.envelope_id }));
+          if (msg.type === "hello") { wait = 2000; this.status = "live"; this.error = null; this.touch(cx); }
+          else if (msg.type === "disconnect") { routine = true; break; }
+          else if (msg.type === "events_api") this.enqueue(msg.payload?.event, cx);
+        }
+        await ws.close().catch(() => {});
+      } catch (e) {
+        if (gen !== this.gen) return;
+        this.error = reason(e);
+      }
+      if (gen !== this.gen) return;
+      this.ws = null;
+      if (routine && opened && Date.now() - opened >= MIN_LIFE) continue;
+      this.status = "reconnecting";
+      this.touch(cx);
+      await cx.sleep(wait);
+      wait = Math.min(wait * 2, 60000);
+    }
+  }
+
+  // ── messages ───────────────────────────────────────────────────────────────────────────
+  // Events are handled off the read loop, so Slack gets its acknowledgement at once however long
+  // the name lookups take. One conversation's events stay in order; a failed one is dropped.
+  enqueue(ev, cx) {
+    const key = String(ev?.channel ?? "");
+    const before = this.queues.get(key) ?? Promise.resolve();
+    const done = new Promise((resolve) => {
+      cx.spawn(async (cx) => {
+        await before;
+        try { await this.onEvent(ev, cx); } catch (_) {}
+        resolve();
+      });
+    });
+    this.queues.set(key, done);
+    done.then(() => { if (this.queues.get(key) === done) this.queues.delete(key); });
+  }
+
+  // A person's name, or null when Slack wouldn't say (nothing is remembered then).
+  async userName(cx, id) {
+    const key = `u:${id}`;
+    if (this.names.has(key)) return this.names.get(key);
+    const j = await api(cx, this.userToken, "users.info", { user: id }).catch(() => null);
+    const u = j?.ok ? j.user : null;
+    const name = u ? u.profile?.display_name || u.real_name || u.name : null;
+    if (!name) return null;
+    this.names.set(key, name);
+    if (this.names.size > 1000) this.names.delete(this.names.keys().next().value);
+    return name;
+  }
+
+  async convTitle(cx, ev, kind) {
+    if (kind === "im") {
+      const kept = this.items.find((i) => i.id === ev.channel)?.title; // a failed lookup must not rename the row
+      return (ev.user ? await this.userName(cx, ev.user) : ev.username) || kept || "Direct message";
+    }
+    const key = `c:${ev.channel}`;
+    if (this.names.has(key)) return this.names.get(key);
+    const j = await api(cx, this.userToken, "conversations.info", { channel: ev.channel }).catch(() => null);
+    const raw = j?.ok ? j.channel?.name : null;
+    if (!raw) return this.items.find((i) => i.id === ev.channel)?.title ?? (kind === "mpim" ? "Group message" : "Channel");
+    // A group message is named mpdm-alice--bob--carol-1.
+    const title = kind === "mpim" ? raw.replace(/^mpdm-/, "").replace(/-\d+$/, "").split("--").join(", ") : `#${raw}`;
+    this.names.set(key, title);
+    return title;
+  }
+
+  // Slack's message markup as plain text: mentions by name, links by their label.
+  async plain(cx, text) {
+    for (const id of [...new Set([...text.matchAll(/<@([UW][A-Z0-9]+)/g)].map((m) => m[1]))].slice(0, 5)) await this.userName(cx, id);
+    return text
+      .replace(/<@([UW][A-Z0-9]+)(?:\|[^>]*)?>/g, (_m, id) => `@${this.names.get(`u:${id}`) ?? "someone"}`)
+      .replace(/<#[A-Z0-9]+\|([^>]+)>/g, "#$1")
+      .replace(/<!(here|channel|everyone)[^>]*>/g, "@$1")
+      .replace(/<!subteam\^[A-Z0-9]+\|?([^>]*)>/g, (_m, l) => l || "@group")
+      .replace(/<([^>|]+)\|([^>]+)>/g, "$2")
+      .replace(/<([^>]+)>/g, "$1")
+      .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&")
+      .replace(/\s+/g, " ").trim().slice(0, 200);
+  }
+
+  async onEvent(ev, cx) {
+    if (ev?.type !== "message" || !this.me) return;
+    // Edits, deletions, joins and the like are not new messages.
+    if (ev.subtype && !["thread_broadcast", "file_share", "bot_message"].includes(ev.subtype)) return;
+    // You wrote in it, from another device: you have seen what was there.
+    if (ev.user === this.me) {
+      if (this.items.some((i) => i.id === ev.channel)) this.dismiss(ev.channel, cx);
+      return;
+    }
+    const dedupe = `${ev.channel}:${ev.ts}`;
+    if (this.seen.includes(dedupe)) return;
+    this.seen.push(dedupe);
+    if (this.seen.length > 200) this.seen.shift();
+
+    const raw = ev.text ?? "";
+    // @here, @channel and @everyone count too: Slack itself notifies you for them.
+    const mention = raw.includes(`<@${this.me}>`) || /<!(here|channel|everyone)/.test(raw);
+    const kind = ev.channel_type ?? (String(ev.channel).startsWith("D") ? "im" : "channel");
+    const direct = kind === "im" || kind === "mpim";
+    const channels = this.opts.channels ?? "mentions";
+    if (!direct && !(channels === "all" || (channels === "mentions" && mention))) return;
+
+    const [title, who, text] = await Promise.all([
+      this.convTitle(cx, ev, kind),
+      ev.user ? this.userName(cx, ev.user).then((n) => n ?? "someone") : Promise.resolve(ev.username || "bot"),
+      this.plain(cx, raw || (ev.files?.length ? "sent a file" : "")),
+    ]);
+    const old = this.items.find((i) => i.id === ev.channel);
+    const item = { id: ev.channel, team: this.team, title, kind, count: (old?.count ?? 0) + 1, who, text, ts: Number(ev.ts) || Date.now() / 1000, mention: Boolean(old?.mention || mention) };
+    this.items = [item, ...this.items.filter((i) => i.id !== ev.channel)].slice(0, MAX_ITEMS);
+    this.touch(cx);
+  }
+
+  dismiss(id, cx) {
+    this.items = this.items.filter((i) => i.id !== id);
+    this.touch(cx);
+  }
+
+  // Slack's web client; it hands over to the desktop app when that is installed. (open_url only
+  // takes http and https, so a slack:// link can't be used.)
+  open(item, cx) {
+    const team = item.team ?? this.team;
+    cx.open_url(team ? `https://app.slack.com/client/${team}/${item.id}` : "https://app.slack.com/");
+    this.dismiss(item.id, cx);
+  }
+
+  // ── view ───────────────────────────────────────────────────────────────────────────────
+  // The block sizes itself. Nothing to show is still a slim line, not 0: a copy only starts once
+  // its block is shown, so a hidden block would never connect after a restart.
+  // Done where the state changes, not in render(), which may not call commands.
+  wantPx() {
+    if (this.status === "setup") return SETUP_H;
+    const n = this.items.length;
+    if (n) return Math.min(HEAD + n * ROW + 8, MAX_H);
+    return this.status === "reconnecting" ? 30 : IDLE_H;
+  }
+
+  sync() {
+    const px = this.wantPx();
+    if (!this.opts.block || px === this.px) return;
+    this.px = px;
+    run("layout.resize", { id: this.opts.block, px });
+  }
+
+  // Redraw, and fit the block to what it now shows.
+  touch(cx) {
+    this.sync();
+    cx.notify();
+  }
+
+  renderSetup(t) {
+    const button = (id, label, onClick) => div().id(id).h(26).px(10).flex_none().flex().items_center().justify_center()
+      .rounded(6).text_size(12).font_medium().bg(t.raised).border(1).border_color(t.input).text_color(t.foreground)
+      .cursor_pointer().hover((s) => s.opacity(0.85)).on_click(onClick).child(label);
+    // Retry asks the environment and the keyring again, so no restart is needed after storing a token.
+    const retry = (_e, cx) => { this.env = null; this.error = null; cx.spawn((cx) => this.start(cx)); };
+    return v_flex().size_full().min_h(0).bg(t.chrome).border_t(1).border_color(t.border).p(12).gap(8).text_size(12)
+      .child(div().text_size(11.5).font_medium().text_color(t.dim).child("Slack: tokens needed"))
+      .child(div().text_color(t.muted).child("Create the Slack app (read permissions only), then store its app-level token and the user token in the keyring: secret-tool store --label=SLACK_APP_TOKEN Title SLACK_APP_TOKEN (and the same for SLACK_USER_TOKEN). Or set them in the environment. Then retry."))
+      .when(Boolean(this.error), (el) => el.child(div().text_color(t.blocked).child(this.error)))
+      .child(h_flex().gap(8)
+        .child(button("su-create", "Create Slack app", (_e, cx) => cx.open_url(MANIFEST_URL)))
+        .child(button("su-retry", "Retry", retry)));
+  }
+
+  render(cx) {
+    const t = theme();
+    if (this.status === "setup") return this.renderSetup(t);
+
+    const n = this.items.length, trouble = this.status === "reconnecting";
+    // Nothing new and nothing wrong: one quiet line.
+    if (!n && !trouble) return h_flex().size_full().px(16).items_center().bg(t.chrome).border_t(1).border_color(t.border).text_size(11.5).text_color(t.dim).child(this.status === "starting" ? "Slack · connecting…" : "Slack · no new messages");
+    const total = this.items.reduce((s, i) => s + i.count, 0);
+
+    const row = (it) => h_flex().id(`su-${it.id}`).px(8).py(5).gap(8).flex_none().items_start().rounded(8).cursor_pointer()
+      .hover((s) => s.bg(t.hover))
+      .tooltip("Click: open in Slack · Right-click: dismiss")
+      .on_click((_e, cx) => this.open(it, cx))
+      .on_mouse_down("right", (_e, cx) => this.dismiss(it.id, cx))
+      .child(div().size(7).mt(6).flex_none().rounded_full().bg(it.mention ? t.blocked : t.accent))
+      .child(v_flex().flex_1().min_w(0)
+        .child(h_flex().gap(6).items_center()
+          .child(div().flex_1().min_w(0).truncate().text_size(13).font_medium().text_color(t.foreground).child(it.title))
+          .child(div().flex_none().text_size(11).text_color(t.dim).child(String(it.count))))
+        .child(div().truncate().text_size(11.5).text_color(t.dim).child(!it.text ? (it.kind === "im" ? "" : it.who) : it.kind === "im" ? it.text : `${it.who}: ${it.text}`)));
+
+    return v_flex().size_full().min_h(0).bg(t.chrome).border_t(1).border_color(t.border).text_size(13)
+      .child(h_flex().px(16).h(HEAD).pt(10).pb(4).flex_none().items_center().gap(6)
+        .child(div().text_size(11.5).font_medium().text_color(t.dim).child("Slack"))
+        .when(total > 0, (el) => el.child(div().text_size(11).text_color(t.dim).child(String(total))))
+        .when(trouble, (el) => el.child(div().truncate().text_size(11).text_color(t.working).tooltip(this.error ?? "").child("reconnecting…")))
+        .child(div().flex_1())
+        .when(n > 0, (el) => el.child(div().id("su-clear").text_size(11).text_color(t.dim).cursor_pointer()
+          .hover((s) => s.text_color(t.foreground)).tooltip("Dismiss all")
+          .on_click((_e, cx) => { this.items = []; this.touch(cx); }).child("Clear"))))
+      .child(v_flex().id("su-list").flex_1().min_h(0).px(8).overflow_y_scrollbar().children(this.items.map(row)));
+  }
+}

@@ -1,0 +1,795 @@
+// tv: television's channels as a native picker. It reads the channel files of ~/.config/television/cable (through
+// bin/tv-channels, which also lets `custom` override the defaults) and does what tv does with them: run the source
+// command(s), fuzzy-filter the entries as you type, show the preview command's output (with its ANSI colors) and run
+// an action when its key is pressed. What it adds: a channel list that marks channels whose tools are missing,
+// clickable source tabs and key chips (tv can't list a channel's own keys), match highlighting, real scrolling.
+//
+// Open it with mod.open:tv (a channel list) or openOverlay({ mod: "tv", kind: "dialog", props: { channel: "name" } })
+// to start in one channel. Actions run with HERDR_RUN_TARGET=app and HERDR_APP_RUN_FROM=<terminal that was focused>,
+// so `herdr-run` in a channel's scripts places the command like it does from a terminal. Not supported (yet):
+// multi-select, tv's remote-control/mode keys, `become`, actions that need a tty of their own.
+import { View, div, svg } from "gpui-kit";
+import { v_flex, h_flex } from "gpui-base";
+import { exec, appHome, focused, theme, settings, props, closeOverlay, notify, shared, setShared, checking } from "herdr";
+
+// ---- Pure helpers (no host calls): template expansion, fuzzy matching, ANSI parsing ----
+
+// ---------------------------------------------------------------------------------------------------------------
+// Templates: {} (the entry), {split:SEP:IDX} (IDX: N, -N, N..M, N.., ..M) and the operations after a `|`
+// ({split:\t:1|trim}). Anything else in braces (shell's ${VAR:-x}, awk programs, ...) is left alone.
+// ---------------------------------------------------------------------------------------------------------------
+const ANSI_RE = /\x1b\[[0-9;:?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
+const stripAnsi = (s) => s.replace(ANSI_RE, "");
+
+const OPS = {
+  trim: (s) => s.trim(),
+  upper: (s) => s.toUpperCase(),
+  lower: (s) => s.toLowerCase(),
+  strip_ansi: stripAnsi,
+};
+const OP_SPLIT = new RegExp(`\\|(?=(?:${Object.keys(OPS).join("|")})(?:\\||$))`);
+
+// "\\:" is a colon (the separator is written between colons), "\\t" a tab
+const unescapeSep = (s) => s.replace(/\\(t|n|r|\\|:)/g, (_m, c) => ({ t: "\t", n: "\n", r: "\r", "\\": "\\", ":": ":" })[c]);
+
+function pick(parts, idx, sep) {
+  const n = parts.length;
+  const at = (i) => (i < 0 ? n + i : i);
+  const m = /^(-?\d+)?(\.\.)?(-?\d+)?$/.exec(idx);
+  if (!m) return "";
+  if (!m[2]) return m[1] === undefined ? "" : (parts[at(Number(m[1]))] ?? "");
+  const a = m[1] === undefined ? 0 : at(Number(m[1]));
+  const b = m[3] === undefined ? n : at(Number(m[3]));
+  return parts.slice(a, b).join(sep);
+}
+
+/** Expands the templates of `tpl` for `entry`. Single quotes in the value are escaped for a '...' context, which is
+ *  how every channel quotes its fields. */
+function expand(tpl, entry, { quote = true } = {}) {
+  return tpl.replace(/\{([^{}]*)\}/g, (whole, inner, offset, str) => {
+    if (str[offset - 1] === "$") return whole;
+    const [head, ...ops] = inner.split(OP_SPLIT);
+    let value;
+    if (head === "") value = entry;
+    else if (head.startsWith("split:")) {
+      const rest = head.slice(6);
+      const cut = rest.lastIndexOf(":");
+      if (cut < 0) return whole;
+      const sep = unescapeSep(rest.slice(0, cut));
+      value = pick(entry.split(sep), rest.slice(cut + 1), sep);
+    } else if (OPS[head] && !ops.length) {
+      value = OPS[head](entry);
+    } else return whole;
+    for (const op of ops) value = OPS[op](value);
+    return quote ? value.replaceAll("'", "'\\''") : value;
+  });
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Fuzzy matching, fzf-like: space separated terms that must all match; `'exact`, `^prefix`, `suffix$`, `!negated`;
+// smart case (a capital makes the term case sensitive). Returns the score and the matched character positions.
+// ---------------------------------------------------------------------------------------------------------------
+function parseQuery(q) {
+  const terms = [];
+  for (let raw of q.split(/\s+/)) {
+    if (!raw) continue;
+    let kind = "fuzzy";
+    if (raw.startsWith("!") && raw.length > 1) (kind = "neg"), (raw = raw.slice(1));
+    else if (raw.startsWith("'") && raw.length > 1) (kind = "exact"), (raw = raw.slice(1));
+    else if (raw.startsWith("^") && raw.length > 1) (kind = "prefix"), (raw = raw.slice(1));
+    else if (raw.endsWith("$") && raw.length > 1) (kind = "suffix"), (raw = raw.slice(0, -1));
+    terms.push({ kind, s: raw, cs: raw !== raw.toLowerCase() });
+  }
+  return terms;
+}
+
+const SEP = new Set(["/", "_", "-", ".", " ", ":", "\\", "[", "(", "\t"]);
+
+function fuzzy(term, text, lower) {
+  const hay = term.cs ? text : lower;
+  const needle = term.cs ? term.s : term.s.toLowerCase();
+  // forward scan to the first place the whole needle fits, then back to tighten the start
+  let j = 0, end = -1;
+  for (let i = 0; i < hay.length && j < needle.length; i++) if (hay[i] === needle[j]) (j++, (end = i));
+  if (j < needle.length) return null;
+  const pos = new Array(needle.length);
+  j = needle.length - 1;
+  for (let i = end; i >= 0 && j >= 0; i--) if (hay[i] === needle[j]) pos[j--] = i;
+  let score = 0;
+  for (let k = 0; k < pos.length; k++) {
+    const p = pos[k], prev = text[p - 1];
+    score += 16;
+    if (p === 0 || SEP.has(prev)) score += 10;
+    else if (prev === prev?.toLowerCase() && text[p] !== text[p].toLowerCase()) score += 8; // camelCase hump
+    if (k > 0) score += pos[k - 1] === p - 1 ? 8 : -Math.min(6, p - pos[k - 1] - 1);
+  }
+  score -= Math.min(pos[0], 12) * 0.5;
+  score -= (text.length - needle.length) * 0.05;
+  return { score, pos };
+}
+
+function matchQuery(terms, text) {
+  const lower = text.toLowerCase();
+  let score = 0;
+  const pos = [];
+  for (const t of terms) {
+    const hay = t.cs ? text : lower;
+    const needle = t.cs ? t.s : t.s.toLowerCase();
+    if (t.kind === "neg") {
+      if (hay.includes(needle)) return null;
+      continue;
+    }
+    if (t.kind === "fuzzy") {
+      const m = fuzzy(t, text, lower);
+      if (!m) return null;
+      score += m.score;
+      pos.push(...m.pos);
+      continue;
+    }
+    const at = t.kind === "prefix" ? (hay.startsWith(needle) ? 0 : -1) : t.kind === "suffix" ? (hay.endsWith(needle) ? hay.length - needle.length : -1) : hay.indexOf(needle);
+    if (at < 0) return null;
+    score += 20 * needle.length + (at === 0 ? 10 : 0);
+    for (let i = 0; i < needle.length; i++) pos.push(at + i);
+  }
+  return { score, pos };
+}
+
+/** Splits `text` into [{ text, hit }] runs for the (unsorted) match positions. */
+function segments(text, pos) {
+  if (!pos?.length) return [{ text, hit: false }];
+  const hit = new Set(pos);
+  const out = [];
+  for (let i = 0; i < text.length; i++) {
+    const h = hit.has(i);
+    if (out.length && out[out.length - 1].hit === h) out[out.length - 1].text += text[i];
+    else out.push({ text: text[i], hit: h });
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// ANSI text -> lines of [{ text, fg?, bg?, bold?, dim?, italic?, underline? }]. `fg` / `bg` are `{ ansi: 0..15 }`
+// (the theme's colors) or `{ rgb: "#rrggbb" }`. Cursor movement and other escapes are dropped.
+// ---------------------------------------------------------------------------------------------------------------
+const CUBE = [0, 95, 135, 175, 215, 255];
+const hex2 = (n) => n.toString(16).padStart(2, "0");
+function color256(n) {
+  if (n < 16) return { ansi: n };
+  if (n < 232) {
+    const i = n - 16;
+    return { rgb: "#" + [CUBE[Math.floor(i / 36)], CUBE[Math.floor(i / 6) % 6], CUBE[i % 6]].map(hex2).join("") };
+  }
+  const g = 8 + (n - 232) * 10;
+  return { rgb: "#" + hex2(g) + hex2(g) + hex2(g) };
+}
+
+function parseAnsi(text, maxLines = 500) {
+  const lines = [];
+  let st = {};
+  const parts = text.split("\n");
+  for (const raw of parts) {
+    if (lines.length >= maxLines) break;
+    const spans = [];
+    let last = 0;
+    const re = /\x1b\[([0-9;:]*)m|\x1b\[[0-9;:?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
+    const push = (s) => {
+      s = s.replace(/\r/g, "").replace(/\t/g, "    ");
+      if (s) spans.push({ text: s, ...st });
+    };
+    for (let m; (m = re.exec(raw)); ) {
+      push(raw.slice(last, m.index));
+      last = re.lastIndex;
+      if (m[1] === undefined) continue; // not an SGR sequence
+      const c = m[1] === "" ? [0] : m[1].split(/[;:]/).map(Number);
+      for (let i = 0; i < c.length; i++) {
+        const v = c[i];
+        if (v === 0) st = {};
+        else if (v === 1) st = { ...st, bold: true };
+        else if (v === 2) st = { ...st, dim: true };
+        else if (v === 3) st = { ...st, italic: true };
+        else if (v === 4) st = { ...st, underline: true };
+        else if (v === 22) st = { ...st, bold: false, dim: false };
+        else if (v === 23) st = { ...st, italic: false };
+        else if (v === 24) st = { ...st, underline: false };
+        else if (v >= 30 && v <= 37) st = { ...st, fg: { ansi: v - 30 } };
+        else if (v >= 90 && v <= 97) st = { ...st, fg: { ansi: v - 90 + 8 } };
+        else if (v >= 40 && v <= 47) st = { ...st, bg: { ansi: v - 40 } };
+        else if (v >= 100 && v <= 107) st = { ...st, bg: { ansi: v - 100 + 8 } };
+        else if (v === 39) st = { ...st, fg: undefined };
+        else if (v === 49) st = { ...st, bg: undefined };
+        else if (v === 38 || v === 48) {
+          const key = v === 38 ? "fg" : "bg";
+          if (c[i + 1] === 5) (st = { ...st, [key]: color256(c[i + 2] ?? 0) }), (i += 2);
+          else if (c[i + 1] === 2) (st = { ...st, [key]: { rgb: "#" + [c[i + 2], c[i + 3], c[i + 4]].map((n) => hex2((n ?? 0) & 255)).join("") } }), (i += 4);
+        }
+      }
+    }
+    push(raw.slice(last));
+    lines.push(spans);
+  }
+  while (lines.length > 1 && lines[lines.length - 1].length === 0) lines.pop();
+  return lines;
+}
+
+// ---- Frecency: shared "tv.frecency" = { channel: { entry: [uses, last used ms] } } ----
+// The channel list has its own table under CHANNELS. A use counts for half after two weeks.
+const CHANNELS = "~channels", FREC_KEEP = 200;
+const frecencyOf = ([uses, last]) => uses * Math.pow(0.5, (Date.now() - last) / (14 * 86400000));
+const frecTable = (channel) => {
+  const t = (shared("tv.frecency") ?? {})[channel];
+  return t && typeof t === "object" ? t : {};
+};
+// own keys only: an entry called "constructor" must not find Object's
+const frecOf = (table, key) => (Object.hasOwn(table, key) && Array.isArray(table[key]) ? frecencyOf(table[key]) : 0);
+function bump(channel, key) {
+  if (key.length > 400) return; // a long line is not worth remembering (the store is rewritten on every use)
+  const all = { ...(shared("tv.frecency") ?? {}) };
+  delete all[""]; // left by an earlier version whose channel-list key was cut short by the store
+  const table = { ...frecTable(channel) };
+  table[key] = [(Object.hasOwn(table, key) ? table[key][0] ?? 0 : 0) + 1, Date.now()];
+  const keys = Object.keys(table);
+  if (keys.length > FREC_KEEP) keys.sort((a, b) => frecencyOf(table[b]) - frecencyOf(table[a])).slice(FREC_KEEP).forEach((k) => delete table[k]);
+  all[channel] = table;
+  setShared("tv.frecency", all);
+}
+// what a well used entry adds to a fuzzy score (about one good character match per doubling)
+const frecBonus = (f) => Math.min(60, Math.log2(1 + f) * 16);
+
+// ---- Look: the app's neutral popup greys are swapped for the colors of the terminal palette (the theme's
+// background, chrome, selection, accent and ansi colors), so the dialog sits in the same blue-tinted family as the
+// terminals and sidebars. Everything is read from theme(), so it follows any theme. ----
+const alpha = (c, a) => (c?.length === 7 ? c + Math.round(a * 255).toString(16).padStart(2, "0") : c);
+function skin(t) {
+  return {
+    ...t,
+    popover: t.background, // the dialog: the same surface as the content area
+    background: t.chrome, // wells: the filter field and the preview, darker like the sidebar
+    foreground: t.ansi15, // the terminal's text color
+    muted: t.ansi7,
+    dim: alpha(t.ansi7, 0.55),
+    border: alpha(t.ansi7, 0.16),
+    hover: alpha(t.ansi4, 0.1),
+    raised: alpha(t.ansi4, 0.14),
+    selected: t.selection, // the chosen row
+    match: t.ansi3, // matched characters
+  };
+}
+
+// ---- The mod ----
+const POPUP_H = 660, GAP = 10, ROW = 30, LINE = 17, MAX_ENTRIES = 100000, MAX_SHOWN = 2000, PREVIEW_LINES = 600;
+const NAV = { up: -1, down: 1, "ctrl-p": -1, "ctrl-n": 1, "ctrl-k": -1, "ctrl-j": 1, pageup: -10, pagedown: 10 };
+
+// Everything a channel runs (source, preview, actions) knows it runs for the app: its scripts then talk to the app's
+// spaces (herdr-app) instead of the terminal UI's, and herdr-run places commands from the terminal that was focused.
+const appEnv = (was) => ["HERDR_RUN_TARGET=app", ...(was?.terminal ? [`HERDR_APP_RUN_FROM=${was.terminal}`] : [])];
+const sh = (cmd, cwd, timeout = 60000, was = null) => exec("env", [...appEnv(was), "sh", "-c", cmd], { cwd: cwd ?? undefined, timeout });
+
+// "ctrl-d" -> "^d", "enter" -> "⏎", for the key chips
+const pretty = (k) =>
+  k.split("-").map((p) => ({ ctrl: "^", alt: "⌥", shift: "⇧", enter: "⏎", escape: "esc", space: "␣" })[p] ?? p).join("");
+
+function sourcesOf(ch) {
+  const c = ch.source?.command;
+  const list = Array.isArray(c) ? c : c ? [c] : [];
+  return list.map((s) => (typeof s === "string" ? { name: "", run: s } : { name: s.name ?? "", run: s.run ?? s.command ?? "" })).filter((s) => s.run);
+}
+
+export default class Tv extends View {
+  init(p, cx) {
+    this.opts = props() ?? p ?? {};
+    // the prefix mod can't pass props to a mod.json popup: it leaves the channel in shared "tv.channel"
+    this.opts.channel ??= shared("tv.channel") ?? undefined;
+    if (shared("tv.channel")) setShared("tv.channel", null);
+    // taken before the dialog has the keyboard, so commands act on what was focused
+    this.was = focused() ?? {};
+    this.channels = null; // [{ name, def, missing, ... }] once loaded
+    this.error = "";
+    this.ch = null; // the open channel
+    this.srcIdx = 0;
+    this.entries = []; // [{ raw, text }]
+    this.view = []; // [{ i, pos }] after filtering
+    this.loading = false;
+    this.sel = 0;
+    this.hint = "";
+    this.bodyH = 400; // the list area's height in px, measured by render()
+    this.preview = { key: null, lines: null, busy: false };
+    this.cache = new Map();
+    this.token = 0; // source runs
+    this.ptoken = 0; // preview runs
+    // Lists are drawn by hand (only the rows in view): scroll positions in px. A virtual list's own scroll handle
+    // ignored our scroll_to_item requests, and this way following the selection is plain arithmetic.
+    this.listPx = 400; // the list's height in px, set by render()
+    this.scrollPx = 0; // the list's scroll position
+    this.previewPx = 0; // the preview's scroll position
+    // The filter is drawn here, not an Input widget: that one keeps ctrl-a, ctrl-e and the like for editing, so a
+    // channel's own keys would never reach us. Every key arrives in key() instead.
+    this.query = "";
+    this.handle = cx.focus_handle();
+    this.handle.focus();
+    cx.timer.after(400, () => this.handle.focus());
+    if (checking()) return;
+    cx.spawn(async (cx) => {
+      await this.loadChannels();
+      if (this.opts.channel && this.channels) {
+        const c = this.channels.find((x) => x.name === this.opts.channel);
+        if (c) this.openChannel(c, cx);
+        else this.error = `No channel named ${this.opts.channel}`;
+      }
+      cx.notify();
+    });
+  }
+
+  close() {
+    // nothing that is still running may touch the dialog or start more commands
+    this.closed = true;
+    this.token++;
+    this.ptoken++;
+    closeOverlay(props().overlay);
+  }
+
+  // ------------------------------------------------------------------------------------------------ channels
+  async loadChannels() {
+    try {
+      const r = await exec("python3", [`${appHome()}/bin/tv-channels`], { timeout: 15000 });
+      if (r.code !== 0) throw new Error(r.stderr.trim() || `tv-channels exited ${r.code}`);
+      const defs = JSON.parse(r.stdout);
+      const list = Object.entries(defs)
+        .filter(([name]) => name !== "channels") // tv's own channel switcher, this mod is that
+        .map(([name, def]) => ({ name, def, desc: def.metadata?.description ?? "", reqs: def.metadata?.requirements ?? [], custom: !!def._custom, missing: [] }));
+      const reqs = [...new Set(list.flatMap((c) => c.reqs.map((r) => (typeof r === "string" ? r : r.bin ?? r.name ?? ""))))].filter((r) => /^[\w.+-]+$/.test(r));
+      if (reqs.length) {
+        const r = await exec("sh", ["-c", 'for b; do command -v "$b" >/dev/null 2>&1 || printf "%s\\n" "$b"; done', "sh", ...reqs]);
+        const gone = new Set(r.stdout.split("\n").filter(Boolean));
+        for (const c of list) c.missing = c.reqs.filter((q) => gone.has(typeof q === "string" ? q : q.bin ?? q.name));
+      }
+      this.channels = list;
+    } catch (err) {
+      this.error = `Could not read the television channels: ${err.message ?? err}`;
+      this.channels = [];
+    }
+  }
+
+  channelRows() {
+    const frec = frecTable(CHANNELS);
+    const hot = (c) => frecOf(frec, c.name);
+    const terms = parseQuery(this.query);
+    const out = [];
+    for (const c of this.channels ?? []) {
+      const m = terms.length ? matchQuery(terms, `${c.name} ${c.desc}`) : { score: 0, pos: [] };
+      if (m) out.push({ c, score: m.score + frecBonus(hot(c)), hot: hot(c), pos: m.pos.filter((i) => i < c.name.length) });
+    }
+    out.sort((a, b) => b.score - a.score || b.hot - a.hot || Number(b.c.custom) - Number(a.c.custom) || a.c.name.localeCompare(b.c.name));
+    return out;
+  }
+
+  openChannel(c, cx) {
+    this.ch = c;
+    this.srcIdx = 0;
+    this.entries = [];
+    this.view = [];
+    this.sel = 0;
+    this.cache.clear();
+    this.preview = { key: null, lines: null, busy: false };
+    this.query = "";
+    this.toTop();
+    this.handle.focus();
+    bump(CHANNELS, c.name);
+    this.runSource(cx);
+  }
+
+  back(cx) {
+    this.ch = null;
+    this.token++;
+    this.ptoken++;
+    this.loading = false;
+    this.error = "";
+    this.sel = 0;
+    this.query = "";
+    this.toTop();
+    this.handle.focus();
+    cx.notify();
+  }
+
+  // ------------------------------------------------------------------------------------------------ source
+  cwd() {
+    return this.was.terminal?.includes("/") ? undefined : (this.was.cwd ?? undefined);
+  }
+
+  runSource(cx, keepSel = false) {
+    if (this.closed) return;
+    const src = sourcesOf(this.ch.def)[this.srcIdx];
+    const mine = ++this.token;
+    this.loading = true;
+    this.error = "";
+    if (!src) {
+      this.loading = false;
+      this.error = "This channel has no source command";
+      return;
+    }
+    const prevSel = keepSel ? this.view[this.sel]?.i : null;
+    cx.spawn(async (cx) => {
+      const delim = this.ch.def.source?.entry_delimiter ?? "\n";
+      let r;
+      try {
+        r = await sh(src.run, this.cwd(), 120000, this.was);
+      } catch (err) {
+        r = { code: 1, stdout: "", stderr: String(err) };
+      }
+      if (mine !== this.token) return;
+      this.loading = false;
+      if (r.code !== 0 && !r.stdout) this.error = r.stderr.trim().split("\n").slice(-3).join("\n") || `The source exited with ${r.code}`;
+      const display = this.ch.def.source?.display;
+      this.entries = r.stdout
+        .split(delim)
+        .map((l) => l.replace(/\r$/, ""))
+        .filter((l) => l !== "")
+        .slice(0, MAX_ENTRIES)
+        .map((raw) => {
+          const clean = stripAnsi(raw);
+          return { raw: clean, text: (display ? stripAnsi(expand(display, clean, { quote: false })) : clean).replace(/\t/g, "    ") };
+        });
+      this.refilter(!keepSel);
+      if (prevSel != null) this.sel = Math.max(0, this.view.findIndex((v) => v.i === prevSel));
+      cx.notify();
+      this.schedulePreview(cx);
+    });
+  }
+
+  refilter(resetSel) {
+    const terms = parseQuery(this.query);
+    const noSort = !!this.ch.def.source?.no_sort;
+    // like tv: what you used most comes first, before you type anything (frecency = false or no_sort turn it off)
+    const table = this.ch.def.source?.frecency === false || noSort ? {} : frecTable(this.ch.name);
+    const hot = (i) => frecOf(table, this.entries[i].raw);
+    if (!terms.length) {
+      const all = this.entries.slice(0, MAX_SHOWN * 50).map((_e, i) => ({ i, pos: null, f: hot(i) }));
+      this.view = Object.keys(table).length ? [...all.filter((v) => v.f > 0).sort((a, b) => b.f - a.f), ...all.filter((v) => v.f === 0)] : all;
+    } else {
+      const hits = [];
+      for (let i = 0; i < this.entries.length; i++) {
+        const m = matchQuery(terms, this.entries[i].text);
+        if (m) hits.push({ i, pos: m.pos, score: m.score + frecBonus(hot(i)) });
+      }
+      if (!noSort) hits.sort((a, b) => b.score - a.score || a.i - b.i);
+      this.view = hits;
+    }
+    if (resetSel) {
+      this.sel = 0;
+      this.toTop();
+    } else this.sel = Math.min(this.sel, Math.max(0, this.view.length - 1));
+  }
+
+  current() {
+    const v = this.view[this.sel];
+    return v ? this.entries[v.i] : null;
+  }
+
+  move(by, cx) {
+    const n = this.ch ? this.view.length : this.channelRows().length;
+    if (!n) return;
+    this.sel = Math.max(0, Math.min(n - 1, this.sel + by));
+    // keep the selected row in view
+    if (this.sel * ROW < this.scrollPx) this.scrollPx = this.sel * ROW;
+    else if ((this.sel + 1) * ROW > this.scrollPx + this.listPx) this.scrollPx = (this.sel + 1) * ROW - this.listPx;
+    cx.notify();
+    this.schedulePreview(cx);
+  }
+
+  // the list shows its first row again
+  toTop() {
+    this.scrollPx = 0;
+  }
+
+  // ------------------------------------------------------------------------------------------------ preview
+  schedulePreview(cx) {
+    if (this.closed) return;
+    const cmd = this.ch?.def.preview?.command;
+    const entry = this.current();
+    const mine = ++this.ptoken;
+    if (!cmd || !entry) {
+      this.preview = { key: null, lines: null, busy: false };
+      return;
+    }
+    const key = `${this.srcIdx}\u0000${entry.raw}`;
+    if (this.cache.has(key)) {
+      this.preview = { key, lines: this.cache.get(key), busy: false };
+      this.previewTo(entry);
+      cx.notify();
+      return;
+    }
+    this.preview = { ...this.preview, busy: true };
+    cx.spawn(async (cx) => {
+      await cx.sleep(80); // holding an arrow key skips the entries in between
+      if (mine !== this.ptoken) return;
+      let r;
+      try {
+        r = await sh(expand(Array.isArray(cmd) ? cmd[0] : cmd, entry.raw), this.cwd(), 15000, this.was);
+      } catch (err) {
+        r = { code: 1, stdout: "", stderr: String(err) };
+      }
+      if (mine !== this.ptoken) return;
+      const lines = parseAnsi(r.stdout || r.stderr, PREVIEW_LINES);
+      if (this.cache.size > 200) this.cache.clear();
+      this.cache.set(key, lines);
+      this.preview = { key, lines, busy: false };
+      this.previewTo(entry);
+      cx.notify();
+    });
+  }
+
+  // scrolls the preview to the line of preview.offset (a template giving a 1-based line), else to the top
+  previewTo(entry) {
+    const tpl = this.ch.def.preview?.offset;
+    const line = tpl ? Number(expand(tpl, entry.raw, { quote: false })) : 0;
+    this.previewPx = line > 3 ? (line - 4) * LINE : 0;
+  }
+
+  // ------------------------------------------------------------------------------------------------ keys, actions
+  bindings() {
+    const kb = this.ch?.def.keybindings ?? {};
+    const out = {};
+    for (const [k, v] of Object.entries(kb)) if (typeof v === "string" && v.startsWith("actions:")) out[k.toLowerCase()] = v.slice(8);
+    return out;
+  }
+
+  press(key, cx) {
+    if (!this.ch) {
+      if (key === "enter") {
+        const r = this.channelRows()[this.sel];
+        if (r) this.openChannel(r.c, cx);
+      }
+      return true;
+    }
+    const name = this.bindings()[key];
+    if (name) return this.act(name, cx), true;
+    if (key === "enter") return this.select(cx), true;
+    return false;
+  }
+
+  // tv without an action on enter prints the entry for the shell to use: here it goes to the clipboard
+  select(cx) {
+    const e = this.current();
+    if (!e) return;
+    const out = expand(this.ch.def.source?.output ?? "{}", e.raw, { quote: false });
+    bump(this.ch.name, e.raw);
+    this.close();
+    exec("sh", ["-c", 'printf %s "$1" | { wl-copy || xclip -selection clipboard || pbcopy; } >/dev/null 2>&1', "sh", out])
+      .then((r) => notify({ title: r.code ? "No clipboard tool found (wl-copy, xclip, pbcopy)" : "Copied", body: out.slice(0, 120), level: r.code ? "warning" : "info", timeout: 2500 }))
+      .catch(() => {});
+  }
+
+  act(name, cx) {
+    const a = this.ch.def.actions?.[name];
+    const e = this.current();
+    if (!a || !a.command || !e) return;
+    const cmd = expand(a.command, e.raw);
+    const run = () => sh(cmd, this.cwd(), 600000, this.was);
+    const channel = this.ch.name;
+    const failed = (r) => r.code && notify({ title: `${channel}: ${name} failed`, body: (r.stderr || r.stdout).trim().slice(-200), level: "error" });
+    if ((a.mode ?? "execute") === "fork") {
+      // stays open: the list is read again afterwards (an action like "close" or "remove" changes it)
+      cx.spawn(async (cx) => {
+        try {
+          failed(await run());
+        } catch {}
+        if (this.ch?.name === channel) this.runSource(cx, true);
+      });
+      return;
+    }
+    bump(channel, e.raw); // not for "fork" actions: those manage entries (close, remove), they aren't uses
+    this.close();
+    run().then(failed).catch(() => {});
+  }
+
+  // the filter text changed
+  edited(cx) {
+    if (this.ch) this.refilter(true);
+    else (this.sel = 0), this.toTop(); // the channel list filters in render()
+    cx.notify();
+    this.schedulePreview(cx);
+  }
+
+  key(e, cx) {
+    const k = (e.keystroke ?? e.key ?? "").toLowerCase();
+    const stop = () => (cx.stop_propagation(), cx.notify());
+    if (k === "escape") return this.close(), cx.stop_propagation();
+    if (this.ch && k !== "enter" && this.bindings()[k]) return this.act(this.bindings()[k], cx), cx.stop_propagation();
+    if (k in NAV) return this.move(NAV[k], cx), cx.stop_propagation();
+    if (k === "ctrl-t" && this.ch) return this.back(cx), cx.stop_propagation();
+    if (k === "ctrl-s" && this.ch && sourcesOf(this.ch.def).length > 1) {
+      this.srcIdx = (this.srcIdx + 1) % sourcesOf(this.ch.def).length;
+      this.runSource(cx);
+      return stop();
+    }
+    if (k === "ctrl-r" && this.ch) return this.runSource(cx, true), stop();
+    if (k === "home" && !this.query) return this.move(-1e9, cx), cx.stop_propagation();
+    if (k === "end" && !this.query) return this.move(1e9, cx), cx.stop_propagation();
+    if (k === "enter") return this.press("enter", cx), cx.stop_propagation();
+    // editing the filter (at its end; no cursor movement)
+    const m = e.modifiers ?? {};
+    if (k === "backspace") return (this.query = [...this.query].slice(0, -1).join("")), this.edited(cx), cx.stop_propagation();
+    if (k === "ctrl-backspace" || k === "ctrl-w" || k === "alt-backspace") return (this.query = this.query.replace(/\S*\s*$/, "")), this.edited(cx), cx.stop_propagation();
+    if (k === "ctrl-u") return (this.query = ""), this.edited(cx), cx.stop_propagation();
+    if (k === "ctrl-v" || k === "shift-insert" || k === "ctrl-shift-v") {
+      const text = (cx.read_from_clipboard() ?? "").split("\n")[0].replace(/\s+$/, "");
+      if (text) (this.query += text), this.edited(cx);
+      return cx.stop_propagation();
+    }
+    if (e.key_char?.length >= 1 && !m.control && !m.alt && !m.platform && e.key_char >= " ") return (this.query += e.key_char), this.edited(cx), cx.stop_propagation();
+  }
+
+  // ------------------------------------------------------------------------------------------------ rendering
+  color(t, c, fallback) {
+    if (!c) return fallback;
+    return c.rgb ?? t[`ansi${c.ansi}`] ?? fallback;
+  }
+
+  segs(t, text, pos) {
+    return segments(text, pos).map((s) => div().flex_none().when(s.hit, (d) => d.text_color(t.match).font_semibold()).child(s.text));
+  }
+
+  channelPane(t, rows) {
+    const r = rows[this.sel]?.c;
+    const kb = r ? Object.entries(r.def.keybindings ?? {}) : [];
+    const srcs = r ? sourcesOf(r.def) : [];
+    const field = (label, body) => v_flex().gap(2).child(div().text_size(10.5).text_color(t.dim).child(label)).child(div().text_size(12).text_color(t.muted).child(body));
+    return v_flex().w(300).flex_none().h(this.bodyH).p(14).gap(12).rounded(9).border_1().border_color(t.border).bg(t.background)
+      .child(div().text_size(14).font_semibold().text_color(t.foreground).child(r?.name ?? ""))
+      .when(!!r?.desc, (e) => e.child(div().text_size(12).text_color(t.muted).child(r.desc)))
+      .when(!!r?.missing.length, (e) => e.child(div().text_size(12).text_color(t.blocked).child(`Needs ${r.missing.map((m) => (typeof m === "string" ? m : m.bin ?? m.name)).join(", ")} (not found)`)))
+      .when(srcs.length > 1, (e) => e.child(field("Sources", srcs.map((s, i) => s.name || `source ${i + 1}`).join("  ·  "))))
+      .when(kb.length > 0, (e) => e.child(field("Keys", kb.map(([k, v]) => `${pretty(k)}  ${String(v).replace(/^actions:/, "")}`).join("\n"))));
+  }
+
+  // Rows drawn by hand: only those in view, shifted by the scroll position (px) kept in this[key]; the wheel moves it.
+  windowed(t, id, key, count, height, rowH, renderRow) {
+    const total = count * rowH, maxPx = Math.max(0, total - height);
+    this[key] = Math.max(0, Math.min(this[key], maxPx));
+    const px = this[key], first = Math.floor(px / rowH), last = Math.min(count, first + Math.ceil(height / rowH) + 1);
+    const rows = [];
+    for (let i = first; i < last; i++) rows.push(renderRow(i));
+    const thumb = maxPx > 0 ? Math.max(24, (height * height) / total) : 0;
+    return v_flex().id(id).relative().w_full().h(height).flex_none().overflow_hidden()
+      .on_scroll_wheel((e, cx) => {
+        this[key] = Math.max(0, Math.min(this[key] - e.delta.y, maxPx));
+        cx.notify();
+      })
+      .child(v_flex().absolute().left(0).right(0).top(first * rowH - px).children(rows))
+      .when(thumb > 0, (d) => d.child(div().absolute().right(2).top(((height - thumb) * px) / maxPx).w(4).h(thumb).rounded(2).bg(t.border)));
+  }
+
+  channelList(t, rows) {
+    this.sel = Math.min(this.sel, Math.max(0, rows.length - 1));
+    if (!rows.length) return v_flex().flex_1().min_w(0).p(16).child(div().text_size(12).text_color(this.error ? t.blocked : t.dim).child(this.error || (this.channels ? "No channel matches" : "Loading…")));
+    return v_flex().flex_1().min_w(0).h(this.bodyH).child(this.windowed(t, "tv-channels", "scrollPx", rows.length, this.bodyH, ROW, (i) => {
+      const r = rows[i], on = i === this.sel;
+      return h_flex().id(`tvc-${r.c.name}`).h(ROW).flex_none().px(10).gap(10).items_center().rounded(7).cursor_pointer()
+        .when(on, (e) => e.bg(t.selected)).hover((s) => s.bg(t.hover))
+        .on_click((_e, cx) => (this.sel = i, this.openChannel(r.c, cx)))
+        .child(h_flex().flex_none().w(170).overflow_hidden().text_size(13).text_color(r.c.missing.length ? t.dim : t.foreground).children(this.segs(t, r.c.name, r.pos)))
+        .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(r.c.desc))
+        .when(r.c.custom, (e) => e.child(div().flex_none().px(6).py(1).rounded(4).text_size(10).border_1().border_color(t.border).text_color(t.dim).child("custom")))
+        .when(r.c.missing.length > 0, (e) => e.child(div().flex_none().px(6).py(1).rounded(4).text_size(10).text_color(t.blocked).child("missing tool")));
+    }));
+  }
+
+  // heights of the list and the preview panes inside the body (GAP between them when stacked)
+  split(preview, portrait) {
+    const H = this.bodyH, pct = this.ch.def.ui?.preview_panel?.size ?? 50;
+    if (!preview || !portrait) return { list: H, preview: H };
+    const p = Math.max(0, Math.min(H - GAP, Math.round((H - GAP) * pct / 100)));
+    return { list: Math.max(0, H - GAP - p), preview: p };
+  }
+
+  entryList(t, height) {
+    const n = this.view.length;
+    const mono = settings().font_family; // channels pad their columns with spaces
+    return v_flex().flex_1().min_w(0).h(height)
+      .when(n === 0, (e) => e.child(div().p(16).text_size(12).text_color(this.error ? t.blocked : t.dim).child(this.error || (this.loading ? "Loading…" : this.query ? "No match" : "Nothing to show"))))
+      .when(n > 0, (e) => e.child(this.windowed(t, "tv-entries", "scrollPx", n, height, ROW, (i) => {
+        const v = this.view[i], on = i === this.sel;
+        return h_flex().id(`tve-${v.i}`).h(ROW).flex_none().px(10).gap(8).items_center().rounded(7).cursor_pointer().text_size(13).text_color(t.foreground).when(!!mono, (d) => d.font_family(mono))
+          .when(on, (d) => d.bg(t.selected)).hover((s) => s.bg(t.hover))
+          .on_click((_e, cx) => (this.sel = i, this.press("enter", cx), cx.notify(), this.schedulePreview(cx)))
+          .child(h_flex().flex_1().min_w(0).overflow_hidden().children(this.segs(t, this.entries[v.i].text, v.pos)));
+      })));
+  }
+
+  previewPane(t, height, portrait) {
+    const def = this.ch.def, e = this.current();
+    const pct = def.ui?.preview_panel?.size ?? 50;
+    const lines = this.preview.lines ?? [];
+    const header = def.ui?.preview_panel?.header && e ? stripAnsi(expand(def.ui.preview_panel.header, e.raw, { quote: false })) : "";
+    const mono = settings().font_family;
+    const HEAD = 32;
+    // the panel has a 1px border all round; the header is a fixed height so the lines below it can be exact
+    const bodyH = Math.max(0, height - 2 - (header ? HEAD : 0));
+    const body = this.preview.lines === null
+      ? div().p(14).text_size(12).text_color(t.dim).child(this.preview.busy ? "Loading…" : "")
+      : div().w_full().h(bodyH).when(this.preview.busy, (x) => x.opacity(0.45)).child(this.windowed(t, "tv-preview", "previewPx", lines.length, bodyH, LINE, (i) =>
+        h_flex().h(LINE).flex_none().px(14).overflow_hidden().whitespace_nowrap()
+          .children(lines[i].map((s) => div().flex_none().text_color(this.color(t, s.fg, t.foreground)).when(!!s.bg, (x) => x.bg(this.color(t, s.bg))).when(s.bold, (x) => x.font_bold()).when(s.dim, (x) => x.opacity(0.6)).child(s.text)))));
+    return (portrait ? v_flex().w_full() : v_flex().w(`${pct}%`)).h(height).flex_none().min_w(0).rounded(9).border_1().border_color(t.border).bg(t.background).overflow_hidden()
+      .when(!!header, (d) => d.child(h_flex().h(HEAD).flex_none().px(14).items_center().text_size(11.5).font_semibold().text_color(t.muted).truncate().border_b(1).border_color(t.border).child(header)))
+      .child(div().w_full().when(!!mono, (d) => d.font_family(mono)).text_size(12).child(body));
+  }
+
+  chip(t, label, key, hint, onClick) {
+    return h_flex().id(`tvk-${label}-${key}`).flex_none().gap(6).pl(3).pr(8).py(3).rounded(6).items_center().cursor_pointer()
+      .hover((s) => s.bg(t.hover))
+      .on_hover((over, cx) => {
+        this.hint = over ? hint : "";
+        cx.notify();
+      })
+      .on_click((_e, cx) => (this.handle.focus(), onClick(cx)))
+      .child(div().min_w(20).px(5).py(1).rounded(4).bg(t.raised).text_size(11).text_color(t.accent).child(key))
+      .child(div().text_size(11.5).text_color(t.muted).child(label));
+  }
+
+  footer(t) {
+    const chips = [];
+    if (!this.ch) {
+      chips.push(this.chip(t, "open", "⏎", "Open the channel", (cx) => this.press("enter", cx)));
+    } else {
+      const b = this.bindings(), seen = new Set();
+      const desc = (n) => this.ch.def.actions?.[n]?.description ?? n;
+      const order = Object.keys(b).sort((x, y) => (x === "enter" ? -1 : y === "enter" ? 1 : 0));
+      if (!b.enter) chips.push(this.chip(t, "copy", "⏎", "Copy the selected entry to the clipboard", (cx) => this.select(cx)));
+      for (const k of order) {
+        if (seen.has(`${k}`)) continue;
+        seen.add(k);
+        chips.push(this.chip(t, b[k], pretty(k), desc(b[k]), (cx) => this.act(b[k], cx)));
+      }
+      if (sourcesOf(this.ch.def).length > 1) chips.push(this.chip(t, "source", "^s", "Next source", (cx) => (this.srcIdx = (this.srcIdx + 1) % sourcesOf(this.ch.def).length, this.runSource(cx), cx.notify())));
+      chips.push(this.chip(t, "channels", "^t", "Back to the channel list", (cx) => this.back(cx)));
+    }
+    return v_flex().flex_none().gap(2)
+      .child(h_flex().gap(4).flex_wrap().children(chips))
+      .child(div().px(4).h(18).text_size(11).text_color(t.dim).truncate().child(this.hint));
+  }
+
+  render() {
+    const t = skin(theme());
+    const inChannel = !!this.ch;
+    const rows = inChannel ? null : this.channelRows();
+    const srcs = inChannel ? sourcesOf(this.ch.def) : [];
+    const count = inChannel ? `${this.view.length}${this.view.length === this.entries.length ? "" : ` / ${this.entries.length}`}` : `${rows.length}`;
+    const hasPreview = inChannel && !!this.ch.def.preview?.command;
+    this.listPx = inChannel ? this.split(hasPreview, this.ch.def.ui?.layout === "portrait").list : this.bodyH;
+    const portrait = this.ch?.def.ui?.layout === "portrait";
+
+    const crumbs = h_flex().gap(8).items_center().flex_1().min_w(0)
+      .child(div().id("tv-root").text_size(15).font_semibold().text_color(inChannel ? t.dim : t.foreground).when(inChannel, (d) => d.cursor_pointer().hover((s) => s.text_color(t.foreground)).on_click((_e, cx) => this.back(cx))).child("Channels"))
+      .when(inChannel, (d) => d.child(div().text_size(15).text_color(t.dim).child("›")).child(div().text_size(15).font_semibold().text_color(t.foreground).child(this.ch.name)))
+      .when(inChannel && !!this.ch.desc, (d) => d.child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(this.ch.desc)));
+
+    const tabs = srcs.length > 1 ? h_flex().gap(2).p(2).rounded(7).bg(t.raised).children(srcs.map((s, i) =>
+      div().id(`tv-src-${i}`).px(10).py(3).rounded(5).text_size(11.5).cursor_pointer()
+        .when(i === this.srcIdx, (d) => d.bg(t.selected).text_color(t.foreground).font_semibold()).when(i !== this.srcIdx, (d) => d.text_color(t.dim))
+        .on_click((_e, cx) => { this.srcIdx = i; this.runSource(cx); this.handle.focus(); cx.notify(); })
+        .child(s.name || `${i + 1}`))) : null;
+
+    const body = !inChannel
+      ? h_flex().gap(10).flex_1().min_h(0).child(this.channelList(t, rows)).child(this.channelPane(t, rows))
+      : (portrait ? v_flex() : h_flex()).gap(GAP).flex_1().min_h(0).child(this.entryList(t, this.split(hasPreview, portrait).list)).when(hasPreview, (d) => d.child(this.previewPane(t, this.split(true, portrait).preview, portrait)));
+
+    return v_flex().id("tv").track_focus(this.handle).w_full().h(POPUP_H).bg(t.popover).text_size(13).p(18).gap(10)
+      .on_key_down((e, cx) => this.key(e, cx))
+      .child(h_flex().flex_none().gap(10).items_center().child(crumbs).child(tabs ?? div())
+        .child(div().flex_none().text_size(11).text_color(t.dim).child(this.loading ? "loading…" : count))
+        .child(div().id("tv-esc").flex_none().px(6).py(2).rounded(5).text_size(11).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(() => this.close()).child("Esc")))
+      .child(h_flex().flex_none().h(36).px(10).gap(8).items_center().rounded(9).border_1().border_color(t.accent).bg(t.background)
+        .child(svg("mods/workspace-chrome/search.svg").size(15).text_color(t.dim))
+        .child(h_flex().flex_1().min_w(0).h_full().items_center().overflow_hidden().whitespace_nowrap().text_size(12.8)
+          .when(!this.query, (d) => d.child(div().text_color(t.dim).child("Type to filter…")))
+          .when(!!this.query, (d) => d.child(div().flex_none().text_color(t.foreground).child(this.query)))
+          .child(div().flex_none().w(1.5).h(16).ml(1).bg(t.accent).loop("opacity", { from: 0.15, to: 1, period: 1100 }))))
+      .child(div().id("tv-body").flex_1().min_h(0).w_full()
+        .on_size_change((size, cx) => {
+          const h = Math.round(size.height / settings().zoom);
+          if (h !== this.bodyH) (this.bodyH = h), cx.notify();
+        })
+        .child(body.size_full()))
+      .child(this.footer(t));
+  }
+}

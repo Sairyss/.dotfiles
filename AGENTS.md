@@ -41,6 +41,29 @@ open a pull request unless asked.
 - Keep the same density of comments as the surrounding code: explain why, not
   what.
 
+## Secrets
+
+Never export keys from shell startup files (every new shell would ask the
+keyring) and never read them with `os.getenv` or `process.env` at load time.
+Fetch them on demand with `secret-get NAME`
+(`~/.config/.zsh/scripts/secret-get`: the environment first, then
+`secret-tool lookup Title NAME`). Find it through
+`$SECRET_GET`, then `PATH`, then that default path, and cache the value for the
+session. In a shell, use `secret-get -x NAME... -- command`; in neovim,
+`require("config.secrets").get(name)` inside a lazy `opts` function or
+callback. Other tools call the script directly. The value only goes through
+stdout or the environment, never a command line.
+
+To run a program that needs a token, use
+`secret-get -x NAME... -- program [args]`: it exports the secrets for that
+program only, so they never reach the shell, its history or the arguments.
+Store a new secret with `secret-tool store --label=NAME Title NAME` (it
+prompts for the value), because the keyring entry's `Title` must equal the
+variable name. A name that can't be found is skipped without an error. The
+program must be a real executable, not an alias or function (use `command
+program` or its full path). For one you start often, wrap it in a shell
+function that calls `secret-get -x`.
+
 ## Television channels (`.config/television/cable/custom`)
 
 - Our own channels live in `cable/custom`, apart from the defaults that

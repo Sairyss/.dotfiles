@@ -8,6 +8,15 @@ the command just runs as is.
 "Idle" below means the pane's shell is the foreground process, i.e. nothing is
 running in it.
 
+## In the desktop app
+
+Inside a terminal of the herdr desktop app (`HC_TERMINAL_ID` set, no
+`HERDR_PANE_ID` or `HERDR_SOCKET_PATH`) `herdr-run` runs
+`~/.config/herdr-app/bin/herdr-app-run` instead, with the same arguments, so
+channels and key bindings need no change. `HERDR_RUN_TARGET=tui|app` forces one
+side. The rest of this page describes the TUI; the app's script is in
+`~/.config/herdr-app/README.md`.
+
 ## Where a command goes
 
 | Mode | Focused pane idle | Focused pane busy |

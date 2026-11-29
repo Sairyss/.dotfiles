@@ -1,0 +1,3 @@
+# Written by the app into every mod directory that imports its modules.
+gpui-kit.d.ts
+jsconfig.json

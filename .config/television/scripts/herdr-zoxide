@@ -4,11 +4,33 @@
 # zoxide directories, as: directory, workspace id (empty when none is open), name, marker, display label.
 # `open` and `run` jump to the directory through herdr-run (the workspace already open there, else a
 # new one named after it); `run` also starts <command> there.
-# Needs herdr, jq and zoxide (the preview needs eza, see dir-preview).
+# In the herdr desktop app (see herdr_target) the workspaces are the app's spaces, found with herdr-app and hc.
+# Needs herdr (or herdr-app and hc in the app), jq and zoxide (the preview needs eza, see dir-preview).
 set -euo pipefail
 
 source "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/lib/herdr-run.sh"
 source "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/lib/align-rows.sh"
+
+# workspaces: one line per open workspace that has a terminal: directory of its first terminal, id, name.
+# The app's spaces on connected machines are left out (their directories are not on this one).
+workspaces() {
+  if [[ $(herdr_target) == app ]]; then
+    # the live directory comes from `hc get` (`hc ls` has the one the terminal started in)
+    local id name term dir
+    while IFS=$'\t' read -r id name term; do
+      dir=$("${HC_BIN:-hc}" get "$term" --json 2>/dev/null | jq -r '.foreground.cwd // .cwd // empty') || dir=
+      [[ -z $dir ]] || printf '%s\t%s\t%s\n' "$dir" "$id" "$name"
+    done < <("${HERDR_APP_BIN:-herdr-app}" ls | jq -r '
+      .spaces[] | select(.machine == null)
+      | ([.tabs[].terminals[].terminal] | first) as $t | select($t != null) | [.id, .name, $t] | @tsv')
+  else
+    herdr workspace list | jq -r --argjson p "$(herdr pane list)" '
+      .result.workspaces[] as $w
+      | ([$p.result.panes[] | select(.workspace_id == $w.workspace_id)] | first) as $pane
+      | select($pane != null)
+      | "\($pane.cwd)\t\($w.workspace_id)\t\($w.label)"'
+  fi
+}
 
 case ${1:-} in
   list)
@@ -20,11 +42,7 @@ case ${1:-} in
         [[ -n $dir ]] || continue
         seen[$dir]=1
         printf '%s\t%s\t%s\t●\n' "$dir" "$ws" "$label"
-      done < <(herdr workspace list | jq -r --argjson p "$(herdr pane list)" '
-        .result.workspaces[] as $w
-        | ([$p.result.panes[] | select(.workspace_id == $w.workspace_id)] | first) as $pane
-        | select($pane != null)
-        | "\($pane.cwd)\t\($w.workspace_id)\t\($w.label)"')
+      done < <(workspaces)
       if command -v zoxide >/dev/null 2>&1; then
         while IFS= read -r dir; do
           [[ -d $dir && -z ${seen[$dir]:-} ]] && printf '%s\t\t%s\t \n' "$dir" "${dir##*/}"
@@ -41,6 +59,12 @@ case ${1:-} in
   run)
     exec "$(herdr_run_bin)" --work-dir "$2" "$3" ;;
   close)
-    herdr workspace close "$2" >/dev/null ;;
+    if [[ $(herdr_target) == app ]]; then
+      # herdr-app reports a refused command as {"error": ...} on stdout
+      out=$("${HERDR_APP_BIN:-herdr-app}" do space.close "$(jq -nc --arg id "$2" '{id: $id, confirmed: true}')")
+      [[ $out != *'"error"'* ]] || { echo "herdr-zoxide: $out" >&2; exit 1; }
+    else
+      herdr workspace close "$2" >/dev/null
+    fi ;;
   *) echo "usage: herdr-zoxide list | preview <dir> [workspace-id] | open <dir> | run <dir> <command> | close <workspace-id>" >&2; exit 2 ;;
 esac
