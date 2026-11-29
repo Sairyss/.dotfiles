@@ -1,10 +1,10 @@
 // ctrl-g prefix (tmux/neovim-leader style): press ctrl-g, then one key from KEYS. Any other key,
-// or Escape, cancels. Each entry is [command, args]; a function gets the pane/tab/space that was
-// focused before the popup opened. Adapted from the "prefix-keys" mod in github.com/Dot-Fun/herdr-mods
+// or Escape, cancels; ctrl-g again opens the fff file picker. Each entry is [command, args]; a function gets
+// the pane/tab/space that was focused before the popup opened. Adapted from the "prefix-keys" mod in github.com/Dot-Fun/herdr-mods
 // (Apache-2.0); the prefix key itself is bound in keys.json ("ctrl-g": "mod.open:prefix").
 import { View } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { run, focused, props, closeOverlay, openOverlay, notify, home, exec, theme, hc, setShared } from "herdr";
+import { run, focused, props, closeOverlay, openOverlay, notify, home, exec, theme, hc, setShared, nextCommand, checking } from "herdr";
 
 // Runs a program like `herdr-run` does in the TUI: typed into the focused terminal when its shell is idle,
 // else in a new tab (in the focused terminal's folder) that closes when the program exits. That logic lives in
@@ -79,6 +79,9 @@ const KEYS = {
   // television channels, natively (mods/tv): t lists them, s starts in one channel
   t: ["tv", {}],
   s: ["tv", { channel: "herdr-zoxide" }],
+  // G: send the prefix key itself (ctrl-g) to the program in the terminal. Pressing the prefix twice opens the
+  // fff file picker (below), so this is the way to type ctrl-g, e.g. for nvim.
+  G: ["send-prefix"],
 };
 
 const PANE_COMMANDS = new Set(["pane.zoom", "pane.close", "pane.split"]);
@@ -94,6 +97,29 @@ export default class Prefix extends View {
     this.handle = cx.focus_handle();
     this.handle.focus();
     cx.timer.after(300, () => this.handle.focus());
+    if (checking()) return;
+    // The prefix key is bound globally to mod.open, which toggles: pressed again with this popup open it would
+    // just close it, and key() never sees it. keys.json binds ctrl-g in "mod:prefix" to "prefix.fff" instead,
+    // delivered here.
+    cx.spawn(async () => {
+      for (;;) {
+        const command = await nextCommand();
+        // the loop of a popup that is gone may be asked first: pass the command on to a live one
+        if (this.closed) return void run(`prefix.${command}`);
+        if (command === "fff") this.openFff();
+      }
+    });
+  }
+
+  close() {
+    this.closed = true;
+  }
+
+  // the fff file picker of the current project: the tv mod on the fff-files channel
+  openFff() {
+    closeOverlay(props().overlay);
+    setShared("tv.channel", "fff-files");
+    run("mod.open", { name: "tv" });
   }
 
   key(e, cx) {
@@ -103,12 +129,8 @@ export default class Prefix extends View {
     if (["shift", "control", "alt", "meta", "cmd", "platform"].includes(k)) return;
     const f = this.was;
     const overlay = props().overlay;
-    // prefix twice sends the prefix key itself to the program in the terminal
-    if (e.modifiers.control && k === "g") {
-      closeOverlay(overlay);
-      if (f.terminal) hc(["keys", f.terminal, "ctrl+g"]).catch(() => {});
-      return;
-    }
+    // prefix twice: the fff file picker of the current project (tv mod, channel fff-files)
+    if (e.modifiers.control && k === "g") return this.openFff();
     const hit = Object.hasOwn(KEYS, k) ? KEYS[k] : undefined;
     if (e.modifiers.control || e.modifiers.alt || e.modifiers.platform || !hit) {
       closeOverlay(overlay);
@@ -146,6 +168,11 @@ export default class Prefix extends View {
       closeOverlay(overlay);
       setShared("tv.channel", extra.channel ?? null);
       run("mod.open", { name: "tv" });
+      return;
+    }
+    if (name === "send-prefix") {
+      closeOverlay(overlay);
+      if (f.terminal) hc(["keys", f.terminal, "ctrl+g"]).catch(() => {});
       return;
     }
     if (name === "run") {

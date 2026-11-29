@@ -68,7 +68,20 @@
     "ctrl-g": "mod.open:prefix",
     "cmd-alt-t": "mod.open:auto-title"
   },
+  "mod:prefix": {
+    "ctrl-g": "prefix.fff"
+  },
+  "mod:tv": {
+    "ctrl-g": "terminal"
+  },
+  "mod:picker": {
+    "ctrl-g": "terminal"
+  },
+  "mod:auto-title": {
+    "ctrl-g": "terminal"
+  },
   "mod:over9k-switcher": {
+    "ctrl-g": "terminal",
     "ctrl-tab": "over9k-switcher.next",
     "ctrl-shift-tab": "over9k-switcher.prev"
   },

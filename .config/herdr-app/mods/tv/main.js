@@ -4,6 +4,19 @@
 // an action when its key is pressed. What it adds: a channel list that marks channels whose tools are missing,
 // clickable source tabs and key chips (tv can't list a channel's own keys), match highlighting, real scrolling.
 //
+// A channel may add `[source] live_command` (tv ignores it): a command that does the ranking itself. It is run
+// on every keystroke with {} = the query (also for the first list, with an empty query: the plain source
+// command is for tv alone) and its output order is kept: the filter only highlights. Meant for a ranking the
+// channel's own tool does (the fff-files channel: fff's).
+//
+// Row decoration, all optional `[source]` keys that tv ignores (templates as in `display`):
+//   color  a status word: a bar in front of the row (dotted, solid, outlined or low line, see shape()) and the
+//          text take its colour (modified amber, untracked cyan,
+//          new/staged/open green, deleted red, renamed purple, ignored dim; "" or "clean": none)
+//   title  the bold part of the row, and detail: the dim part after it. They replace `display` on screen only:
+//          filtering and highlighting still use `display`, whose characters are mapped onto the two parts
+//   badge  a small pill at the right edge, in the status colour (e.g. "modified", "open")
+//
 // Open it with mod.open:tv (a channel list) or openOverlay({ mod: "tv", kind: "dialog", props: { channel: "name" } })
 // to start in one channel. Actions run with HERDR_RUN_TARGET=app and HERDR_APP_RUN_FROM=<terminal that was focused>,
 // so `herdr-run` in a channel's scripts places the command like it does from a terminal. Not supported (yet):
@@ -264,6 +277,22 @@ const NAV = { up: -1, down: 1, "ctrl-p": -1, "ctrl-n": 1, "ctrl-k": -1, "ctrl-j"
 const appEnv = (was) => ["HERDR_RUN_TARGET=app", ...(was?.terminal ? [`HERDR_APP_RUN_FROM=${was.terminal}`] : [])];
 const sh = (cmd, cwd, timeout = 60000, was = null) => exec("env", [...appEnv(was), "sh", "-c", cmd], { cwd: cwd ?? undefined, timeout });
 
+// a status word -> a colour of the theme (null: none), see `[source] color`
+function tone(t, word) {
+  if (!word || word === "clean") return null;
+  if (/ignored/.test(word)) return t.dim;
+  if (/^staged/.test(word)) return t.ansi2; // staged_new, staged_modified, staged_deleted: green
+  if (/delet/.test(word)) return t.ansi1;
+  if (/renam/.test(word)) return t.ansi5;
+  if (/untracked/.test(word)) return t.ansi6; // apart from staged, which is green
+  if (/new|staged|open/.test(word)) return t.ansi2;
+  return t.ansi3; // modified, conflicted, ...
+}
+
+// the shape of a status word's bar, like fff.nvim's signs plus one: dots (untracked, ignored), a low line
+// (deleted), an outline (a new file: staged_new), else a solid bar. The colour says staged or not.
+const shape = (word) => (/untracked|ignored/.test(word) ? "dots" : /delet/.test(word) ? "under" : /new/.test(word) ? "hollow" : "solid");
+
 // "ctrl-d" -> "^d", "enter" -> "⏎", for the key chips
 const pretty = (k) =>
   k.split("-").map((p) => ({ ctrl: "^", alt: "⌥", shift: "⇧", enter: "⏎", escape: "esc", space: "␣" })[p] ?? p).join("");
@@ -407,11 +436,13 @@ export default class Tv extends View {
       return;
     }
     const prevSel = keepSel ? this.view[this.sel]?.i : null;
+    const live = this.liveCommand();
+    const run = live ? expand(live, this.query) : src.run;
     cx.spawn(async (cx) => {
       const delim = this.ch.def.source?.entry_delimiter ?? "\n";
       let r;
       try {
-        r = await sh(src.run, this.cwd(), 120000, this.was);
+        r = await sh(run, this.cwd(), 120000, this.was);
       } catch (err) {
         r = { code: 1, stdout: "", stderr: String(err) };
       }
@@ -419,6 +450,8 @@ export default class Tv extends View {
       this.loading = false;
       if (r.code !== 0 && !r.stdout) this.error = r.stderr.trim().split("\n").slice(-3).join("\n") || `The source exited with ${r.code}`;
       const display = this.ch.def.source?.display;
+      const src2 = this.ch.def.source ?? {};
+      const color = src2.color;
       this.entries = r.stdout
         .split(delim)
         .map((l) => l.replace(/\r$/, ""))
@@ -426,7 +459,20 @@ export default class Tv extends View {
         .slice(0, MAX_ENTRIES)
         .map((raw) => {
           const clean = stripAnsi(raw);
-          return { raw: clean, text: (display ? stripAnsi(expand(display, clean, { quote: false })) : clean).replace(/\t/g, "    ") };
+          const field = (tpl) => (tpl ? stripAnsi(expand(tpl, clean, { quote: false })).replace(/\s+/g, " ").trim() : "");
+          const text = (display ? stripAnsi(expand(display, clean, { quote: false })) : clean).replace(/\t/g, "    ");
+          const title = field(src2.title), detail = field(src2.detail);
+          // where the two parts sit in `text`, to move match positions onto them: the detail first, then the
+          // title at its first occurrence outside the detail (a name often reappears inside a path)
+          const dAt = detail ? text.indexOf(detail) : -1;
+          let tAt = -1;
+          for (let i = title ? text.indexOf(title) : -1; i >= 0; i = text.indexOf(title, i + 1)) {
+            if (dAt < 0 || i >= dAt + detail.length || i + title.length <= dAt) {
+              tAt = i;
+              break;
+            }
+          }
+          return { raw: clean, status: field(color).toLowerCase(), badge: field(src2.badge), text, title, detail, tAt, dAt };
         });
       this.refilter(!keepSel);
       if (prevSel != null) this.sel = Math.max(0, this.view.findIndex((v) => v.i === prevSel));
@@ -435,8 +481,21 @@ export default class Tv extends View {
     });
   }
 
+  // the open channel's live_command, if it has one (the first source only: it replaces filtering the list)
+  liveCommand() {
+    const c = this.ch?.def.source?.live_command;
+    return typeof c === "string" && c && this.srcIdx === 0 ? c : "";
+  }
+
   refilter(resetSel) {
     const terms = parseQuery(this.query);
+    if (this.liveCommand()) {
+      // the command ranked and filtered already: keep its order, highlight what the query matches
+      this.view = this.entries.slice(0, MAX_SHOWN * 50).map((e, i) => ({ i, pos: terms.length ? matchQuery(terms, e.text)?.pos ?? null : null }));
+      if (resetSel) (this.sel = 0), this.toTop();
+      else this.sel = Math.min(this.sel, Math.max(0, this.view.length - 1));
+      return;
+    }
     const noSort = !!this.ch.def.source?.no_sort;
     // like tv: what you used most comes first, before you type anything (frecency = false or no_sort turn it off)
     const table = this.ch.def.source?.frecency === false || noSort ? {} : frecTable(this.ch.name);
@@ -583,6 +642,15 @@ export default class Tv extends View {
 
   // the filter text changed
   edited(cx) {
+    if (this.ch && this.liveCommand()) {
+      // ask the command again once typing pauses; the list stays as it is meanwhile
+      const q = this.query;
+      cx.spawn(async (cx) => {
+        await cx.sleep(50);
+        if (!this.closed && q === this.query) this.runSource(cx);
+      });
+      return cx.notify();
+    }
     if (this.ch) this.refilter(true);
     else (this.sel = 0), this.toTop(); // the channel list filters in render()
     cx.notify();
@@ -624,8 +692,40 @@ export default class Tv extends View {
     return c.rgb ?? t[`ansi${c.ansi}`] ?? fallback;
   }
 
-  segs(t, text, pos) {
-    return segments(text, pos).map((s) => div().flex_none().when(s.hit, (d) => d.text_color(t.match).font_semibold()).child(s.text));
+  segs(t, text, pos, color) {
+    return segments(text, pos).map((s) => div().flex_none().when(!!color && !s.hit, (d) => d.text_color(color)).when(s.hit, (d) => d.text_color(t.match).font_semibold()).child(s.text));
+  }
+
+  // The status bar in front of a row (always 5px wide, so the text lines up whatever the shape)
+  signBar(c, word, on) {
+    const h = on ? 20 : 16;
+    if (!c) return div().flex_none().w(5).h(h);
+    const col = v_flex().flex_none().w(5).h(20).items_center();
+    switch (shape(word)) {
+      case "dots":
+        return col.justify_center().gap(2).children([0, 1, 2].map(() => div().w(3).h(3).rounded(1).bg(c)));
+      case "under":
+        return col.child(div().flex_1()).child(div().w(5).h(3).rounded(1).bg(c));
+      case "hollow":
+        return col.justify_center().child(div().w(4).h(h).rounded(2).border_1().border_color(c));
+      default:
+        return col.justify_center().child(div().w(3).h(h).rounded(2).bg(c));
+    }
+  }
+
+  // One row of an entry list: [status bar] title/text [dim detail] ... [badge]. See "Row decoration" at the top.
+  rowBody(t, e, pos, on) {
+    const src = this.ch.def.source ?? {}, c = tone(t, e.status);
+    const bar = src.color ? this.signBar(c, e.status, on) : null;
+    const slice = (from, len) => (pos ?? []).filter((p) => p >= from && p < from + len).map((p) => p - from);
+    const parts = e.title
+      ? [
+          h_flex().flex_none().max_w(420).truncate().font_semibold().children(this.segs(t, e.title, e.tAt >= 0 ? slice(e.tAt, e.title.length) : null, c)),
+          ...(e.detail ? [h_flex().flex_1().min_w(0).overflow_hidden().ml(10).text_size(12).text_color(t.dim).children(this.segs(t, e.detail, e.dAt >= 0 ? slice(e.dAt, e.detail.length) : null))] : []),
+        ]
+      : [h_flex().flex_1().min_w(0).overflow_hidden().children(this.segs(t, e.text, pos, c))];
+    const badge = e.badge ? div().flex_none().px(7).py(1).rounded(5).text_size(10).border_1().border_color(alpha(c ?? t.dim, 0.45)).bg(alpha(c ?? t.dim, 0.12)).text_color(c ?? t.dim).child(e.badge.replace(/_/g, " ")) : null;
+    return h_flex().flex_1().min_w(0).gap(6).items_center().when(!!bar, (d) => d.child(bar)).children(parts).when(!!badge && !!e.title && !e.detail, (d) => d.child(div().flex_1().min_w(0))).when(!!badge, (d) => d.child(badge));
   }
 
   channelPane(t, rows) {
@@ -691,7 +791,7 @@ export default class Tv extends View {
         return h_flex().id(`tve-${v.i}`).h(ROW).flex_none().px(10).gap(8).items_center().rounded(7).cursor_pointer().text_size(13).text_color(t.foreground).when(!!mono, (d) => d.font_family(mono))
           .when(on, (d) => d.bg(t.selected)).hover((s) => s.bg(t.hover))
           .on_click((_e, cx) => (this.sel = i, this.press("enter", cx), cx.notify(), this.schedulePreview(cx)))
-          .child(h_flex().flex_1().min_w(0).overflow_hidden().children(this.segs(t, this.entries[v.i].text, v.pos)));
+          .child(this.rowBody(t, this.entries[v.i], v.pos, on));
       })));
   }
 

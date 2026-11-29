@@ -60,7 +60,8 @@ nvim's terminal is not listed.
 
 A native version of `tv` for the channels in `~/.config/television/cable`
 (`$TELEVISION_CONFIG` if set). `ctrl-g t` opens it (`mod.open:tv` also works);
-`ctrl-g s` starts in the `herdr-zoxide` channel. It lists the channels,
+`ctrl-g s` starts in the `herdr-zoxide` channel, `ctrl-g ctrl-g` in the
+`fff-files` one (see below). It lists the channels,
 the ones you used most first, then `custom` ones; a channel whose tools
 (`requirements`) are missing is marked. Enter opens a channel:
 type to filter, up/down (or `ctrl-n`/`ctrl-p`) to move, enter or a click to
@@ -76,6 +77,38 @@ list). The footer lists the channel's keys as chips; hover one for the
 action's description. Templates are `{}` and `{split:SEP:N}` (`N`, `-N`,
 `N..M`, with `|trim`, `|upper`, `|lower`, `|strip_ansi`). The filter takes
 fzf's terms: `'exact`, `^prefix`, `suffix$`, `!not`.
+
+`source.live_command` (not a tv key, tv ignores it) makes the channel ask a
+command on every keystroke, with `{}` as the query, and keep its order instead
+of filtering the list with the mod's matcher. The first list is that command
+with an empty query; the plain `source.command` is only for tv. Some channels
+use it for a ranking their own tool does, e.g. files ranked by
+[fff](https://github.com/dmtrKovalenko/fff) through its C library
+(`~/.config/television/scripts/fff-search`, which needs `libfff_c.so`: set
+`$FFF_LIB`, or it finds the neovim plugin's build or one in
+`~/.local/share/fff`). In plain `tv` such a channel lists the entries in the
+tool's order, but tv's matcher filters and sorts them.
+
+Row decoration: some channels use these optional `[source]` keys, templates
+like `display`, that tv ignores. A channel sets only the ones it wants; without
+them a row is its `display` text.
+
+- `color`: a status word. A bar in front of the row and the text take its
+  colour: `modified` amber, `untracked` cyan, `new`, `staged*` and `open`
+  green, `deleted` red, `renamed` purple, `ignored` dim. The bar is dotted for
+  `untracked` and `ignored`, an outline for new files, a low line for
+  `deleted`, else solid. Empty or `clean`: none.
+- `title`: the bold part of the row.
+- `detail`: the dim part after the title.
+- `badge`: a small pill at the right edge, in the status colour.
+
+`title` and `detail` replace `display` on screen only: filtering and
+highlighting still use `display`, and the match positions are moved onto the
+two parts (the detail is found in `display` first, then the title outside it).
+
+Actions that type text into terminals (such as a channel's "paste the path"
+keys) paste without Enter through `mods/review/paste.py`, so the text waits in
+the prompt for you to finish.
 
 Frecency: what you pick comes first before you type, in the channel list and
 in each channel, and gets a bonus while filtering. Enter and `execute` actions
