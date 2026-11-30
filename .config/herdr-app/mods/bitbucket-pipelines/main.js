@@ -218,11 +218,15 @@ export default class BitbucketPipelines extends View {
     if (this.error && !this.items.length) return box().gap(8).child(div().flex_1().min_w(0).truncate().tooltip(this.error).child(`Pipelines · ${this.error}`)).child(reload());
     if (!this.items.length) return box().gap(8).child(div().flex_1().child(this.loading ? "Pipelines · loading…" : "Pipelines · none of yours in the last 100")).child(reload());
 
-    // a pipeline that waits for someone to run a manual step is IN_PROGRESS with stage PAUSED: grey (as in the tv
-    // channel), not the working colour of one that is running
-    const paused = (it) => it.state !== "COMPLETED" && it.stage === "PAUSED";
-    const colour = (it) => paused(it) ? t.dim : it.state !== "COMPLETED" ? t.working : it.result === "SUCCESSFUL" ? (t.done ?? t.accent) : it.result === "STOPPED" ? t.dim : t.blocked;
-    const label = (it) => paused(it) ? "paused" : it.state === "COMPLETED" ? (it.result ?? "").toLowerCase() : (it.state ?? "").toLowerCase().replace("_", " ");
+    // The status word and its colour follow the tv channel's `states` (cable/atlassian/bitbucket-pipelines.toml):
+    // the result of a finished pipeline, else the stage when it is not RUNNING (a pipeline that waits for someone to
+    // run a manual step is IN_PROGRESS with stage PAUSED), else the state. Keep the two in step.
+    const word = (it) => (it.state === "COMPLETED" ? (it.result ?? "completed") : (it.stage ?? "RUNNING") !== "RUNNING" ? it.stage : (it.state ?? "")).toLowerCase();
+    const colour = (it) => {
+      const w = word(it);
+      return /^success/.test(w) ? t.ansi2 : /fail|error|expired/.test(w) ? t.ansi1 : /stopped|cancel|halted|paused/.test(w) ? t.ansi7 : t.ansi3;
+    };
+    const label = (it) => word(it).replace(/_/g, " ");
     const row = (it) => h_flex().id(`bp-${it.n}`).px(8).py(5).gap(8).flex_none().items_start().rounded(8).cursor_pointer()
       .hover((s) => s.bg(t.hover))
       .tooltip("Open in browser")
@@ -231,7 +235,7 @@ export default class BitbucketPipelines extends View {
       .child(v_flex().flex_1().min_w(0)
         .child(div().truncate().text_size(13).font_medium().text_color(t.foreground).child(it.ref || "(no branch)"))
         .child(h_flex().gap(8).mt(2).min_w(0).overflow_hidden()
-          .child(pill(colour(it) === t.dim ? t.ansi7 : colour(it), label(it)))
+          .child(pill(colour(it), label(it)))
           .when(!!it.name, (d) => d.child(pill(t.ansi4, it.name, "layers")))
           .child(pill(t.ansi7, ago(it.at), "clock"))));
 
