@@ -2,7 +2,7 @@
 # Usage: bitbucket-pipelines list [mine|all] | preview <pipeline-uuid> | open <url> | copy <url>
 # Your Bitbucket pipelines, newest first (the last 100 of the repository; `mine`, the default, keeps those you
 # started, `all` shows everybody's). `list` prints tab-separated: build number, uuid, url, status word,
-# branch, "#number name · age", a one-line label (see the channel for how the tv mod decorates them).
+# branch, pipeline name, starter (all mode only), age, a one-line label (see the channel for how the tv mod decorates them).
 # `preview` shows the steps of a pipeline and the tail of the first failed step's log. Read-only.
 # Settings are the ones of herdr-app's bitbucket-pipelines mod and are looked up the same way, nothing is stored
 # here: BITBUCKET_USER (account email), BITBUCKET_PIPELINES_TOKEN or BITBUCKET_TOKEN (an API token with the scopes
@@ -76,12 +76,15 @@ list() {
     | (if .state.name == "COMPLETED" then (.state.result.name // "completed")
        elif (.state.stage.name // "RUNNING") != "RUNNING" then .state.stage.name
        else .state.name end | ascii_downcase) as $status
-    | (.target.ref_name // "(no branch)") as $ref
+    # shown without the "feature/" every branch of the team starts with
+    | ((.target.ref_name // "(no branch)") | sub("^feature/"; "")) as $ref
     | ((.target.selector // {}) | if (.pattern // "") != "" and .pattern != "**" then .pattern else (.type // "") end) as $name
     | (.created_on | ago) as $age
+    # in the list of all pipelines: who started each one
+    | (if $mode == "all" then (.creator.display_name // "") else "" end) as $who_name
     | [ (.build_number | tostring), .uuid, "https://bitbucket.org/\($repo)/pipelines/results/\(.build_number)", $status, $ref,
-        ("#\(.build_number) " + ([$name, $age] | map(select(. != "")) | join(" · "))),
-        ("#\(.build_number)  \($ref)  " + ([$name, $status, $age] | map(select(. != "")) | join("  "))) ]
+        $name, $who_name, $age,
+        ([$ref, $name, $who_name, $status, $age] | map(select(. != "")) | join("  ")) ]
     | @tsv'
 }
 

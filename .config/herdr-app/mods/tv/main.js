@@ -10,15 +10,21 @@
 // channel's own tool does (the fff-files channel: fff's).
 //
 // Row decoration, all optional `[source]` keys that tv ignores (templates as in `display`):
-//   color  a status word: a bar in front of the row (dotted, solid, outlined or low line, see shape()) and the
-//          text take its colour (modified amber, untracked cyan,
-//          new/staged/open/successful green, deleted/failed red, renamed purple, ignored/stopped dim,
-//          in_progress/pending amber, paused (a manual step waits) blue; "" or "clean": none)
+//   color  a status word: a bar in front of the row and the text take the colour and shape that `states` gives it
+//   states the rules turning a status word into a colour and a bar shape; the first whose regex finds the word wins:
+//            states = [ { match = "^fail", color = "red", shape = "solid" }, { match = ".", color = "amber" } ]
+//          match  a case-insensitive regex; color  a palette name (red, green, amber, blue, purple, cyan, dim, or none);
+//          shape  solid (default), dots, hollow or under (a low line). No rule found, or an empty word: no bar.
+//          The mod knows no status words itself: every channel brings its own rules.
+//   title_max  optional (a number, px): the widest the title gets (default 420); longer is cut with "…"
 //   title  the bold part of the row, and detail: the dim part after it. They replace `display` on screen only:
 //          filtering and highlighting still use `display`, whose characters are mapped onto the two parts
-//   badge  a small pill at the right edge, in the status colour (e.g. "modified", "open")
-//   tag    a second pill before it, in its own colour (purple) and with a server icon: where the entry lives, e.g. a
-//          machine name; empty: none
+//   badges a list of small pills at the right edge, in this order. Each is a table whose values are templates:
+//            badges = [ { text = "{split:\t:3}", color = "{split:\t:3}", icon = "clock" } ]
+//          text   what it says (empty: the pill is left out)
+//          color  a palette name or a status word (run through `states`)
+//          icon   optional: the name of an icon (see ICONS), else literal text shown before it
+//          max    optional: widest the pill gets, in px (default BADGE_MAX); a longer text is cut with "…"
 //
 // Open it with mod.open:tv (a channel list) or openOverlay({ mod: "tv", kind: "dialog", props: { channel: "name" } })
 // to start in one channel. Actions run with HERDR_RUN_TARGET=app and HERDR_APP_RUN_FROM=<terminal that was focused>,
@@ -293,27 +299,32 @@ const sh = (cmd, cwd, timeout = 60000, was = null, aware = false) => {
   return hc(["exec", "--on", on, ...(cwd ? ["--cwd", cwd] : []), "--timeout", String(secs), "sh", "-c", cmd]);
 };
 
-// a status word -> a colour of the theme (null: none), see `[source] color`
-function tone(t, word) {
-  if (!word || word === "clean") return null;
-  if (/ignored/.test(word)) return t.dim;
-  if (/^staged/.test(word)) return t.ansi2; // staged_new, staged_modified, staged_deleted: green
-  if (/delet/.test(word)) return t.ansi1;
-  if (/renam/.test(word)) return t.ansi5;
-  // pipelines: the result, or the state while it runs
-  if (/^success/.test(word)) return t.ansi2;
-  if (/fail|error|expired/.test(word)) return t.ansi1;
-  if (/stopped|cancel|halted/.test(word)) return t.dim;
-  if (/paused/.test(word)) return t.ansi4; // waiting for a manual step to be run: not running, blue
-  if (/progress|pending|running/.test(word)) return t.ansi3;
-  if (/untracked/.test(word)) return t.ansi6; // apart from staged, which is green
-  if (/new|staged|open/.test(word)) return t.ansi2;
-  return t.ansi3; // modified, conflicted, ...
+// The palette channels pick colours from by name (`color` of a state rule or a badge): theme colours, nothing channel-specific.
+const paletteOf = (t) => ({ red: t.ansi1, green: t.ansi2, amber: t.ansi3, blue: t.ansi4, purple: t.ansi5, cyan: t.ansi6, dim: t.muted }); // dim: the readable grey (t.dim is too faint for pill text)
+
+// A status word -> { color, shape } by the channel's own `[source] states` (first rule whose `match` regex, case-insensitive,
+// finds the word). An empty word, a word no rule matches or a colour "none" gives {}: no colour, no bar.
+const rxCache = new Map();
+function stateOf(t, rules, word) {
+  if (!word || !Array.isArray(rules)) return {};
+  for (const r of rules) {
+    if (!r || typeof r !== "object") continue;
+    let rx = rxCache.get(r.match);
+    if (!rx) {
+      // a bad pattern in a channel must not break the render: it just never matches
+      try { rx = new RegExp(r.match ?? ".", "i"); } catch { rx = /(?!)/; }
+      rxCache.set(r.match, rx);
+    }
+    if (rx.test(word)) return { color: paletteOf(t)[r.color] ?? null, shape: r.shape ?? "solid" };
+  }
+  return {};
 }
 
-// the shape of a status word's bar, like fff.nvim's signs plus one: dots (untracked, ignored), a low line
-// (deleted), an outline (a new file: staged_new), else a solid bar. The colour says staged or not.
-const shape = (word) => (/untracked|ignored|progress|pending/.test(word) ? "dots" : /delet/.test(word) ? "under" : /new|paused/.test(word) ? "hollow" : "solid");
+// the widest a badge gets (px) unless its `max` says otherwise; longer text is cut
+const BADGE_MAX = 140;
+
+// icons a badge can name (svg files of the app's workspace-chrome mod)
+const ICONS = Object.fromEntries(["server", "clock", "layers", "folder", "git-branch", "monitor", "check", "files", "file-text", "archive", "pin", "settings"].map((n) => [n, `mods/workspace-chrome/${n}.svg`]));
 
 // "ctrl-d" -> "^d", "enter" -> "⏎", for the key chips
 const pretty = (k) =>
@@ -451,6 +462,18 @@ export default class Tv extends View {
     return this.was.cwd ?? undefined;
   }
 
+  // another source of the channel: its list replaces the old one, which is emptied at once so that "loading" shows
+  switchSource(i, cx) {
+    this.srcIdx = i;
+    this.entries = [];
+    this.view = [];
+    this.sel = 0;
+    this.cache.clear();
+    this.preview = { key: null, lines: null, busy: false };
+    this.toTop();
+    this.runSource(cx);
+  }
+
   runSource(cx, keepSel = false) {
     if (this.closed) return;
     const src = sourcesOf(this.ch.def)[this.srcIdx];
@@ -499,7 +522,7 @@ export default class Tv extends View {
               break;
             }
           }
-          return { raw: clean, status: field(color).toLowerCase(), badge: field(src2.badge), tag: field(src2.tag), text, title, detail, tAt, dAt };
+          return { raw: clean, status: field(color).toLowerCase(), badges: (Array.isArray(src2.badges) ? src2.badges : []).map((b) => ({ text: field(b.text).replace(/_/g, " "), color: field(b.color), icon: b.icon ?? "", max: Number(b.max) || 0 })).filter((b) => b.text), text, title, detail, tAt, dAt };
         });
       this.refilter(!keepSel);
       if (prevSel != null) this.sel = Math.max(0, this.view.findIndex((v) => v.i === prevSel));
@@ -698,8 +721,7 @@ export default class Tv extends View {
     if (k in NAV) return this.move(NAV[k], cx), cx.stop_propagation();
     if (k === "ctrl-t" && this.ch) return this.back(cx), cx.stop_propagation();
     if (k === "ctrl-s" && this.ch && sourcesOf(this.ch.def).length > 1) {
-      this.srcIdx = (this.srcIdx + 1) % sourcesOf(this.ch.def).length;
-      this.runSource(cx);
+      this.switchSource((this.srcIdx + 1) % sourcesOf(this.ch.def).length, cx);
       return stop();
     }
     if ((k === "ctrl-y" || k === "ctrl-c") && this.copyError(cx)) return cx.stop_propagation();
@@ -731,11 +753,11 @@ export default class Tv extends View {
   }
 
   // The status bar in front of a row (always 5px wide, so the text lines up whatever the shape)
-  signBar(c, word, on) {
+  signBar(c, shape, on) {
     const h = on ? 20 : 16;
     if (!c) return div().flex_none().w(5).h(h);
     const col = v_flex().flex_none().w(5).h(20).items_center();
-    switch (shape(word)) {
+    switch (shape) {
       case "dots":
         return col.justify_center().gap(2).children([0, 1, 2].map(() => div().w(3).h(3).rounded(1).bg(c)));
       case "under":
@@ -747,21 +769,29 @@ export default class Tv extends View {
     }
   }
 
-  // One row of an entry list: [status bar] title/text [dim detail] ... [badge]. See "Row decoration" at the top.
+  // A badge (see `badges` at the top): a small pill, in the colour of a palette name or of a status word.
+  pill(t, b) {
+    const c = paletteOf(t)[b.color] ?? stateOf(t, this.ch.def.source?.states, b.color).color ?? t.dim;
+    const icon = ICONS[b.icon];
+    // a long text (a person's name) is cut with "…" at `max` px (default BADGE_MAX), so the pills after it stay in view
+    return h_flex().flex_none().max_w(b.max || BADGE_MAX).gap(4).items_center().px(7).py(1).rounded(5).text_size(10).border_1().border_color(alpha(c, 0.45)).bg(alpha(c, 0.12)).text_color(c)
+      .when(!!icon, (d) => d.child(svg(icon).size(11).text_color(c)))
+      .when(!icon && !!b.icon, (d) => d.child(b.icon))
+      .child(div().min_w(0).truncate().child(b.text));
+  }
+
+  // One row of an entry list: [status bar] title/text [dim detail] ... [badges]. See "Row decoration" at the top.
   rowBody(t, e, pos, on) {
-    const src = this.ch.def.source ?? {}, c = tone(t, e.status);
-    const bar = src.color ? this.signBar(c, e.status, on) : null;
+    const src = this.ch.def.source ?? {}, st = stateOf(t, src.states, e.status), c = st.color;
+    const bar = src.color ? this.signBar(c, st.shape, on) : null;
     const slice = (from, len) => (pos ?? []).filter((p) => p >= from && p < from + len).map((p) => p - from);
     const parts = e.title
       ? [
-          h_flex().flex_none().max_w(420).truncate().font_semibold().children(this.segs(t, e.title, e.tAt >= 0 ? slice(e.tAt, e.title.length) : null, c)),
+          h_flex().flex_none().max_w(Number(src.title_max) || 420).truncate().font_semibold().children(this.segs(t, e.title, e.tAt >= 0 ? slice(e.tAt, e.title.length) : null, c)),
           ...(e.detail ? [h_flex().flex_1().min_w(0).overflow_hidden().ml(10).text_size(12).text_color(t.dim).children(this.segs(t, e.detail, e.dAt >= 0 ? slice(e.dAt, e.detail.length) : null))] : []),
         ]
       : [h_flex().flex_1().min_w(0).overflow_hidden().children(this.segs(t, e.text, pos, c))];
-    const badge = e.badge ? div().flex_none().px(7).py(1).rounded(5).text_size(10).border_1().border_color(alpha(c ?? t.dim, 0.45)).bg(alpha(c ?? t.dim, 0.12)).text_color(c ?? t.dim).child(e.badge.replace(/_/g, " ")) : null;
-    const tc = t.ansi5;
-    const tag = e.tag ? h_flex().flex_none().gap(4).items_center().px(7).py(1).rounded(5).text_size(10).border_1().border_color(alpha(tc, 0.45)).bg(alpha(tc, 0.12)).text_color(tc).child(svg("mods/workspace-chrome/server.svg").size(11).text_color(tc)).child(e.tag) : null;
-    const pills = [tag, badge].filter(Boolean);
+    const pills = e.badges.map((b) => this.pill(t, b));
     return h_flex().flex_1().min_w(0).gap(6).items_center().when(!!bar, (d) => d.child(bar)).children(parts).when(pills.length > 0 && !!e.title && !e.detail, (d) => d.child(div().flex_1().min_w(0))).children(pills);
   }
 
@@ -832,11 +862,16 @@ export default class Tv extends View {
     return true;
   }
 
+  // Shown whenever a source or the channel list is being read, whatever the channel: a turning arc.
+  spinner(t, size = 13) {
+    return svg("mods/workspace-chrome/spinner.svg").size(size).flex_none().text_color(t.dim).spin(900);
+  }
+
   entryList(t, height) {
     const n = this.view.length;
     const mono = settings().font_family; // channels pad their columns with spaces
-    return v_flex().flex_1().min_w(0).h(height)
-      .when(n === 0, (e) => e.child(this.error ? this.errorBox(t) : div().p(16).text_size(12).text_color(t.dim).child(this.loading ? "Loading…" : this.query ? "No match" : "Nothing to show")))
+    return v_flex().flex_1().min_w(0).h(height).when(this.loading && n > 0 && !this.liveCommand(), (d) => d.opacity(0.55)) // not while typing in a live search: it would flicker
+      .when(n === 0, (e) => e.child(this.error ? this.errorBox(t) : (this.loading ? h_flex().p(16).gap(8).items_center().text_size(12).text_color(t.dim).child(this.spinner(t)).child("Loading…") : div().p(16).text_size(12).text_color(t.dim).child(this.query ? "No match" : "Nothing to show"))))
       .when(n > 0, (e) => e.child(this.windowed(t, "tv-entries", "scrollPx", n, height, ROW, (i) => {
         const v = this.view[i], on = i === this.sel;
         return h_flex().id(`tve-${v.i}`).h(ROW).flex_none().px(10).gap(8).items_center().rounded(7).cursor_pointer().text_size(13).text_color(t.foreground).when(!!mono, (d) => d.font_family(mono))
@@ -891,7 +926,7 @@ export default class Tv extends View {
         seen.add(k);
         chips.push(this.chip(t, b[k], pretty(k), desc(b[k]), (cx) => this.act(b[k], cx)));
       }
-      if (sourcesOf(this.ch.def).length > 1) chips.push(this.chip(t, "source", "^s", "Next source", (cx) => (this.srcIdx = (this.srcIdx + 1) % sourcesOf(this.ch.def).length, this.runSource(cx), cx.notify())));
+      if (sourcesOf(this.ch.def).length > 1) chips.push(this.chip(t, "source", "^s", "Next source", (cx) => (this.switchSource((this.srcIdx + 1) % sourcesOf(this.ch.def).length, cx), cx.notify())));
       chips.push(this.chip(t, "channels", "^t", "Back to the channel list", (cx) => this.back(cx)));
     }
     return v_flex().flex_none().gap(2)
@@ -917,7 +952,7 @@ export default class Tv extends View {
     const tabs = srcs.length > 1 ? h_flex().gap(2).p(2).rounded(7).bg(t.raised).children(srcs.map((s, i) =>
       div().id(`tv-src-${i}`).px(10).py(3).rounded(5).text_size(11.5).cursor_pointer()
         .when(i === this.srcIdx, (d) => d.bg(t.selected).text_color(t.foreground).font_semibold()).when(i !== this.srcIdx, (d) => d.text_color(t.dim))
-        .on_click((_e, cx) => { this.srcIdx = i; this.runSource(cx); this.handle.focus(); cx.notify(); })
+        .on_click((_e, cx) => { this.switchSource(i, cx); this.handle.focus(); cx.notify(); })
         .child(s.name || `${i + 1}`))) : null;
 
     const body = !inChannel
@@ -927,7 +962,9 @@ export default class Tv extends View {
     return v_flex().id("tv").track_focus(this.handle).w_full().h(POPUP_H).bg(t.popover).text_size(13).p(18).gap(10)
       .on_key_down((e, cx) => this.key(e, cx))
       .child(h_flex().flex_none().gap(10).items_center().child(crumbs).child(tabs ?? div())
-        .child(div().flex_none().text_size(11).text_color(t.dim).child(this.loading ? "loading…" : count))
+        // a fixed slot, so the spinner replacing the count doesn't move the source tabs next to it
+        .child(h_flex().flex_none().min_w(84).justify_end().whitespace_nowrap().gap(6).items_center().text_size(11).text_color(t.dim)
+          .children(this.loading && (!this.liveCommand() || !this.entries.length) ? [this.spinner(t, 12), div().child("loading…")] : [div().child(count)]))
         .child(div().id("tv-esc").flex_none().px(6).py(2).rounded(5).text_size(11).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(() => this.close()).child("Esc")))
       .child(h_flex().flex_none().h(36).px(10).gap(8).items_center().rounded(9).border_1().border_color(t.accent).bg(t.background)
         .child(svg("mods/workspace-chrome/search.svg").size(15).text_color(t.dim))

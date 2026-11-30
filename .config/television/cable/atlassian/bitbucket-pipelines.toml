@@ -4,22 +4,37 @@ description = "Your Bitbucket pipelines (ctrl-s: everybody's), with the steps an
 requirements = ["curl", "jq"]
 
 [source]
-# Output format: build number<TAB>pipeline uuid<TAB>url<TAB>status<TAB>branch<TAB>"#number name · age"<TAB>label
+# Output format: build number<TAB>pipeline uuid<TAB>url<TAB>status<TAB>branch<TAB>pipeline name<TAB>starter (only in the list of all)<TAB>age<TAB>label
 # Two sources, ctrl-s (cycle_sources) switches: the pipelines you started, then everybody's (the last 100 each).
 # Settings (repository, account, token) are those of herdr-app's bitbucket-pipelines mod, see the script.
 command = [
   "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/bitbucket-pipelines list mine",
   "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/bitbucket-pipelines list all",
 ]
-display = "{split:\\t:6}"
+display = "{split:\\t:8}"
 no_sort = true
 frecency = false
 # Used only by herdr-app's tv mod (see mods/README.md, "row decoration"): a status bar, the branch and a pill
-# in the colour of the pipeline's result, the pipeline's name and age dimmed after the branch
+# in the colour of the pipeline's result, pills for the result, the pipeline's name, who started it and its age
 color = "{split:\\t:3}"
 title = "{split:\\t:4}"
-detail = "{split:\\t:5}"
-badge = "{split:\\t:3}"
+# about 28 characters: a long branch name is cut and leaves room for the pills
+title_max = 215
+# the status word is the result, or the state while it runs: first match wins
+states = [
+  { match = "^success", color = "green" },
+  { match = "fail|error|expired", color = "red" },
+  { match = "stopped|cancel|halted", color = "dim" },
+  { match = "paused", color = "dim", shape = "hollow" }, # waits for a manual step
+  { match = "progress|pending|running", color = "amber", shape = "dots" },
+  { match = ".", color = "amber" },
+]
+badges = [
+  { text = "{split:\\t:3}", color = "{split:\\t:3}" },
+  { text = "{split:\\t:5}", color = "blue", icon = "layers", max = 260 },
+  { text = "{split:\\t:6}", color = "purple" },
+  { text = "{split:\\t:7}", color = "dim", icon = "clock" },
+]
 
 [preview]
 command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/bitbucket-pipelines preview '{split:\\t:1}'"

@@ -14,7 +14,20 @@ no_sort = true
 color = "{split:\\t:2}"
 title = "{split:\\t:3}"
 detail = "{split:\\t:4}"
-badge = "{split:\\t:2}"
+# git status words (fff's): first match wins
+states = [
+  { match = "^(clean)?$", color = "none" },
+  { match = "ignored", color = "dim", shape = "dots" },
+  { match = "^staged_new", color = "green", shape = "hollow" },
+  { match = "^staged_deleted", color = "green", shape = "under" },
+  { match = "^staged", color = "green" },
+  { match = "delet", color = "red", shape = "under" },
+  { match = "renam", color = "purple" },
+  { match = "untracked", color = "cyan", shape = "dots" },
+  { match = "new", color = "green", shape = "hollow" },
+  { match = ".", color = "amber" },
+]
+badges = [{ text = "{split:\\t:2}", color = "{split:\\t:2}" }]
 # Used only by herdr-app's tv mod: ask this command on every keystroke instead of filtering the list, so
 # the order is fff's own ranking. {} is the query (quoted like every field).
 live_command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/fff-files search '{}'"

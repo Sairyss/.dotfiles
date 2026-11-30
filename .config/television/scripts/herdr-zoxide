@@ -4,6 +4,7 @@
 # A sesh-like workspace picker for herdr: `list` prints the open herdr workspaces first, then the
 # zoxide directories, as: directory, workspace id (empty when none is open), name, marker, status ("open" or empty:
 # the tv mod colours open workspaces by it), directory with ~, machine (empty: this computer), display label.
+# The workspace of the focused terminal ($HERDR_APP_RUN_FROM) is not listed.
 # `open` and `run` jump to the directory through herdr-run (the workspace already open there, else a
 # new one named after it); `run` also starts <command> there.
 # In the herdr desktop app (see herdr_target) the workspaces are the app's spaces, found with herdr-app and hc, and
@@ -57,6 +58,13 @@ case ${1:-} in
     # marker, status, ~ directory, machine, display (added by align_rows)
     declare -A seen=() home=()
     mapfile -t ms < <(machines)
+    # the space of the terminal that was focused ($HERDR_APP_RUN_FROM, set by the app's tv mod) is left out: the
+    # list is for going somewhere else. Its directory still counts as taken, so it doesn't come back as a plain row.
+    current=
+    if [[ $(herdr_target) == app && -n ${HERDR_APP_RUN_FROM:-} ]]; then
+      current=$("${HERDR_APP_BIN:-herdr-app}" ls 2>/dev/null | jq -r --arg t "$HERDR_APP_RUN_FROM" \
+        '[.spaces[] | select(any(.tabs[].terminals[]; .terminal == $t)) | .id][0] // empty') || current=
+    fi
     for m in "${ms[@]}"; do
       home[${m:-.}]=$HOME
       [[ -z $m ]] || home[${m:-.}]=$(on_machine "$m" sh -c 'printf %s "$HOME"' 2>/dev/null) || continue
@@ -67,6 +75,7 @@ case ${1:-} in
         while IFS=$'\t' read -r dir ws label; do
           [[ -n $dir ]] || continue
           seen["$m:$dir"]=1
+          [[ -z $current || $ws != "$current" ]] || continue
           printf '%s\t%s\t%s\t●\topen\t%s\t%s\n' "$dir" "$ws" "$label" "${dir/#"${home[${m:-.}]}"/\~}" "$m"
         done < <(workspaces "$m")
       done

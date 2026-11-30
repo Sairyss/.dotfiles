@@ -94,6 +94,13 @@ async function envValues() {
 
 const repoOf = (e) => (/^[\w.-]+\/[\w.-]+$/.test(e.BITBUCKET_REPO) ? e.BITBUCKET_REPO : null);
 
+// An item of the detail line: an optional icon (an svg of the app's workspace-chrome mod) and a text, both in
+// colour `c`, cut with "…" when long. No pill around it: that was too much clutter in a narrow sidebar.
+const pill = (c, text, icon, max = 110) =>
+  h_flex().flex_none().max_w(max).gap(3).items_center().text_size(11).text_color(c)
+    .when(!!icon, (d) => d.child(svg(`mods/workspace-chrome/${icon}.svg`).size(10).flex_none().text_color(c)))
+    .child(div().min_w(0).truncate().child(text));
+
 const ago = (iso) => {
   const s = Math.max(0, (Date.now() - Date.parse(iso)) / 1000);
   return s < 90 ? "just now" : s < 5400 ? `${Math.round(s / 60)}m ago` : s < 129600 ? `${Math.round(s / 3600)}h ago` : `${Math.round(s / 86400)}d ago`;
@@ -180,7 +187,7 @@ export default class BitbucketPipelines extends View {
     }
     // A custom pipeline's name is its selector pattern; the others only have a type (default, pull-requests...).
     const nameOf = (sel) => (sel?.pattern && sel.pattern !== "**" ? sel.pattern : sel?.type ?? "");
-    return out.map((p) => ({ n: p.build_number, ref: p.target?.ref_name ?? "", name: nameOf(p.target?.selector), state: p.state?.name, result: p.state?.result?.name, at: p.created_on, repo: cfg.repo }));
+    return out.map((p) => ({ n: p.build_number, ref: p.target?.ref_name ?? "", name: nameOf(p.target?.selector), state: p.state?.name, result: p.state?.result?.name, stage: p.state?.stage?.name, at: p.created_on, repo: cfg.repo }));
   }
 
   wantPx() { return this.items.length ? HEAD + this.items.length * ROW + 8 : IDLE_H; }
@@ -204,8 +211,11 @@ export default class BitbucketPipelines extends View {
     if (this.error && !this.items.length) return box().gap(8).child(div().flex_1().min_w(0).truncate().tooltip(this.error).child(`Pipelines · ${this.error}`)).child(reload());
     if (!this.items.length) return box().gap(8).child(div().flex_1().child(this.loading ? "Pipelines · loading…" : "Pipelines · none of yours in the last 100")).child(reload());
 
-    const colour = (it) => it.state !== "COMPLETED" ? t.working : it.result === "SUCCESSFUL" ? (t.done ?? t.accent) : it.result === "STOPPED" ? t.dim : t.blocked;
-    const label = (it) => it.state === "COMPLETED" ? (it.result ?? "").toLowerCase() : (it.state ?? "").toLowerCase().replace("_", " ");
+    // a pipeline that waits for someone to run a manual step is IN_PROGRESS with stage PAUSED: grey (as in the tv
+    // channel), not the working colour of one that is running
+    const paused = (it) => it.state !== "COMPLETED" && it.stage === "PAUSED";
+    const colour = (it) => paused(it) ? t.dim : it.state !== "COMPLETED" ? t.working : it.result === "SUCCESSFUL" ? (t.done ?? t.accent) : it.result === "STOPPED" ? t.dim : t.blocked;
+    const label = (it) => paused(it) ? "paused" : it.state === "COMPLETED" ? (it.result ?? "").toLowerCase() : (it.state ?? "").toLowerCase().replace("_", " ");
     const row = (it) => h_flex().id(`bp-${it.n}`).px(8).py(5).gap(8).flex_none().items_start().rounded(8).cursor_pointer()
       .hover((s) => s.bg(t.hover))
       .tooltip("Open in browser")
@@ -213,7 +223,10 @@ export default class BitbucketPipelines extends View {
       .child(div().size(7).mt(6).flex_none().rounded_full().bg(colour(it)))
       .child(v_flex().flex_1().min_w(0)
         .child(div().truncate().text_size(13).font_medium().text_color(t.foreground).child(it.ref || "(no branch)"))
-        .child(div().truncate().text_size(11.5).text_color(t.dim).child([it.name, label(it), ago(it.at)].filter(Boolean).join(" · "))));
+        .child(h_flex().gap(8).mt(2).min_w(0).overflow_hidden()
+          .child(pill(colour(it) === t.dim ? t.ansi7 : colour(it), label(it)))
+          .when(!!it.name, (d) => d.child(pill(t.ansi4, it.name, "layers")))
+          .child(pill(t.ansi7, ago(it.at), "clock"))));
 
     return v_flex().size_full().min_h(0).bg(t.chrome).border_t(1).border_color(t.border).text_size(13)
       .child(h_flex().px(16).h(HEAD).pt(10).pb(4).flex_none().items_center()

@@ -11,12 +11,15 @@ machine = "env"
 command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/herdr-zoxide list"
 display = "{split:\t:7}"
 # Used only by herdr-app's tv mod (see mods/README.md, "row decoration"): open workspaces get a green bar, a
-# bold name, the directory dimmed after it and an "open" pill, and another machine's rows a purple pill with its name; closed zoxide directories are plain
+# bold name, the directory dimmed after it and, in this order, pills: the machine (rows of another machine) and "open"; closed zoxide directories are plain
 color = "{split:\t:4}"
 title = "{split:\t:2}"
 detail = "{split:\t:5}"
-badge = "{split:\t:4}"
-tag = "{split:\t:6}"
+states = [{ match = "open", color = "green" }]
+badges = [
+  { text = "{split:\t:6}", color = "purple", icon = "server" },
+  { text = "{split:\t:4}", color = "{split:\t:4}" },
+]
 no_sort = true
 frecency = false
 

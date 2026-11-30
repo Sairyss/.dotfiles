@@ -93,18 +93,26 @@ Row decoration: some channels use these optional `[source]` keys, templates
 like `display`, that tv ignores. A channel sets only the ones it wants; without
 them a row is its `display` text.
 
-- `color`: a status word. A bar in front of the row and the text take its
-  colour: `modified` amber, `untracked` cyan, `new`, `staged*`, `open` and
-  `successful` green, `deleted` and `failed` red, `renamed` purple, `ignored`
-  and `stopped` dim, `in_progress` and `pending` amber, `paused` blue. The bar
-  is dotted for `untracked`, `ignored` and running pipelines, an outline for
-  new files and `paused`, a low line for `deleted`, else solid. Empty or
-  `clean`: none.
+- `color`: a status word. A bar in front of the row and the text take the
+  colour and bar shape that `states` gives it. Empty: no bar.
+- `states`: the rules that turn a status word into a colour and a shape, for
+  `color` and for badge colours. The first rule whose `match` (a
+  case-insensitive regex) finds the word wins. `color` is a palette name (red,
+  green, amber, blue, purple, cyan, dim, or `none`), `shape` is `solid`
+  (default), `dots`, `hollow` or `under` (a low line). The mod knows no status
+  words: each channel brings its own rules, for example
+  `states = [{ match = "^fail", color = "red" }]`.
 - `title`: the bold part of the row.
+- `title_max`: the widest the title gets in px (default 420, a number, not a
+  template); a longer one is cut with "…".
 - `detail`: the dim part after the title.
-- `badge`: a small pill at the right edge, in the status colour.
-- `tag`: a second pill before it, in purple with a server icon, for where an
-  entry lives (herdr-zoxide: the machine, for rows of another machine).
+- `badges`: a list of small pills at the right edge, in this order. Each is a
+  table of templates: `text` (empty: no pill), `color` (a palette name, or a
+  status word run through `states`), an optional `icon` (a name from `ICONS` in
+  `mods/tv/main.js`, else literal text) and an optional `max` width in px
+  (default 140; longer text is cut with "…"). For example
+  `badges = [{ text = "{split:\t:3}", color = "{split:\t:3}" }]`.
+  Channels never hard-code a pill: they only describe it here.
 
 `title` and `detail` replace `display` on screen only: filtering and
 highlighting still use `display`, and the match positions are moved onto the
