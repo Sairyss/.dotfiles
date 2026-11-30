@@ -58,6 +58,8 @@ const KEYS = {
   // p: show the review panel if hidden and give it the keyboard (then j k e t d ... work, see README)
   p: ["review.focus"],
   E: ["review.send"],
+  // e: show the sidebar if hidden and give the file tree (mods/file-tree) the keyboard; Esc there goes back
+  e: ["file-tree.focus"],
   x: ["pane.close"],
   // tabs, spaces, app
   c: ["tab.new"],
@@ -183,6 +185,13 @@ export default class Prefix extends View {
       exec("sh", ["-c", RUN_SH, "sh", f.terminal ?? "", "--", ...extra.argv])
         .then((r) => r.code && notify({ title: `${extra.name} failed to start`, body: r.stderr.slice(0, 200), level: "error" }))
         .catch(() => {});
+      return;
+    }
+    if (name === "file-tree.focus") {
+      closeOverlay(overlay);
+      // like review.focus: the tree takes the keyboard when it sees this, and remembers the terminal to go back to
+      setShared("file-tree.focus", { at: Date.now(), terminal: f.terminal ?? null });
+      run("layout.show", { id: "sidebar" });
       return;
     }
     if (name === "review.focus") {

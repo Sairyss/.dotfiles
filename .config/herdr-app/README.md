@@ -23,6 +23,7 @@ layouts, state, sockets, `.d.ts` files). That state is not tracked;
 | `mods/sidebar-footer/` | Footer: no "Add machine", has date and time |
 | `mods/spaces-tree/` | Spaces with their tabs nested below, tab count |
 | `mods/agents-tree/` | Agents with sub-agents and background commands below |
+| `mods/file-tree/` | File tree of the focused folder, opens in neovim; `prefix e` focuses it, Esc goes back |
 | `mods/nvim/` | Open neovims (all tabs, machines) in the sidebar |
 | `mods/jobs/` | Long-running commands in the sidebar, below the agents |
 | `zsh/jobs.zsh` | zsh hook that publishes slow commands for `mods/jobs/` |
@@ -47,8 +48,8 @@ The first lines of each file say what was changed.
 
 | Our mod | Shipped mod | What we changed |
 | --- | --- | --- |
-| `mods/spaces-tree/` | `spaces` | Tabs and panes as a tree, icons, running text, git row |
-| `mods/agents-tree/` | `agents` | Sub-agents and background commands below, row sizes |
+| `mods/spaces-tree/` | `spaces` | Tabs and panes as a tree, icons, running text, git row, compact header, hide/show-all button |
+| `mods/agents-tree/` | `agents` | Sub-agents and background commands below, row sizes, compact header |
 | `mods/sidebar-footer/` | `workspace-chrome` (footer) | No "Add machine", date and time |
 | `mods/status-bar/` | `workspace-status` | Date and time at the right edge |
 
@@ -83,6 +84,7 @@ record. Add a line here whenever you copy a mod into
 | --- | --- | --- | --- |
 | `prefix` | Dot-Fun/herdr-mods | yes | Adapted, see `mods/prefix/` |
 | `copy-mode` | willfish/herdr-copy-mode | yes | Adapted (MIT), see `mods/README.md` |
+| `file-tree` | cybertron288/herdr-mods `filetree` | yes | Trimmed (MIT): tree, git colours, filter; opens in nvim (herdr-app-run --edit); hook `bridge.mjs` ported to node |
 | `over9k-switcher` | herunan/herdr-over9k | no | Steps below |
 | `over9k-usage` | herunan/herdr-over9k | no | `over9k/mods/over9k-usage/` |
 | `auto-title` | kryptamine/herdr-auto-title | no | Installed by the project's service, not by hand |
@@ -154,10 +156,9 @@ The longer descriptions are in [`mods/README.md`](mods/README.md):
   that lists every machine itself and acts on the machine of the selected row
   (it can reach them with `hc exec --on` and show the machine as a badge).
   Channels about one project's files should stay on the focused machine.
-- **Do not edit `mods/spaces-tree/`.** It is left as it is on purpose: neither
-  people nor AI assistants should change its code, not even for a small
-  cosmetic tweak such as an icon. If you need something different in the
-  spaces list, ask first.
+- **`mods/spaces-tree/` is our own copy** of the shipped `spaces` mod, like
+  the other copies (see the table above), so it can be changed. Keep the
+  "what we changed" lines at the top of its `main.js` up to date.
 - **A new tracked file needs a link.** Run `stow` as `install.sh` does, or the
   app won't see it. Don't use `stow --restow` for one file: it touches every
   other link too.
