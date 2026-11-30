@@ -1,192 +1,192 @@
 return {
-  {
-    "coder/claudecode.nvim",
-    dependencies = { "folke/snacks.nvim" },
-    lazy = false, -- load on startup so the server is running for `/ide` without pressing a key first
-    opts = {
-      -- Point to local installation. Inside herdr, HERDR_ENV is unset so claude's herdr hook doesn't claim the pane:
-      -- nvim owns it: the nvim terminal title carries claude's state (config/title.lua) for the herdr-task-runner herdr plugin (sidebar.py)
-      terminal_cmd = (vim.env.HERDR_ENV and "env -u HERDR_ENV " or "") .. "/usr/bin/claude",
-    },
-    config = true,
-    keys = {
-      -- Your keymaps here
-      { "<C-;>", "<cmd>ClaudeCodeFocus<cr>", desc = "Claude Code", mode = { "n", "x", "t" } },
-      { "<leader>a", nil, desc = "AI/Claude Code" },
-      -- { "<leader>ac", "<cmd>ClaudeCode<cr>", desc = "Toggle Claude" },
-      { "<leader>af", "<cmd>ClaudeCodeFocus<cr>", desc = "Focus Claude" },
-      { "<leader>ar", "<cmd>ClaudeCode --resume<cr>", desc = "Resume Claude" },
-      -- { "<leader>aC", "<cmd>ClaudeCode --continue<cr>", desc = "Continue Claude" },
-      { "<leader>am", "<cmd>ClaudeCodeSelectModel<cr>", desc = "Select Claude model" },
-      { "<leader>ab", "<cmd>ClaudeCodeAdd %<cr>", desc = "Add current buffer" },
-      { "<leader>as", "<cmd>ClaudeCodeSend<cr>", mode = "v", desc = "Send to Claude" },
-      {
-        "<leader>as",
-        "<cmd>ClaudeCodeTreeAdd<cr>",
-        desc = "Add file",
-        ft = { "NvimTree", "neo-tree", "oil", "minifiles", "netrw" },
-      },
-      -- Diff management
-      { "<leader>aa", "<cmd>ClaudeCodeDiffAccept<cr>", desc = "Accept diff" },
-      { "<leader>ad", "<cmd>ClaudeCodeDiffDeny<cr>", desc = "Deny diff" },
-      {
-        "<leader>an",
-        function()
-          vim.cmd("enew")
-          vim.bo.filetype = "markdown"
-        end,
-        mode = "n",
-        desc = "New markdown buffer",
-      },
-      {
-        "<leader>aB",
-        function()
-          local lines = vim.api.nvim_buf_get_lines(0, 0, -1, false)
-          local text = table.concat(lines, "\n")
-          local term = require("claudecode.terminal")
-          local bufnr = term.get_active_terminal_bufnr and term.get_active_terminal_bufnr()
-          if not bufnr or not vim.api.nvim_buf_is_valid(bufnr) then
-            vim.notify("Claude terminal not open", vim.log.levels.WARN)
-            return
-          end
-          local chan = vim.bo[bufnr].channel
-          if not chan or chan == 0 then
-            vim.notify("Claude terminal channel not found", vim.log.levels.WARN)
-            return
-          end
-          vim.fn.chansend(chan, text)
-        end,
-        mode = "n",
-        desc = "Send buffer contents to Claude",
-      },
-      {
-        "<leader>aY",
-        function()
-          local s = vim.fn.line("v")
-          local e = vim.fn.line(".")
-          if s > e then
-            s, e = e, s
-          end
-          local path = vim.fn.expand("%:p")
-          local ref = "@" .. path .. "#L" .. s .. "-" .. e
-          vim.fn.setreg("+", ref)
-          vim.fn.setreg('"', ref)
-          vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<Esc>", true, false, true), "nx", false)
-          vim.notify("Copied: " .. ref, vim.log.levels.INFO)
-        end,
-        mode = "v",
-        desc = "Copy file reference with full path and line numbers",
-      },
-      {
-        "<leader>ay",
-        function()
-          local s = vim.fn.line("v")
-          local e = vim.fn.line(".")
-          if s > e then
-            s, e = e, s
-          end
-          local path = vim.fn.expand("%:.")
-          local ref = "@" .. path .. "#L" .. s .. "-" .. e
-          vim.fn.setreg("+", ref)
-          vim.fn.setreg('"', ref)
-          vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<Esc>", true, false, true), "nx", false)
-          vim.notify("Copied: " .. ref, vim.log.levels.INFO)
-        end,
-        mode = "v",
-        desc = "Copy file reference with line numbers",
-      },
-      {
-        -- Send file / visual selection reference to an externally running Claude
-        -- (attached via `/ide`), without opening or focusing the embedded terminal
-        "<leader>ad",
-        function()
-          local mode = vim.fn.mode()
-          local visual = mode == "v" or mode == "V" or mode == "\22"
-          local s, e
-          if visual then
-            s, e = vim.fn.line("v"), vim.fn.line(".")
-            if s > e then
-              s, e = e, s
-            end
-            vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<Esc>", true, false, true), "nx", false)
-          end
-          local path = vim.fn.expand("%:p")
-          if vim.bo.filetype == "neo-tree" then
-            -- Buffer name isn't a path; use the node under the cursor (line range is meaningless here)
-            local source = vim.b.neo_tree_source or "filesystem"
-            local state = require("neo-tree.sources.manager").get_state(source)
-            local node = state and state.tree and state.tree:get_node()
-            path = node and node:get_id() or ""
-            s, e = nil, nil
-          end
-          if path == "" or vim.uv.fs_stat(path) == nil then
-            vim.notify("No file to send", vim.log.levels.WARN)
-            return
-          end
-          local cc = require("claudecode")
-          if not cc.is_claude_connected() then
-            vim.notify("No Claude connected (run /ide in the other Claude)", vim.log.levels.WARN)
-            return
-          end
-          -- Claude expects 0-indexed lines
-          local ok, err = cc._broadcast_at_mention(path, s and s - 1 or nil, e and e - 1 or nil)
-          if ok then
-            vim.notify("Sent to Claude: " .. vim.fn.fnamemodify(path, ":.") .. (s and (":" .. s .. "-" .. e) or ""))
-          else
-            vim.notify("Send failed: " .. tostring(err), vim.log.levels.ERROR)
-          end
-        end,
-        mode = { "n", "v" },
-        desc = "Send file/selection to connected (external) Claude",
-      },
-      {
-        "<leader>aS",
-        function()
-          -- Capture selection while still in visual mode (marks are live here)
-          local s = vim.fn.line("v")
-          local e = vim.fn.line(".")
-          local cs = vim.fn.col("v")
-          local ce = vim.fn.col(".")
-          local vmode = vim.fn.mode()
-          local bufnr = vim.api.nvim_get_current_buf()
-
-          -- Normalize order
-          if s > e or (s == e and cs > ce) then
-            s, e, cs, ce = e, s, ce, cs
-          end
-
-          local lines = vim.api.nvim_buf_get_lines(bufnr, s - 1, e, false)
-          if #lines == 0 then
-            return
-          end
-          if vmode == "v" then
-            lines[#lines] = lines[#lines]:sub(1, ce)
-            lines[1] = lines[1]:sub(cs)
-          end
-          local text = table.concat(lines, "\n")
-
-          -- Exit visual mode, then send
-          vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<Esc>", true, false, true), "nx", false)
-          vim.schedule(function()
-            local term = require("claudecode.terminal")
-            local tbufnr = term.get_active_terminal_bufnr and term.get_active_terminal_bufnr()
-            if not tbufnr or not vim.api.nvim_buf_is_valid(tbufnr) then
-              vim.notify("Claude terminal not open", vim.log.levels.WARN)
-              return
-            end
-            local chan = vim.bo[tbufnr].channel
-            if not chan or chan == 0 then
-              vim.notify("Claude terminal channel not found", vim.log.levels.WARN)
-              return
-            end
-            vim.fn.chansend(chan, text)
-          end)
-        end,
-        mode = "v",
-        desc = "Send raw selected text to Claude",
-      },
-    },
-  },
+  -- {
+  --   "coder/claudecode.nvim",
+  --   dependencies = { "folke/snacks.nvim" },
+  --   lazy = false, -- load on startup so the server is running for `/ide` without pressing a key first
+  --   opts = {
+  --     -- Point to local installation. Inside herdr, HERDR_ENV is unset so claude's herdr hook doesn't claim the pane:
+  --     -- nvim owns it: the nvim terminal title carries claude's state (config/title.lua) for the herdr-task-runner herdr plugin (sidebar.py)
+  --     terminal_cmd = (vim.env.HERDR_ENV and "env -u HERDR_ENV " or "") .. "/usr/bin/claude",
+  --   },
+  --   config = true,
+  --   keys = {
+  --     -- Your keymaps here
+  --     { "<C-;>", "<cmd>ClaudeCodeFocus<cr>", desc = "Claude Code", mode = { "n", "x", "t" } },
+  --     { "<leader>a", nil, desc = "AI/Claude Code" },
+  --     -- { "<leader>ac", "<cmd>ClaudeCode<cr>", desc = "Toggle Claude" },
+  --     { "<leader>af", "<cmd>ClaudeCodeFocus<cr>", desc = "Focus Claude" },
+  --     { "<leader>ar", "<cmd>ClaudeCode --resume<cr>", desc = "Resume Claude" },
+  --     -- { "<leader>aC", "<cmd>ClaudeCode --continue<cr>", desc = "Continue Claude" },
+  --     { "<leader>am", "<cmd>ClaudeCodeSelectModel<cr>", desc = "Select Claude model" },
+  --     { "<leader>ab", "<cmd>ClaudeCodeAdd %<cr>", desc = "Add current buffer" },
+  --     { "<leader>as", "<cmd>ClaudeCodeSend<cr>", mode = "v", desc = "Send to Claude" },
+  --     {
+  --       "<leader>as",
+  --       "<cmd>ClaudeCodeTreeAdd<cr>",
+  --       desc = "Add file",
+  --       ft = { "NvimTree", "neo-tree", "oil", "minifiles", "netrw" },
+  --     },
+  --     -- Diff management
+  --     { "<leader>aa", "<cmd>ClaudeCodeDiffAccept<cr>", desc = "Accept diff" },
+  --     { "<leader>ad", "<cmd>ClaudeCodeDiffDeny<cr>", desc = "Deny diff" },
+  --     {
+  --       "<leader>an",
+  --       function()
+  --         vim.cmd("enew")
+  --         vim.bo.filetype = "markdown"
+  --       end,
+  --       mode = "n",
+  --       desc = "New markdown buffer",
+  --     },
+  --     {
+  --       "<leader>aB",
+  --       function()
+  --         local lines = vim.api.nvim_buf_get_lines(0, 0, -1, false)
+  --         local text = table.concat(lines, "\n")
+  --         local term = require("claudecode.terminal")
+  --         local bufnr = term.get_active_terminal_bufnr and term.get_active_terminal_bufnr()
+  --         if not bufnr or not vim.api.nvim_buf_is_valid(bufnr) then
+  --           vim.notify("Claude terminal not open", vim.log.levels.WARN)
+  --           return
+  --         end
+  --         local chan = vim.bo[bufnr].channel
+  --         if not chan or chan == 0 then
+  --           vim.notify("Claude terminal channel not found", vim.log.levels.WARN)
+  --           return
+  --         end
+  --         vim.fn.chansend(chan, text)
+  --       end,
+  --       mode = "n",
+  --       desc = "Send buffer contents to Claude",
+  --     },
+  --     {
+  --       "<leader>aY",
+  --       function()
+  --         local s = vim.fn.line("v")
+  --         local e = vim.fn.line(".")
+  --         if s > e then
+  --           s, e = e, s
+  --         end
+  --         local path = vim.fn.expand("%:p")
+  --         local ref = "@" .. path .. "#L" .. s .. "-" .. e
+  --         vim.fn.setreg("+", ref)
+  --         vim.fn.setreg('"', ref)
+  --         vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<Esc>", true, false, true), "nx", false)
+  --         vim.notify("Copied: " .. ref, vim.log.levels.INFO)
+  --       end,
+  --       mode = "v",
+  --       desc = "Copy file reference with full path and line numbers",
+  --     },
+  --     {
+  --       "<leader>ay",
+  --       function()
+  --         local s = vim.fn.line("v")
+  --         local e = vim.fn.line(".")
+  --         if s > e then
+  --           s, e = e, s
+  --         end
+  --         local path = vim.fn.expand("%:.")
+  --         local ref = "@" .. path .. "#L" .. s .. "-" .. e
+  --         vim.fn.setreg("+", ref)
+  --         vim.fn.setreg('"', ref)
+  --         vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<Esc>", true, false, true), "nx", false)
+  --         vim.notify("Copied: " .. ref, vim.log.levels.INFO)
+  --       end,
+  --       mode = "v",
+  --       desc = "Copy file reference with line numbers",
+  --     },
+  --     {
+  --       -- Send file / visual selection reference to an externally running Claude
+  --       -- (attached via `/ide`), without opening or focusing the embedded terminal
+  --       "<leader>ad",
+  --       function()
+  --         local mode = vim.fn.mode()
+  --         local visual = mode == "v" or mode == "V" or mode == "\22"
+  --         local s, e
+  --         if visual then
+  --           s, e = vim.fn.line("v"), vim.fn.line(".")
+  --           if s > e then
+  --             s, e = e, s
+  --           end
+  --           vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<Esc>", true, false, true), "nx", false)
+  --         end
+  --         local path = vim.fn.expand("%:p")
+  --         if vim.bo.filetype == "neo-tree" then
+  --           -- Buffer name isn't a path; use the node under the cursor (line range is meaningless here)
+  --           local source = vim.b.neo_tree_source or "filesystem"
+  --           local state = require("neo-tree.sources.manager").get_state(source)
+  --           local node = state and state.tree and state.tree:get_node()
+  --           path = node and node:get_id() or ""
+  --           s, e = nil, nil
+  --         end
+  --         if path == "" or vim.uv.fs_stat(path) == nil then
+  --           vim.notify("No file to send", vim.log.levels.WARN)
+  --           return
+  --         end
+  --         local cc = require("claudecode")
+  --         if not cc.is_claude_connected() then
+  --           vim.notify("No Claude connected (run /ide in the other Claude)", vim.log.levels.WARN)
+  --           return
+  --         end
+  --         -- Claude expects 0-indexed lines
+  --         local ok, err = cc._broadcast_at_mention(path, s and s - 1 or nil, e and e - 1 or nil)
+  --         if ok then
+  --           vim.notify("Sent to Claude: " .. vim.fn.fnamemodify(path, ":.") .. (s and (":" .. s .. "-" .. e) or ""))
+  --         else
+  --           vim.notify("Send failed: " .. tostring(err), vim.log.levels.ERROR)
+  --         end
+  --       end,
+  --       mode = { "n", "v" },
+  --       desc = "Send file/selection to connected (external) Claude",
+  --     },
+  --     {
+  --       "<leader>aS",
+  --       function()
+  --         -- Capture selection while still in visual mode (marks are live here)
+  --         local s = vim.fn.line("v")
+  --         local e = vim.fn.line(".")
+  --         local cs = vim.fn.col("v")
+  --         local ce = vim.fn.col(".")
+  --         local vmode = vim.fn.mode()
+  --         local bufnr = vim.api.nvim_get_current_buf()
+  --
+  --         -- Normalize order
+  --         if s > e or (s == e and cs > ce) then
+  --           s, e, cs, ce = e, s, ce, cs
+  --         end
+  --
+  --         local lines = vim.api.nvim_buf_get_lines(bufnr, s - 1, e, false)
+  --         if #lines == 0 then
+  --           return
+  --         end
+  --         if vmode == "v" then
+  --           lines[#lines] = lines[#lines]:sub(1, ce)
+  --           lines[1] = lines[1]:sub(cs)
+  --         end
+  --         local text = table.concat(lines, "\n")
+  --
+  --         -- Exit visual mode, then send
+  --         vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<Esc>", true, false, true), "nx", false)
+  --         vim.schedule(function()
+  --           local term = require("claudecode.terminal")
+  --           local tbufnr = term.get_active_terminal_bufnr and term.get_active_terminal_bufnr()
+  --           if not tbufnr or not vim.api.nvim_buf_is_valid(tbufnr) then
+  --             vim.notify("Claude terminal not open", vim.log.levels.WARN)
+  --             return
+  --           end
+  --           local chan = vim.bo[tbufnr].channel
+  --           if not chan or chan == 0 then
+  --             vim.notify("Claude terminal channel not found", vim.log.levels.WARN)
+  --             return
+  --           end
+  --           vim.fn.chansend(chan, text)
+  --         end)
+  --       end,
+  --       mode = "v",
+  --       desc = "Send raw selected text to Claude",
+  --     },
+  --   },
+  -- },
   -- {
   --   "olimorris/codecompanion.nvim",
   --   dependencies = {
