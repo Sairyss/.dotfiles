@@ -34,7 +34,7 @@
               "size": {
                 "weight": 3
               },
-              "min": 90
+              "min": 22
             },
             {
               "id": "agents",
@@ -45,7 +45,7 @@
               "size": {
                 "weight": 2
               },
-              "min": 130
+              "min": 22
             },
             {
               "id": "nvim",
@@ -260,17 +260,11 @@
     }
   ],
   "background": "canvas",
-  "terminal_padding": [
-    14,
-    6
-  ],
+  "terminal_padding": [14, 6],
   "divider": {
     "width": 1,
     "color": "border"
   },
   "titlebar": "none",
-  "traffic_lights": [
-    12,
-    16
-  ]
+  "traffic_lights": [12, 16]
 }

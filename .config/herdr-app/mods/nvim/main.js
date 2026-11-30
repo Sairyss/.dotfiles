@@ -11,12 +11,24 @@
 // Props (on the layout block): block, the block's id, so it grows and shrinks with its list.
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { theme, props, terminals, focused, run, nextCommand, window as appWindow } from "herdr";
+import { theme, props, terminals, focused, run, shared, setShared, nextCommand, window as appWindow } from "herdr";
 
-const ROW = 26, HEAD = 28, IDLE_H = 28;
+const ROW = 26, HEAD = 28, PAD = 6, IDLE_H = 28;
 // The block never grows past this many rows; more editors scroll inside it.
 const MAX_ROWS = 5;
-const MAX_H = HEAD + MAX_ROWS * ROW + 8;
+const MAX_H = PAD + HEAD + MAX_ROWS * ROW + 8;
+// Header row in the look of the usage panel (over9k-usage): name and summary toggle the list, `extra` (a button) keeps
+// its own click, and a chevron closes the row on the right. Kept the same in every sidebar mod.
+function header(t, id, open, toggle, name, summary, extra) {
+  return h_flex().id(id).h(HEAD).mx(10).px(4).gap(6).items_center().rounded(6).flex_none().hover((x) => x.bg(t.hover))
+    .child(h_flex().id(`${id}-toggle`).flex_1().min_w(0).h_full().gap(6).items_center().cursor_pointer()
+      .tooltip(open ? "Collapse" : "Expand").on_click(toggle)
+      .child(div().flex_none().text_size(12.5).text_color(t.muted).child(name)).child(summary))
+    .when(Boolean(extra), (el) => el.child(extra))
+    .child(div().id(`${id}-chevron`).h_full().flex_none().flex().items_center().cursor_pointer().on_click(toggle)
+      .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(8).flex_none().text_color(t.dim)));
+}
+
 const STALE = 100; // seconds; nvim refreshes nvim.seen every 30
 const now = () => Date.now() / 1000;
 const base = (p) => (p.match(/([^/]+)\/*$/) ?? [, p])[1];
@@ -53,6 +65,7 @@ export default class Nvim extends View {
   init(p, cx) {
     this.opts = props() ?? p ?? {};
     this.px = null;
+    this.open = shared("nvim.open") !== false; // list shown or only the header; remembered
     this.sig = null; // not "": the first tick must size the block even when there is nothing to list
     this.prev = new Map(); // address -> claude's last state
     this.done = new Set(); // addresses whose claude finished since you last looked
@@ -111,10 +124,17 @@ export default class Nvim extends View {
   // Done where the list changes, not in render(), which may not call commands. Nothing to show is a slim line, not 0:
   // a copy only starts once its block is shown.
   sync(list) {
-    const px = list.length ? Math.min(HEAD + list.length * ROW + 8, MAX_H) : IDLE_H;
+    const px = list.length ? (this.open ? Math.min(PAD + HEAD + list.length * ROW + 8, MAX_H) : PAD + HEAD) : IDLE_H;
     if (!this.opts.block || px === this.px) return;
     this.px = px;
     run("layout.resize", { id: this.opts.block, px });
+  }
+
+  toggle(cx) {
+    this.open = !this.open;
+    setShared("nvim.open", this.open);
+    this.sync(this.entries(true));
+    cx.notify();
   }
 
   go(e) {
@@ -156,10 +176,8 @@ export default class Nvim extends View {
         .child(div().flex_none().max_w(120).truncate().text_size(12.5).font_medium().text_color(t.foreground).child(e.dir))
         .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(e.file || "(no file)")))
       .child(div().flex_none().text_size(11).text_color(t.dim).child([e.done ? "claude done" : e.claude ? `claude ${e.claude}` : "", e.machine, e.mod ? `● ${e.mod}` : ""].filter(Boolean).join(" · "))); };
-    return frame(v_flex()).text_size(13)
-      .child(h_flex().px(16).h(HEAD).pt(6).pb(2).flex_none().items_center().gap(6)
-        .child(div().text_size(11.5).font_medium().text_color(t.dim).child("Neovim"))
-        .child(div().text_size(11).text_color(t.dim).child(String(list.length))))
-      .child(v_flex().id("nvim-list").flex_1().min_h(0).px(8).overflow_y_scrollbar().children(list.map(row)));
+    return frame(v_flex()).pt(3).text_size(13)
+      .child(header(t, "nvim-head", this.open, (_e, cx) => this.toggle(cx), "Neovim", div().text_size(11).text_color(t.dim).child(String(list.length))))
+      .when(this.open, (el) => el.child(v_flex().id("nvim-list").flex_1().min_h(0).px(8).overflow_y_scrollbar().children(list.map(row))));
   }
 }

@@ -29,6 +29,15 @@ function toggleSidebar() {
   run("layout.resize", { id: "sidebar", px: narrow() ? (shared("sidebar.width") ?? 268) : window()?.platform === "macos" ? 76 : 44 });
 }
 
+// The whole panel folds to its header, like the nvim and jobs panels: the block shrinks to the header's
+// height and grows back to its layout weight. Kept in shared("agents.open") so it survives a restart.
+const HEAD = 28;
+const isOpen = () => shared("agents.open") !== false;
+function setOpen(open) {
+  setShared("agents.open", open);
+  run("layout.resize", open ? { id: "agents", weight: 2 } : { id: "agents", px: HEAD });
+}
+
 // Drops what an agent puts before its title: a status glyph or spinner and the separator
 // after it ("✦  Working", "⠋ - Thinking"), and Codex's blinking "[ ! ] " / "[ . ] " mark.
 // Stops at an opening bracket or quote, so a title that starts with one ("[web] login") keeps it,
@@ -103,6 +112,8 @@ export default class Agents extends View {
   init(_props, cx) {
     if (props()?.sortMenu) return;
     this.folded = new Set();
+    // The block starts at its layout weight; a folded panel is shrunk again here.
+    if (!isOpen()) run("layout.resize", { id: "agents", px: HEAD });
     // Each agent's last state and when it changed (ms), kept across restarts.
     try { this.changed = JSON.parse(localStorage.getItem("changed") ?? "{}"); } catch { this.changed = {}; }
     if (!this.changed || typeof this.changed !== "object" || Array.isArray(this.changed)) this.changed = {};
@@ -503,6 +514,7 @@ export default class Agents extends View {
       ? list.flatMap(withKids)
       : groups.flatMap((g) => [header(g), ...(this.folded.has(g.id) ? [] : g.members.flatMap(withKids))]);
 
+    const open = collapsed || isOpen();
     return v_flex()
       .size_full()
       .min_h(0)
@@ -510,17 +522,32 @@ export default class Agents extends View {
       .border_t(1)
       .border_color(t.border)
       .text_size(13)
+      // Header in the look of the nvim, jobs and pipelines panels: name toggles, the sort button keeps its click, chevron on the right.
       .when(!collapsed, (el) =>
         el.child(
           h_flex()
-            .px(16)
-            .h(41)
-            .pt(14)
-            .pb(5)
-            .flex_none()
+            .id("ag-head")
+            .h(HEAD)
+            .mx(10)
+            .px(4)
+            .gap(6)
             .items_center()
-            .justify_between()
-            .child(div().text_size(11.5).font_medium().text_color(t.dim).child("Agents"))
+            .rounded(6)
+            .flex_none()
+            .hover((x) => x.bg(t.hover))
+            .child(
+              h_flex()
+                .id("ag-toggle")
+                .flex_1()
+                .min_w(0)
+                .h_full()
+                .gap(6)
+                .items_center()
+                .cursor_pointer()
+                .tooltip(open ? "Collapse" : "Expand")
+                .on_click((_e, cx) => { setOpen(!open); cx.notify(); })
+                .child(div().flex_none().text_size(12.5).text_color(t.muted).child("Agents")),
+            )
             .child(
               div()
                 .id("ag-sort")
@@ -530,13 +557,24 @@ export default class Agents extends View {
                 .on_click(() => openOverlay({ mod: "agents-tree", kind: "popup", width: 200, height: 140, props: { sortMenu: true } }))
                 .tooltip(`Sort agents: ${sort.label}`)
                 .child(svg(`mods/workspace-chrome/${sort.icon}.svg`).size(14)),
+            )
+            .child(
+              div()
+                .id("ag-chevron")
+                .h_full()
+                .flex_none()
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .on_click((_e, cx) => { setOpen(!open); cx.notify(); })
+                .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(8).flex_none().text_color(t.dim)),
             ),
         ),
       )
-      .when(list.length === 0 && !collapsed, (el) =>
+      .when(list.length === 0 && !collapsed && open, (el) =>
         el.child(div().px(12).text_size(12).text_color(t.dim).child("No agent status yet. Agents show up here when they report their status. Older versions and agents inside tmux may not.")),
       )
-      .child(v_flex().id("ag-list").flex_1().min_h(0).px(collapsed ? 0 : 8).overflow_y_scrollbar().mode("always").children(rows))
+      .when(open, (el) => el.child(v_flex().id("ag-list").flex_1().min_h(0).px(collapsed ? 0 : 8).overflow_y_scrollbar().mode("always").children(rows)))
       .when(collapsed, (el) =>
         el.child(
           h_flex()

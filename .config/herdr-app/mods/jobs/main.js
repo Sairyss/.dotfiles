@@ -9,11 +9,23 @@
 // Props (on the layout block): block, the block's id, so it grows and shrinks with its list.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { theme, props, terminals, focused, hc, run, window as appWindow } from "herdr";
+import { theme, props, terminals, focused, hc, run, shared, setShared, window as appWindow } from "herdr";
 
 // Timers move in steps of this many seconds, counted from the job's own start, so they read 5s, 10s, 15s...
 const STEP = 5;
-const ROW = 42, HEAD = 34, MAX_H = 260, IDLE_H = 28;
+const ROW = 42, HEAD = 28, PAD = 6, MAX_H = 260, IDLE_H = 28;
+// Header row in the look of the usage panel (over9k-usage): name and summary toggle the list, `extra` (a button) keeps
+// its own click, and a chevron closes the row on the right. Kept the same in every sidebar mod.
+function header(t, id, open, toggle, name, summary, extra) {
+  return h_flex().id(id).h(HEAD).mx(10).px(4).gap(6).items_center().rounded(6).flex_none().hover((x) => x.bg(t.hover))
+    .child(h_flex().id(`${id}-toggle`).flex_1().min_w(0).h_full().gap(6).items_center().cursor_pointer()
+      .tooltip(open ? "Collapse" : "Expand").on_click(toggle)
+      .child(div().flex_none().text_size(12.5).text_color(t.muted).child(name)).child(summary))
+    .when(Boolean(extra), (el) => el.child(extra))
+    .child(div().id(`${id}-chevron`).h_full().flex_none().flex().items_center().cursor_pointer().on_click(toggle)
+      .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(8).flex_none().text_color(t.dim)));
+}
+
 const KEYS = ["job", "job.cmd", "job.start", "job.end", "job.state", "job.until"];
 const RANK = { working: 0, failed: 1, done: 2 };
 
@@ -47,6 +59,7 @@ export default class Jobs extends View {
   init(p, cx) {
     this.opts = props() ?? p ?? {};
     this.px = null;
+    this.open = shared("jobs.open") !== false; // list shown or only the header; remembered
     this.sig = null; // not "": the first tick must size the block even when there is nothing to list
     this.clearing = new Set();
     // Cheap: a tick only redraws when something shown changed (a state, or a timer reaching its next step).
@@ -77,10 +90,17 @@ export default class Jobs extends View {
   // Done where the state changes, not in render(), which may not call commands. Nothing to show is a slim line, not
   // 0: a copy only starts once its block is shown.
   sync(list) {
-    const px = list.length ? Math.min(HEAD + list.length * ROW + 8, MAX_H) : IDLE_H;
+    const px = list.length ? (this.open ? Math.min(PAD + HEAD + list.length * ROW + 8, MAX_H) : PAD + HEAD) : IDLE_H;
     if (!this.opts.block || px === this.px) return;
     this.px = px;
     run("layout.resize", { id: this.opts.block, px });
+  }
+
+  toggle(cx) {
+    this.open = !this.open;
+    setShared("jobs.open", this.open);
+    this.sync(jobs());
+    cx.notify();
   }
 
   go(j) {
@@ -120,10 +140,8 @@ export default class Jobs extends View {
         .child(div().truncate().text_size(13).font_medium().text_color(t.foreground).child(j.name))
         .child(div().truncate().text_size(11.5).text_color(t.dim).child(j.cmd)))
       .child(div().flex_none().text_size(11).text_color(j.state === "failed" ? t.blocked : t.dim).child(this.clock(j)));
-    return frame(v_flex()).text_size(13)
-      .child(h_flex().px(16).h(HEAD).pt(10).pb(4).flex_none().items_center().gap(6)
-        .child(div().text_size(11.5).font_medium().text_color(t.dim).child("Jobs"))
-        .child(div().text_size(11).text_color(t.dim).child(running ? `${running} running` : String(list.length))))
-      .child(v_flex().id("jobs-list").flex_1().min_h(0).px(8).overflow_y_scrollbar().children(list.map(row)));
+    return frame(v_flex()).pt(3).text_size(13)
+      .child(header(t, "jobs-head", this.open, (_e, cx) => this.toggle(cx), "Jobs", div().text_size(11).text_color(t.dim).child(running ? `${running} running` : String(list.length))))
+      .when(this.open, (el) => el.child(v_flex().id("jobs-list").flex_1().min_h(0).px(8).overflow_y_scrollbar().children(list.map(row))));
   }
 }

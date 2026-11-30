@@ -20,16 +20,28 @@
 // or write in that conversation yourself. The list (conversation, sender, count; never the
 // message text) and the names it has looked up are kept in memory only, so a restart empties
 // them.
-import { View, div } from "gpui-kit";
+import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { WebSocket } from "websocket";
-import { theme, props, exec, run, checking } from "herdr";
+import { theme, props, exec, run, shared, setShared, checking } from "herdr";
 
 
 // SECRET_GET overrides where the script is; then PATH; then the default path (the app may not have the shell's PATH).
 const SECRET_GET = '"${SECRET_GET:-$(command -v secret-get || echo "${XDG_CONFIG_HOME:-$HOME/.config}/.zsh/scripts/secret-get")}" -q "$1"';
 const MAX_ITEMS = 40;
-const ROW = 46, HEAD = 34, MAX_H = 290, SETUP_H = 230, IDLE_H = 28;
+const ROW = 46, HEAD = 28, PAD = 6, MAX_H = 290, SETUP_H = 230, IDLE_H = 28;
+// Header row in the look of the usage panel (over9k-usage): name and summary toggle the list, `extra` (a button) keeps
+// its own click, and a chevron closes the row on the right. Kept the same in every sidebar mod.
+function header(t, id, open, toggle, name, summary, extra) {
+  return h_flex().id(id).h(HEAD).mx(10).px(4).gap(6).items_center().rounded(6).flex_none().hover((x) => x.bg(t.hover))
+    .child(h_flex().id(`${id}-toggle`).flex_1().min_w(0).h_full().gap(6).items_center().cursor_pointer()
+      .tooltip(open ? "Collapse" : "Expand").on_click(toggle)
+      .child(div().flex_none().text_size(12.5).text_color(t.muted).child(name)).child(summary))
+    .when(Boolean(extra), (el) => el.child(extra))
+    .child(div().id(`${id}-chevron`).h_full().flex_none().flex().items_center().cursor_pointer().on_click(toggle)
+      .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(8).flex_none().text_color(t.dim)));
+}
+
 
 // Read-only: no chat:write, reactions:write or files:read. The *:history scopes are what lets
 // Slack deliver message events for a conversation type.
@@ -86,6 +98,7 @@ export default class SlackUnread extends View {
   init(p, cx) {
     this.opts = props() ?? p ?? {};
     this.gen = 0;
+    this.open = shared("slack.open") !== false; // list shown or only the header; remembered
     this.status = "starting"; // starting | live | reconnecting | setup
     this.error = null;
     this.items = [];
@@ -355,7 +368,7 @@ export default class SlackUnread extends View {
   wantPx() {
     if (this.status === "setup") return SETUP_H;
     const n = this.items.length;
-    if (n) return Math.min(HEAD + n * ROW + 8, MAX_H);
+    if (n) return this.open ? Math.min(PAD + HEAD + n * ROW + 8, MAX_H) : PAD + HEAD;
     return this.status === "reconnecting" ? 30 : IDLE_H;
   }
 
@@ -364,6 +377,12 @@ export default class SlackUnread extends View {
     if (!this.opts.block || px === this.px) return;
     this.px = px;
     run("layout.resize", { id: this.opts.block, px });
+  }
+
+  toggle(cx) {
+    this.open = !this.open;
+    setShared("slack.open", this.open);
+    this.touch(cx);
   }
 
   // Redraw, and fit the block to what it now shows.
@@ -408,15 +427,14 @@ export default class SlackUnread extends View {
           .child(div().flex_none().text_size(11).text_color(t.dim).child(String(it.count))))
         .child(div().truncate().text_size(11.5).text_color(t.dim).child(!it.text ? (it.kind === "im" ? "" : it.who) : it.kind === "im" ? it.text : `${it.who}: ${it.text}`)));
 
-    return v_flex().size_full().min_h(0).bg(t.chrome).border_t(1).border_color(t.border).text_size(13)
-      .child(h_flex().px(16).h(HEAD).pt(10).pb(4).flex_none().items_center().gap(6)
-        .child(div().text_size(11.5).font_medium().text_color(t.dim).child("Slack"))
-        .when(total > 0, (el) => el.child(div().text_size(11).text_color(t.dim).child(String(total))))
-        .when(trouble, (el) => el.child(div().truncate().text_size(11).text_color(t.working).tooltip(this.error ?? "").child("reconnecting…")))
-        .child(div().flex_1())
-        .when(n > 0, (el) => el.child(div().id("su-clear").text_size(11).text_color(t.dim).cursor_pointer()
-          .hover((s) => s.text_color(t.foreground)).tooltip("Dismiss all")
-          .on_click((_e, cx) => { this.items = []; this.touch(cx); }).child("Clear"))))
-      .child(v_flex().id("su-list").flex_1().min_h(0).px(8).overflow_y_scrollbar().children(this.items.map(row)));
+    const summary = h_flex().flex_1().min_w(0).gap(6).items_center().overflow_hidden()
+      .when(total > 0, (el) => el.child(div().text_size(11).text_color(t.dim).child(String(total))))
+      .when(trouble, (el) => el.child(div().truncate().text_size(11).text_color(t.working).tooltip(this.error ?? "").child("reconnecting…")));
+    const clear = n > 0 && this.open ? div().id("su-clear").text_size(11).text_color(t.dim).cursor_pointer()
+      .hover((s) => s.text_color(t.foreground)).tooltip("Dismiss all")
+      .on_click((_e, cx) => { this.items = []; this.touch(cx); }).child("Clear") : null;
+    return v_flex().size_full().min_h(0).pt(3).bg(t.chrome).border_t(1).border_color(t.border).text_size(13)
+      .child(header(t, "su-head", this.open, (_e, cx) => this.toggle(cx), "Slack", summary, clear))
+      .when(this.open, (el) => el.child(v_flex().id("su-list").flex_1().min_h(0).px(8).overflow_y_scrollbar().children(this.items.map(row))));
   }
 }

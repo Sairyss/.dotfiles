@@ -15,7 +15,7 @@
 // Props (on the layout block): block, the block's id, so it grows and shrinks with its list.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { theme, props, exec, run, window as appWindow } from "herdr";
+import { theme, props, exec, run, shared, setShared, window as appWindow } from "herdr";
 
 const API = "https://api.bitbucket.org/2.0";
 const SHOW = 3;
@@ -29,7 +29,8 @@ const TICK = 30000; // how often to check whether a refresh is due (no network; 
 const API_TIMEOUT = 15000;
 // Bitbucket ignores a creator filter on this endpoint, so the newest 100 are read and filtered here.
 const LOOKBACK = 100;
-const ROW = 46, HEAD = 34, IDLE_H = 28;
+// Sizes follow the usage panel (over9k-usage): a 28px header row inside 3px of top padding.
+const ROW = 46, HEAD = 28, PAD = 6, IDLE_H = PAD + HEAD;
 const NAMES = ["BITBUCKET_USER", "BITBUCKET_TOKEN", "BITBUCKET_PIPELINES_TOKEN", "BITBUCKET_REPO", "BITBUCKET_PIPELINE_USERS"];
 
 const within = (cx, promise, ms) => Promise.race([promise, cx.sleep(ms).then(() => { throw new Error("Bitbucket took too long"); })]);
@@ -121,6 +122,7 @@ export default class BitbucketPipelines extends View {
     this.due = 0;
     this.fails = 0;
     this.busy = false;
+    this.open = shared("bitbucket.open") !== false; // header clicked: list shown or only the header row; remembered
     cx.spawn((cx) => this.loop(cx));
   }
 
@@ -197,7 +199,7 @@ export default class BitbucketPipelines extends View {
     return out.map((p) => ({ n: p.build_number, ref: p.target?.ref_name ?? "", name: nameOf(p.target?.selector), state: p.state?.name, result: p.state?.result?.name, stage: p.state?.stage?.name, at: p.created_on, repo: cfg.repo }));
   }
 
-  wantPx() { return this.items.length ? HEAD + this.items.length * ROW + 8 : IDLE_H; }
+  wantPx() { return this.items.length ? PAD + HEAD + (this.open ? 4 + this.items.length * ROW : 0) : IDLE_H; }
 
   touch(cx) {
     const px = this.wantPx();
@@ -205,18 +207,30 @@ export default class BitbucketPipelines extends View {
     cx.notify();
   }
 
+  toggle(cx) {
+    this.open = !this.open;
+    setShared("bitbucket.open", this.open);
+    this.touch(cx);
+  }
+
   render(_cx) {
     const t = theme();
     const reload = () => {
-      const i = svg("mods/bitbucket-pipelines/refresh.svg").size(13).flex_none().text_color(t.dim);
-      return div().id("bp-refresh").p(4).rounded(6).flex_none().cursor_pointer().hover((s) => s.bg(t.hover))
+      const i = svg("mods/bitbucket-pipelines/refresh.svg").size(12).flex_none().text_color(t.dim);
+      return div().id("bp-refresh").p(4).rounded(4).flex_none().cursor_pointer().hover((s) => s.bg(t.raised))
         .tooltip("Refresh now").on_click((_e, cx) => { cx.spawn((cx) => this.refresh(cx)); })
         .child(this.busy ? i.spin(900) : i);
     };
-    const box = () => h_flex().size_full().px(16).items_center().bg(t.chrome).border_t(1).border_color(t.border).text_size(11.5).text_color(t.dim);
-    // with a list from before, the error goes in the header and the (older) list stays
-    if (this.error && !this.items.length) return box().gap(8).child(div().flex_1().min_w(0).truncate().tooltip(this.error).child(`Pipelines · ${this.error}`)).child(reload());
-    if (!this.items.length) return box().gap(8).child(div().flex_1().child(this.loading ? "Pipelines · loading…" : "Pipelines · none of yours in the last 100")).child(reload());
+    // Same frame as the usage panel: top border, chrome background, 10px sides.
+    const frame = () => v_flex().w_full().size_full().pt(3).px(10).border_t(1).border_color(t.border).bg(t.chrome).text_size(12.5);
+    const bar = (id) => h_flex().id(id).h(HEAD).px(4).gap(6).items_center().rounded(6).flex_none();
+    const dim = (x) => div().text_size(11).text_color(t.dim).child(x);
+    // nothing to fold yet (or an error without a list from before): one line, with the message
+    if (!this.items.length) {
+      const msg = this.error ?? (this.loading ? "loading…" : "none of yours in the last 100");
+      return frame().child(bar("bp-head").child(div().flex_none().text_color(t.muted).child("Pipelines"))
+        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).tooltip(this.error ?? "").child(msg)).child(reload()));
+    }
 
     // The status word and its colour follow the tv channel's `states` (cable/atlassian/bitbucket-pipelines.toml):
     // the result of a finished pipeline, else the stage when it is not RUNNING (a pipeline that waits for someone to
@@ -239,12 +253,23 @@ export default class BitbucketPipelines extends View {
           .when(!!it.name, (d) => d.child(pill(t.ansi4, it.name, "layers")))
           .child(pill(t.ansi7, ago(it.at), "clock"))));
 
-    return v_flex().size_full().min_h(0).bg(t.chrome).border_t(1).border_color(t.border).text_size(13)
-      .child(h_flex().px(16).h(HEAD).pt(10).pb(4).flex_none().items_center()
-        .child(div().truncate().text_size(11.5).font_medium().text_color(t.dim).tooltip(this.error ?? "")
-          .child(this.error ? `Pipelines · ${this.error}` : "Pipelines"))
-        .child(div().flex_1())
-        .child(reload()))
-      .child(v_flex().flex_1().min_h(0).px(8).children(this.items.map(row)));
+    const top = this.items[0];
+    // Name/summary and chevron toggle, as in the usage panel; the refresh button is a sibling, so its click stays its own.
+    return frame()
+      .child(bar("bp-head").hover((x) => x.bg(t.hover))
+        .child(h_flex().id("bp-toggle").flex_1().min_w(0).h_full().gap(6).items_center().cursor_pointer()
+          .tooltip(this.error ? `${this.error}\n${this.open ? "Collapse" : "Expand"}` : this.open ? "Collapse" : "Expand")
+          .on_click((_e, cx) => this.toggle(cx))
+          .child(div().flex_none().text_color(t.muted).child("Pipelines"))
+          .child(h_flex().flex_1().min_w(0).justify_end().gap(6).items_center().overflow_hidden()
+            // folded: the newest pipeline's state is the summary (dot, word, age)
+            .when(!this.open, (el) => el.child(div().size(7).flex_none().rounded_full().bg(colour(top)))
+              .child(div().min_w(0).truncate().text_size(11).text_color(colour(top)).child(label(top)))
+              .child(dim(ago(top.at))))
+            .when(this.open && !!this.error, (el) => el.child(div().min_w(0).truncate().text_size(11).text_color(t.ansi1).child(this.error)))))
+        .when(this.open, (el) => el.child(reload()))
+        .child(div().id("bp-chevron").h_full().flex_none().flex().items_center().cursor_pointer().on_click((_e, cx) => this.toggle(cx))
+          .child(svg(`mods/workspace-chrome/chevron-${this.open ? "down" : "right"}.svg`).size(8).flex_none().text_color(t.dim))))
+      .when(this.open, (el) => el.child(v_flex().flex_1().min_h(0).pb(4).children(this.items.map(row))));
   }
 }

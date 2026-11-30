@@ -145,8 +145,19 @@ function runningJobs() {
 }
 const spinner = (t) => svg("mods/workspace-chrome/spinner.svg").size(11).mx(1).flex_none().text_color(t.working).spin(900);
 
+// The panel folds to its header, like the nvim and jobs panels: the block shrinks to the header's height and
+// grows back to its layout weight. Kept in shared("spaces.open") so it survives a restart.
+const HEAD = 28;
+const isOpen = () => shared("spaces.open") !== false;
+function setOpen(open) {
+  setShared("spaces.open", open);
+  run("layout.resize", open ? { id: "spaces", weight: 3 } : { id: "spaces", px: HEAD });
+}
+
 export default class Spaces extends View {
   init(_props, cx) {
+    // The block starts at its layout weight; a folded panel is shrunk again here.
+    if (!isOpen()) run("layout.resize", { id: "spaces", px: HEAD });
     this.git = {}; // where() -> { name, branch, ahead, behind, repo, linked }, null: not a repo
     this.checked = {}; // where() -> when it was last looked at
     this.unsure = new Set(); // where()s git couldn't answer for (a machine away)
@@ -791,16 +802,39 @@ export default class Spaces extends View {
       this.revealedAt = this.activeAt;
       if (this.activeAt >= 0) this.scroll.scroll_to_item(this.activeAt);
     }
+    const open = collapsed || isOpen();
     return v_flex().size_full().min_h(0).bg(t.chrome).text_size(13)
-      .child(h_flex().h(31).pl(16).pr(10).items_center().justify_between().text_size(11.5).text_color(t.dim)
-        .when(collapsed, el => el.pl(0).pr(0).justify_center())
-        .when(!collapsed, el => el.child("Spaces"))
-        .child(div().id("space-new").size(26).flex_none().flex().items_center().justify_center().rounded(6).hover(s => s.bg(t.hover).text_color(t.foreground))
-          .on_click(() => run("space.new")).child(svg("mods/workspace-chrome/plus.svg").size(14))))
-      .child(v_flex().flex_1().min_h(0).px(collapsed ? 0 : 8).pb(14).overflow_y_scrollbar().mode("always").track_scroll(this.scroll)
+      // Header in the look of the nvim, jobs and pipelines panels: name toggles, the button keeps its click, chevron on the right.
+      .child(h_flex().id("space-head").h(HEAD).mx(collapsed ? 0 : 10).px(collapsed ? 0 : 4).gap(6).items_center().rounded(6).flex_none().hover(x => x.bg(t.hover))
+        .when(collapsed, el => el.justify_center())
+        .when(!collapsed, el => el
+          .child(h_flex().id("space-toggle").flex_1().min_w(0).h_full().gap(6).items_center().cursor_pointer()
+            .tooltip(open ? "Collapse" : "Expand")
+            .on_click((_e, cx) => { setOpen(!open); cx.notify(); })
+            .child(div().flex_none().text_size(12.5).text_color(t.muted).child("Spaces"))))
+        .when(!collapsed && sp.some(w => this.listable(w)), el => {
+          // One button for every space: hide all trees, or show them all once every one is hidden.
+          const all = sp.filter(w => this.listable(w));
+          const allHidden = all.every(w => this.unlisted.has(w.id));
+          return el.child(div().id("space-fold-all").size(20).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
+            .tooltip(allHidden ? "Show tabs and panes in all spaces" : "Hide tabs and panes in all spaces")
+            .on_click((_e, cx) => {
+              if (allHidden) for (const w of all) this.unlisted.delete(w.id);
+              else for (const w of all) this.unlisted.add(w.id);
+              try { localStorage.setItem("spaces.tabs.folded", JSON.stringify([...this.unlisted])); } catch {}
+              cx.notify();
+            })
+            .child(svg(`mods/spaces-tree/${allHidden ? "unfold-all" : "fold-all"}.svg`).size(14).flex_none().text_color(t.dim)));
+        })
+        .child(div().id("space-new").size(20).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
+          .on_click(() => run("space.new")).child(svg("mods/workspace-chrome/plus.svg").size(14)))
+        .when(!collapsed, el => el.child(div().id("space-chevron").h_full().flex_none().flex().items_center().cursor_pointer()
+          .on_click((_e, cx) => { setOpen(!open); cx.notify(); })
+          .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(8).flex_none().text_color(t.dim)))))
+      .when(open, el => el.child(v_flex().flex_1().min_h(0).px(collapsed ? 0 : 8).pb(14).overflow_y_scrollbar().mode("always").track_scroll(this.scroll)
         // A block above (another mod's) growing, or the window resizing, shrinks this list and can push the active space out.
         .on_size_change((_size, cx) => { if (this.activeAt >= 0) { this.scroll.scroll_to_item(this.activeAt); cx.notify(); } })
         .on_mouse_up("left", (_e, cx) => { this.pressed = null; cx.notify(); })
-        .children(list));
+        .children(list)));
   }
 }
