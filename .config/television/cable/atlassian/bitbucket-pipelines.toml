@@ -2,6 +2,9 @@
 name = "bitbucket-pipelines"
 description = "Your Bitbucket pipelines (ctrl-s: everybody's), with the steps and the failed log in the preview; enter opens one in the browser"
 requirements = ["curl", "jq"]
+# Used only by herdr-app's tv mod: always run on this computer, also when a terminal of another machine is focused
+# (the Bitbucket token is only stored here)
+machine = "host"
 
 [source]
 # Output format: build number<TAB>pipeline uuid<TAB>url<TAB>status<TAB>branch<TAB>pipeline name<TAB>starter (only in the list of all)<TAB>age<TAB>label

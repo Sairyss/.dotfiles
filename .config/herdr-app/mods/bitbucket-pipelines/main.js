@@ -19,6 +19,9 @@ import { theme, props, exec, run, window as appWindow } from "herdr";
 
 const API = "https://api.bitbucket.org/2.0";
 const SHOW = 3;
+// Pipelines that are running, failed or successful come first: while one of them is from the last PRIORITY_MS,
+// the stopped and paused ones (a manual step nobody ran, a cancelled run) are left out. With none, they are shown.
+const PRIORITY_MS = 3 * 3600000;
 const REFRESH = 10 * 60000; // between successful refreshes
 const RETRY = 60000; // after a failure; doubles with each failure in a row
 const RETRY_MAX = 30 * 60000;
@@ -178,13 +181,17 @@ export default class BitbucketPipelines extends View {
       cfg.who = [me.account_id, me.uuid].filter(Boolean);
     }
     const who = cfg.who;
-    const out = [];
+    let out = [];
     const j = await get(cx, cfg.auth, `${API}/repositories/${cfg.repo}/pipelines/?sort=-created_on&pagelen=${LOOKBACK}`);
     for (const p of j.values ?? []) {
       const c = p.creator ?? {};
       if (who.includes(c.account_id) || who.includes(c.uuid)) out.push(p);
-      if (out.length >= SHOW) break;
     }
+    // newest first, as the API sorts them
+    const quiet = (p) => (p.state?.name === "COMPLETED" && p.state?.result?.name === "STOPPED") || (p.state?.name !== "COMPLETED" && p.state?.stage?.name === "PAUSED");
+    const recent = (p) => Date.now() - Date.parse(p.created_on) < PRIORITY_MS;
+    if (out.some((p) => !quiet(p) && recent(p))) out = out.filter((p) => !quiet(p));
+    out = out.slice(0, SHOW);
     // A custom pipeline's name is its selector pattern; the others only have a type (default, pull-requests...).
     const nameOf = (sel) => (sel?.pattern && sel.pattern !== "**" ? sel.pattern : sel?.type ?? "");
     return out.map((p) => ({ n: p.build_number, ref: p.target?.ref_name ?? "", name: nameOf(p.target?.selector), state: p.state?.name, result: p.state?.result?.name, stage: p.state?.stage?.name, at: p.created_on, repo: cfg.repo }));

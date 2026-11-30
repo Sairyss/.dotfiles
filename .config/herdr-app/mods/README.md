@@ -89,6 +89,11 @@ use it for a ranking their own tool does, e.g. files ranked by
 `~/.local/share/fff`). In plain `tv` such a channel lists the entries in the
 tool's order, but tv's matcher filters and sorts them.
 
+Machines: with a terminal of another machine focused, a channel's commands run
+on that machine. A channel can set `[metadata] machine = "host"` to always run
+on this computer instead (its secrets are only there, or it reaches other
+machines itself); the default is `"focused"`.
+
 Row decoration: some channels use these optional `[source]` keys, templates
 like `display`, that tv ignores. A channel sets only the ones it wants; without
 them a row is its `display` text.

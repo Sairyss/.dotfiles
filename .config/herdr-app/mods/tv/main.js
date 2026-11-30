@@ -26,6 +26,11 @@
 //          icon   optional: the name of an icon (see ICONS), else literal text shown before it
 //          max    optional: widest the pill gets, in px (default BADGE_MAX); a longer text is cut with "…"
 //
+// Machines: with a terminal of another machine focused, a channel's commands run on that machine (hc exec --on),
+// unless its `[metadata] machine` says "host": then they run on this computer, with HERDR_APP_RUN_FROM still
+// naming the focused terminal. For a channel whose secrets are only here, or one that reaches other machines
+// itself (herdr-zoxide lists them all). The default is "focused".
+//
 // Open it with mod.open:tv (a channel list) or openOverlay({ mod: "tv", kind: "dialog", props: { channel: "name" } })
 // to start in one channel. Actions run with HERDR_RUN_TARGET=app and HERDR_APP_RUN_FROM=<terminal that was focused>,
 // so `herdr-run` in a channel's scripts places the command like it does from a terminal. Not supported (yet):
@@ -286,14 +291,13 @@ const NAV = { up: -1, down: 1, "ctrl-p": -1, "ctrl-n": 1, "ctrl-k": -1, "ctrl-j"
 const appEnv = (was) => ["HERDR_RUN_TARGET=app", ...(was?.terminal ? [`HERDR_APP_RUN_FROM=${was.terminal}`] : [])];
 // A focused terminal on another machine is "machine/t7": the channel's commands then run on that machine (hc exec
 // --on, which needs the channel's scripts and tools there too; the machine's own herdr-run places commands in the
-// machine's own herdr, not in this app), in the folder of that terminal. A channel that knows about machines itself
-// (`[metadata] machine = "env"`, e.g. herdr-zoxide, whose workspaces are this app's spaces) is run here instead,
-// with HERDR_MACHINE=<machine> to act on.
+// machine's own herdr, not in this app), in the folder of that terminal. A channel with `[metadata] machine = "host"`
+// (its secrets are only on this computer, or it reaches other machines itself) is run here instead.
 const machineOf = (was) => (was?.terminal?.includes("/") ? was.terminal.split("/")[0] : null);
-const sh = (cmd, cwd, timeout = 60000, was = null, aware = false) => {
+const sh = (cmd, cwd, timeout = 60000, was = null, host = false) => {
   const on = machineOf(was);
-  if (!on || aware) {
-    return exec("env", [...appEnv(was), ...(on ? [`HERDR_MACHINE=${on}`] : []), "sh", "-c", cmd], { cwd: (on ? undefined : cwd) ?? undefined, timeout });
+  if (!on || host) {
+    return exec("env", [...appEnv(was), "sh", "-c", cmd], { cwd: (on ? undefined : cwd) ?? undefined, timeout });
   }
   const secs = Math.min(600, Math.max(1, Math.ceil(timeout / 1000)));
   return hc(["exec", "--on", on, ...(cwd ? ["--cwd", cwd] : []), "--timeout", String(secs), "sh", "-c", cmd]);
@@ -453,9 +457,9 @@ export default class Tv extends View {
   }
 
   // ------------------------------------------------------------------------------------------------ source
-  // the open channel handles machines itself (see sh)
-  aware() {
-    return this.ch?.def.metadata?.machine === "env";
+  // the open channel runs on this computer whatever machine is focused (`[metadata] machine = "host"`, see sh)
+  hostOnly() {
+    return this.ch?.def.metadata?.machine === "host";
   }
 
   cwd() {
@@ -492,7 +496,7 @@ export default class Tv extends View {
       const delim = this.ch.def.source?.entry_delimiter ?? "\n";
       let r;
       try {
-        r = await sh(run, this.cwd(), 120000, this.was, this.aware());
+        r = await sh(run, this.cwd(), 120000, this.was, this.hostOnly());
       } catch (err) {
         r = { code: 1, stdout: "", stderr: String(err) };
       }
@@ -612,7 +616,7 @@ export default class Tv extends View {
       if (mine !== this.ptoken) return;
       let r;
       try {
-        r = await sh(expand(Array.isArray(cmd) ? cmd[0] : cmd, entry.raw), this.cwd(), 15000, this.was, this.aware());
+        r = await sh(expand(Array.isArray(cmd) ? cmd[0] : cmd, entry.raw), this.cwd(), 15000, this.was, this.hostOnly());
       } catch (err) {
         r = { code: 1, stdout: "", stderr: String(err) };
       }
@@ -672,7 +676,7 @@ export default class Tv extends View {
     const e = this.current();
     if (!a || !a.command || !e) return;
     const cmd = expand(a.command, e.raw);
-    const run = () => sh(cmd, this.cwd(), 600000, this.was, this.aware());
+    const run = () => sh(cmd, this.cwd(), 600000, this.was, this.hostOnly());
     const channel = this.ch.name;
     // the full error also goes to the clipboard: a toast can't be selected
     const failed = (r) => {
