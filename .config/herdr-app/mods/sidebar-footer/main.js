@@ -1,6 +1,6 @@
 // Copy of the footer of the shipped `workspace-chrome` mod without the
 // "Add machine" row. The shipped mod is replaced on every start, so it can't
-// be edited; the layout's sidebar-footer block must use this one.
+// be edited; the layout's sidebar-footer block (in `rightbar`) must use this one.
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme, run, updates, layout, window } from "herdr";
@@ -18,8 +18,8 @@ function find(node, id) {
   return null;
 }
 
-// Same rule as workspace-chrome: the rail is decided by the sidebar's width.
-const narrow = () => (find(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
+// The footer lives in the right panel (`rightbar`); its rail is decided by that panel's width.
+const narrow = () => (find(layout(), "rightbar")?.size?.px ?? Infinity) < 160;
 
 export default class SidebarFooter extends View {
   init(_props, cx) {

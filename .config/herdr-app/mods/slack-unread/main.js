@@ -1,4 +1,4 @@
-// slack-unread: new Slack messages in the sidebar, below the agents. Read-only: no replies,
+// slack-unread: new Slack messages in the right panel, below the pipelines. Read-only: no replies,
 // reactions or downloads, so the Slack app asks for read scopes only.
 //
 // Needs (all in Slack's API, nothing else is contacted):

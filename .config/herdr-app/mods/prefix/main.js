@@ -58,6 +58,8 @@ const KEYS = {
   // p: show the review panel if hidden and give it the keyboard (then j k e t d ... work, see README)
   p: ["review.focus"],
   E: ["review.send"],
+  // V: the selected review comment (else the newest) in a popup with an editor, from anywhere
+  V: ["review.view"],
   // e: show the sidebar if hidden and give the file tree (mods/file-tree) the keyboard; Esc there goes back
   e: ["file-tree.focus"],
   x: ["pane.close"],

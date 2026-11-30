@@ -17,19 +17,19 @@ layouts, state, sockets, `.d.ts` files). That state is not tracked;
 | `keys.json` | Key bindings, including `ctrl-g` for the prefix mod |
 | `settings.json` | Theme and other personal settings |
 | `themes/tokyo-night.json` | The Tokyo Night theme |
-| `layouts/main-copy.json` | Our layout (copy of `main`) with our mod blocks |
+| `layouts/main-copy.json` | Our layout (copy of `main`): left `sidebar`, right `rightbar` (neovims, pipelines, usage, footer) |
 | `mods/prefix/` | Prefix key mod; program keys use herdr-app-run |
 | `mods/status-bar/` | Status bar at the bottom of the layout |
-| `mods/sidebar-footer/` | Footer: no "Add machine", has date and time |
+| `mods/sidebar-footer/` | Footer of the right panel: no "Add machine", has date and time |
 | `mods/spaces-tree/` | Spaces with their tabs nested below, tab count |
 | `mods/agents-tree/` | Agents with sub-agents and background commands below |
 | `mods/file-tree/` | File tree of the focused folder, opens in neovim; `prefix e` focuses it, Esc goes back |
-| `mods/nvim/` | Open neovims (all tabs, machines) in the sidebar |
+| `mods/nvim/` | Open neovims (all tabs, machines) in the right panel |
 | `mods/jobs/` | Long-running commands in the sidebar, below the agents |
 | `zsh/jobs.zsh` | zsh hook that publishes slow commands for `mods/jobs/` |
-| `mods/slack-unread/` | New Slack messages in the sidebar, read-only |
+| `mods/slack-unread/` | New Slack messages in the right panel, read-only |
 | `mods/over9k-prompts/` | Timeline panel, ✕ hides it, `alt-t` shows it (herdr-over9k fork) |
-| `mods/bitbucket-pipelines/` | Your last 3 Bitbucket pipelines in the sidebar |
+| `mods/bitbucket-pipelines/` | Your last 3 Bitbucket pipelines in the right panel |
 | `mods/tv/` | Television channels as a native picker |
 | `mods/copy-mode/` | Vim-style copy mode on the native selection |
 | `mods/review/` | Comments on terminal text, sent to an agent |

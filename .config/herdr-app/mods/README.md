@@ -24,7 +24,7 @@ shipped ones).
 
 ## Neovim panel
 
-Every open neovim shows in the sidebar between the agents and the jobs
+Every open neovim shows in the right panel (`rightbar`), at the top
 (`mods/nvim/`, a block of the layout): the directory's name, the current file
 and, on the right, the machine (for a connected one) and the number of buffers
 with unsaved changes. Click a row to go to its terminal.
@@ -193,7 +193,7 @@ selection once: it measures where the buffer ends with the native selection
 Comments on terminal text, collected and sent to an agent in one message.
 In copy mode press `c` on a selection (or a row): a dialog shows the quote and
 asks for the comment (Enter saves, Shift+Enter is a new line, Esc cancels).
-The comment lands in the Review panel on the right (`ctrl-g P` shows and
+The comment lands in the Review panel in the right panel (half of it) (`ctrl-g P` shows and
 hides it; it opens by itself on the first comment).
 `ctrl-g R` and `ctrl-g E` deliver them (`review.paste`, `review.send`); they
 need the panel's block alive, so show it once after a start. Each card has
@@ -202,6 +202,12 @@ a neovim comment also to open the file at that line in that neovim), a tag,
 and buttons to move it up or down, paste or send just that comment, edit and
 delete.
 
+Comments belong to a space: the panel (and `ctrl-g R` / `E`, history, Undo)
+works on the shown space's comments, and switching space shows that space's
+review. The space's name is in the panel header. A card has one header (its
+number, the file and line or the folder, and the tag) and shows up to 5 lines
+of code or text.
+
 Tags are optional: none, Bug, Must fix, Question or Nit. Set one in the
 comment dialog or click the tag on a card (it cycles); the message names it
 (`## 1. [Bug]`). The order of the cards is the order of the message. "History"
@@ -209,13 +215,17 @@ in the header lists the last 20 batches that went out, with Restore.
 
 Keys when the panel has the keyboard (`ctrl-g p` shows the panel and focuses
 it; clicking it or `pane.go` onto it work too): `j` `k`
-select a card, `J` `K` move it, `e` edit, `t` tag, `d` delete, `p` / `s` paste
-/ send all (`P` / `S`: the selected one only), `h` history. `esc` goes back
+select a card, `J` `K` move it, `e` edit, `v` view its code or text in a popup
+(the arrows button on a card does the same; `ctrl-g V` opens the selected, else
+the newest, from anywhere), `t` tag, `d` delete, `p` / `s` paste
+/ send all (`P` / `S`: the selected one only), `h` history, `?` a help
+dialog with all keys (the "Help ?" link does the same; the actions carry no
+key hints). `esc` goes back
 from the history, else drops the selection, else returns the keyboard to the
 terminal you came from.
 
 "Deliver to" picks the agent: the one you chose, else an agent in the tab of the
-newest comment, else one in its space, else the focused one. Two buttons:
+newest comment, else one in its space, else the focused one. Two actions (text links under the cards):
 
 - **Paste to chat** (`ctrl-g R`, the default): puts one Markdown message into
   the agent's prompt as a paste, without pressing Enter, and focuses it, so you
@@ -235,7 +245,7 @@ either, the comments move to an archive and an Undo bar brings the batch back.
 "Copy as Markdown" is the only thing that uses the clipboard; "Clear" asks
 twice.
 
-It is a layout block (`review`, hidden, in `layouts/main-copy.json`) and the
+It is a layout block (`review`, in `rightbar` of `layouts/main-copy.json`, half of it) and the
 same mod opens as the dialog. State is in the app's shared state, so comments
 survive a restart: `review.items`, `review.archive` (last 20 batches),
 `review.target`. A quote is what the native selection held (what `y` would
@@ -301,8 +311,8 @@ hidden: a mod copy only starts once its block is shown.
 ## Slack unread (`mods/slack-unread/`)
 
 **Layout block.** `layouts/main-copy.json`
-has it; another layout needs this in the `children` of `sidebar-lists`,
-after `agents`:
+has it; another layout needs this in the `children` of `rightbar-lists`,
+after `bitbucket-pipelines`:
 `{"id": "slack-unread", "type": "block", "size": {"px": 28}, "min": 0,
 "content": {"mod": "slack-unread", "props": {"block": "slack-unread"}}}`.
 The block resizes itself (`layout.resize`) to fit its list, but a copy only

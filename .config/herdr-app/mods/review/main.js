@@ -3,7 +3,7 @@
 //   copy mode (mods/copy-mode)  --capture-->  review  --paste (paste.py) or send (hc send)-->  agent
 //
 // Copy mode's `c` publishes a capture (the contract is "Capture API" in mods/copy-mode/main.js) and shows
-// the layout block "review". This mod holds the one panel (the block, props.block) and the dialog that asks
+// the layout block "review" (in the right panel). This mod holds the one panel (the block, props.block) and the dialog that asks
 // for the comment (the same mod opened as an overlay with props.compose), so it is one `main.js`: a mod's
 // imports can't go through stow's links. Everything is in sections: shared state, pure helpers (prompt text,
 // labels), agent targeting, the panel, the dialog. Nothing here knows how a capture was made.
@@ -22,7 +22,7 @@
 // when it starts and on the "review.inbox" command, and deletes each file once it is in review.items.
 
 import { View, div, image, svg } from "gpui-kit";
-import { v_flex, h_flex, TextareaState, Textarea, Editor, EditorState } from "gpui-base";
+import { v_flex, h_flex, TextareaState, Textarea, Editor, EditorState, ScrollHandle } from "gpui-base";
 import { focused, theme, settings, shared, setShared, props, run, hc, exec, home, appHome, readTextFile, writeTextFile, checking, agents, panes, spaces, nextCommand, openOverlay, closeOverlay, notify } from "herdr";
 
 // ---- Shared state -----------------------------------------------------------------------------------------
@@ -41,10 +41,28 @@ const KINDS = [
 const kindOf = (id) => KINDS.find((k) => k.id === id) ?? null;
 // none -> Bug -> Must fix -> Question -> Nit -> none
 const nextKind = (id) => KINDS[KINDS.findIndex((k) => k.id === id) + 1]?.id ?? (id ? null : KINDS[0].id);
+// Lines of text a card shows (code and quotes); longer ones are cut, or scroll inside the code editor.
+const CARD_LINES = 5;
 const INBOX_MAX_TEXT = 60000; // characters of code kept from one neovim comment
 
-const getItems = () => shared(K.items) ?? [];
-const putItems = (list) => setShared(K.items, list);
+// Comments belong to a space: the panel shows (and delivers, undoes, archives) those of the shown space only, and
+// switching space switches the review. One list is kept for all spaces; an item with no `space` (made before this
+// existed) counts as the shown space's and is stamped on the next write.
+const curSpace = () => spaces().find((sp) => sp.active)?.id ?? null;
+const allItems = () => shared(K.items) ?? [];
+const isMine = (i, sp) => !i.space || i.space === sp;
+const getItems = () => { const sp = curSpace(); return allItems().filter((i) => isMine(i, sp)); };
+const putItems = (list) => {
+  const sp = curSpace();
+  setShared(K.items, [...allItems().filter((i) => !isMine(i, sp)), ...list.map((i) => (i.space ? i : { ...i, space: sp }))]);
+};
+// The space a terminal is in (a remote or closed one: the shown space).
+const spaceOf = (terminal) => {
+  const tab = terminal && panes().find((p) => p.terminal === terminal)?.tab;
+  return (tab && spaces().find((sp) => sp.tabs.some((tb) => tb.id === tab))?.id) ?? curSpace();
+};
+const archiveOf = () => { const sp = curSpace(); return (shared(K.archive) ?? []).filter((b) => isMine(b, sp)); };
+const sentOf = () => { const s = shared(K.sent); return s && isMine(s, curSpace()) ? s : null; };
 const newId = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 
 // ---- Pure helpers (no host calls) -------------------------------------------------------------------------
@@ -109,10 +127,10 @@ const when = (ms) => {
   return new Date().toDateString() === d.toDateString() ? hm : `${d.getDate()}/${d.getMonth() + 1} ${hm}`;
 };
 
-// First lines of a quote for a closed card, with "…" when cut.
-function clipQuote(text, lines = 4, width = 56) {
+// A quote for a card: every line (cut very long ones and very long quotes; the card scrolls).
+function clipQuote(text, lines = 300, width = 400) {
   const rows = text.split("\n").map((l) => (l.length > width ? `${l.slice(0, width - 1)}…` : l));
-  return rows.length > lines ? [...rows.slice(0, lines - 1), `… ${rows.length - lines + 1} more lines`].join("\n") : rows.join("\n");
+  return (rows.length > lines ? [...rows.slice(0, lines), `… ${rows.length - lines} more lines`] : rows).join("\n");
 }
 
 // Neovim's comment as a review item, or null when the file is not one. Everything is checked: it is a file anyone
@@ -164,8 +182,6 @@ function pickTarget(list) {
 
 // ---- Look: small pieces shared by the panel and the dialog --------------------------------------------------------
 
-// The keys shown on the buttons. They are bound in mods/prefix/main.js (R, E): keep the two in step.
-const KEY_HINTS = { paste: ["prefix", "R"], send: ["prefix", "E"] };
 const STATUS_WORD = { working: "working", blocked: "needs input", done: "done", idle: "idle" };
 
 const glyph = (name, size, color) => svg(`mods/workspace-chrome/${name}.svg`).size(size).flex_none().text_color(color);
@@ -186,29 +202,36 @@ function keycap(t, label, { onSolid = false } = {}) {
 
 // A flat icon button, 24px.
 function iconButton(t, id, name, onClick, tip) {
-  const el = div().id(id).w(24).h(24).flex().items_center().justify_center().rounded(7).flex_none().cursor_pointer()
+  const el = div().id(id).w(20).h(20).flex().items_center().justify_center().rounded(6).flex_none().cursor_pointer()
     .hover((s) => s.bg(t.hover)).on_click(onClick).child(glyph(name, 13, t.dim));
   return tip ? el.tooltip(tip) : el;
 }
 
-// A compact action button: label, then its keys as small caps. `grow`: takes the space left in its row.
-function wideButton(t, id, label, keys, { primary = false, disabled = false, grow = false, onClick }) {
-  const solid = primary && !disabled;
-  return h_flex().id(id).h(30).px(10).items_center().justify_center().gap(7).rounded(8).border_1().min_w(0)
-    .when(grow, (el) => el.flex_1()).when(!grow, (el) => el.flex_none())
-    .border_color(solid ? t.solid : t.border).bg(solid ? t.solid : t.surface)
-    .text_color(solid ? t.solid_foreground : t.foreground).opacity(disabled ? 0.45 : 1)
-    .when(!disabled, (el) => el.cursor_pointer().hover((s) => s.opacity(0.88)).on_click(onClick))
-    .child(div().truncate().text_size(12).font_medium().child(label))
-    .child(h_flex().gap(3).flex_none().children(keys.map((k) => keycap(t, k, { onSolid: solid }))));
+// The quote of a comment: an accent bar and monospace text, one child per line (the layout keeps no line breaks).
+// `scroll: { id, rows }`: a card's quote is at most `rows` rows high, wrapped lines included (a fixed line height and a
+// height cap), and scrolls when longer, like the code editor of a neovim comment. Built like the dialog's quote: the
+// scroll area is a plain element around the whole block.
+const QUOTE_LINE = 15;
+function quoteBlock(t, lines, scroll = null) {
+  const block = h_flex().rounded(6).bg(t.background).overflow_hidden()
+    .child(div().w(2).bg(t.accent).flex_none())
+    .child(v_flex().flex_1().min_w(0).px(8).py(4).text_size(11).text_color(t.muted).font_family(settings().font_family)
+      .when(Boolean(scroll), (el) => el.line_height(`${QUOTE_LINE}px`))
+      .children(lines.map((line) => div().child(line || " "))));
+  return scroll
+    ? div().id(scroll.id).max_h(scroll.rows * QUOTE_LINE + 8).overflow_y_scrollbar().rounded(6).child(block)
+    : block;
 }
 
-// The quote of a comment: an accent bar and monospace text, one child per line (the layout keeps no line breaks).
-function quoteBlock(t, lines) {
-  return h_flex().rounded(8).bg(t.background).overflow_hidden()
-    .child(div().w(3).bg(t.accent).flex_none())
-    .child(v_flex().flex_1().min_w(0).px(10).py(8).text_size(11.5).text_color(t.muted).font_family(settings().font_family)
-      .children(lines.map((line) => div().child(line || " "))));
+// A read-only editor for a card (or for its popup, `big`): neovim code with its language, copy-mode text plain and wrapped.
+function makeEditor(item, big = false) {
+  const t = theme(), font = settings();
+  return EditorState.new({
+    language: item.ref ? editorLang(item) : "txt", readonly: true, value: dedent(item.text).replace(/\s+$/, ""),
+    line_numbers: false, folding: false, soft_wrap: !item.ref,
+    font_family: font.font_family, font_size: big ? font.font_size : Math.max(11, font.font_size - 2),
+    syntax: { keyword: t.ansi5, string: t.ansi2, comment: t.dim, function: t.ansi4, type: t.ansi3, number: t.ansi1, constant: t.ansi6 },
+  });
 }
 
 // ---- The mod: the panel, or the dialog when props().compose is set --------------------------------------------
@@ -216,12 +239,28 @@ function quoteBlock(t, lines) {
 export default class Review extends View {
   init(_props, cx) {
     this.compose = props()?.compose ?? null;
-    if (this.compose) this.initCompose(cx);
+    this.help = Boolean(props()?.help);
+    const snippetId = props()?.snippet ?? null;
+    if (snippetId) {
+      // the popup with one card's code or text in a big editor
+      this.snippet = allItems().find((i) => i.id === snippetId) ?? null;
+      this.handle = cx.focus_handle();
+      this.handle.focus();
+      cx.timer.after(150, () => this.handle.focus());
+      if (this.snippet) this.snippetState = makeEditor(this.snippet, true);
+      else closeOverlay(props().overlay);
+    } else if (this.help) {
+      this.handle = cx.focus_handle();
+      this.handle.focus();
+      cx.timer.after(150, () => this.handle.focus());
+    } else if (this.compose) this.initCompose(cx);
     else {
       this.picking = false;
       this.view = "list"; // or "archive"
       this.sel = 0; // the card the keys act on
+      this.scroll = ScrollHandle.new(); // the list's position: the selected card is scrolled into view through it
       this.handle = cx.focus_handle();
+      this.noEditor = new Set(); // items an editor could not be made for (not retried)
       this.editors = new Map(); // item id -> read-only code editor state (made in handlers, never in render)
       cx.spawn(async (cx2) => { await this.takeInbox(cx2); });
       // Key commands (review.paste, review.send: keys.json or the prefix popup, see README), delivered to the shown panel.
@@ -230,6 +269,7 @@ export default class Review extends View {
           const command = await nextCommand();
           if (command === "send" || command === "paste") await this.deliver(command, cx2);
           else if (command === "inbox") await this.takeInbox(cx2);
+          else if (command === "view") { const list = getItems(); const item = list[this.keyed ? this.sel : list.length - 1]; if (item) this.openSnippet(item); }
           else if (command === "focus") this.handle.focus();
         }
       });
@@ -237,26 +277,91 @@ export default class Review extends View {
   }
 
   render(cx) {
-    return this.compose ? this.renderCompose(cx) : this.renderPanel(cx);
+    return props()?.snippet ? this.renderSnippet() : this.help ? this.renderHelp() : this.compose ? this.renderCompose(cx) : this.renderPanel(cx);
+  }
+
+  // The keys of the panel and of the prefix popup. Shown by `?` in the panel (or its Help link). The prefix keys are
+  // bound in mods/prefix/main.js (p, P, R, E): keep this list in step.
+  openHelp() {
+    openOverlay({ mod: BLOCK, kind: "dialog", width: 460, modal: true, props: { help: true } });
+  }
+
+  // `fromPanel`: opened from the panel (its button or `v`), so closing gives the keyboard back to the panel, not to the
+  // terminal that had it before. Opened by the prefix key from a terminal, closing leaves the keyboard where it goes.
+  openSnippet(item, fromPanel = false) {
+    openOverlay({ mod: BLOCK, kind: "dialog", width: 0.7, height: 0.7, modal: true, props: { snippet: item.id, fromPanel } });
+  }
+
+  closeSnippet() {
+    closeOverlay(props().overlay); // the keyboard goes back to the panel in close(), whichever way the popup was closed
+  }
+
+  renderSnippet() {
+    const t = theme();
+    const item = this.snippet;
+    if (!item || !this.snippetState) return div();
+    const label = item.ref ? item.ref.slice(1).replace("#L", ":") : sourceLabel(item);
+    return v_flex().id("review-snippet").track_focus(this.handle)
+      .on_key_down((e, cx) => { if (e.key === "escape" || e.key === "q") { this.closeSnippet(); cx.stop_propagation(); } })
+      .size_full().p(14).gap(10).bg(t.popover).text_color(t.foreground)
+      .child(h_flex().items_center().gap(8)
+        .child(glyph(item.ref ? "file-text" : "terminal", 14, t.dim))
+        .child(div().flex_1().min_w(0).truncate().text_size(13).font_semibold().child(label))
+        .child(iconButton(t, "rv-snippet-x", "x", () => this.closeSnippet(), "Close (Esc)")))
+      .child(div().flex_1().min_h(0).rounded(8).bg(t.background).overflow_hidden().child(Editor.new(this.snippetState).size_full()));
+  }
+
+  renderHelp() {
+    const t = theme();
+    const row = (keys, text) => h_flex().items_center().gap(10)
+      .child(h_flex().w(110).gap(3).flex_none().children(keys.map((k) => keycap(t, k))))
+      .child(div().flex_1().text_size(12).text_color(t.muted).child(text));
+    const group = (title, rows) => v_flex().gap(7)
+      .child(div().px(2).text_size(10.5).font_medium().text_color(t.dim).child(title))
+      .children(rows.map(([keys, text]) => row(keys, text)));
+    return v_flex().id("review-help").track_focus(this.handle)
+      .on_key_down((e, cx) => {
+        if (e.key === "escape" || e.key === "?" || e.key === "enter" || e.key === "q") { closeOverlay(props().overlay); cx.stop_propagation(); }
+      })
+      .on_click(() => closeOverlay(props().overlay))
+      .w_full().p(20).gap(16).bg(t.popover).text_color(t.foreground)
+      .child(div().text_size(15).font_semibold().child("Review keys"))
+      .child(group("ANYWHERE (PREFIX = CTRL-G)", [
+        [["prefix", "P"], "show or hide this panel"],
+        [["prefix", "p"], "focus this panel"],
+        [["prefix", "R"], "paste the comments into the agent's prompt"],
+        [["prefix", "E"], "send the comments to the agent"],
+        [["prefix", "V"], "view the selected comment (else the newest) in a popup"],
+      ]))
+      .child(group("IN THE PANEL", [
+        [["j", "k"], "select a comment"],
+        [["J", "K"], "move it down or up"],
+        [["e"], "edit"],
+        [["v"], "view the code or text in a popup"],
+        [["t"], "tag"],
+        [["d"], "delete"],
+        [["p"], "paste (⇧: only the selected one)"],
+        [["s"], "send (⇧: only the selected one)"],
+        [["h"], "history of sent batches"],
+        [["?"], "this help"],
+        [["esc"], "back (last: to the terminal)"],
+      ]))
+      .child(div().text_size(10.5).text_color(t.dim).child("Esc or ? closes this help."));
   }
 
   // ---- Panel ----------------------------------------------------------------------------------------------
 
-  // Code editor states for the comments that carry code from neovim. Safe to run any time.
+  // Read-only editor states for the cards: the code of a neovim comment, or the text selected in copy mode (plain,
+  // wrapped). An editor scrolls and selects like the code blocks do. Safe to run any time.
   ensureEditors(cx) {
-    const t = theme(), font = settings();
     // Forget the editors of comments that are gone for good (not those a pending Undo brings back).
-    const keep = new Set([...getItems(), ...(shared(K.sent)?.items ?? [])].map((i) => i.id));
+    const keep = new Set([...allItems(), ...(shared(K.sent)?.items ?? [])].map((i) => i.id));
     for (const [id, state] of this.editors) if (!keep.has(id)) { state.release(); this.editors.delete(id); }
-    for (const item of getItems()) {
-      if (!item.ref || this.editors.has(item.id)) continue;
+    for (const item of allItems()) {
+      if (this.editors.has(item.id) || this.noEditor.has(item.id)) continue;
       try {
-        this.editors.set(item.id, EditorState.new({
-          language: editorLang(item), readonly: true, value: item.text, line_numbers: false, folding: false, soft_wrap: false,
-          font_family: font.font_family, font_size: Math.max(11, font.font_size - 2),
-          syntax: { keyword: t.ansi5, string: t.ansi2, comment: t.dim, function: t.ansi4, type: t.ansi3, number: t.ansi1, constant: t.ansi6 },
-        }));
-      } catch { /* no preview: the card falls back to plain text */ }
+        this.editors.set(item.id, makeEditor(item));
+      } catch { this.noEditor.add(item.id); /* no preview: the card falls back to plain text */ }
     }
     cx?.notify();
   }
@@ -278,8 +383,8 @@ export default class Review extends View {
         await exec("rm", ["-f", file], { timeout: 5000 });
       }
       // oldest first (the file names do not sort by time within a second)
-      const added = found2.sort((a, b) => a.at - b.at).filter((item) => !getItems().some((i) => i.id === item.id));
-      if (added.length) putItems([...getItems(), ...added]);
+      const added = found2.sort((a, b) => a.at - b.at).filter((item) => !allItems().some((i) => i.id === item.id));
+      if (added.length) putItems([...getItems(), ...added.map((item) => ({ ...item, space: spaceOf(item.terminal) }))]);
       if (added.length) setShared(K.sent, null);
     } catch { /* no folder yet, or no find: nothing to take */ } finally {
       this.taking = false;
@@ -332,8 +437,8 @@ export default class Review extends View {
         const r = await Promise.race([hc(["send", target.address, text]), new Promise((_, no) => cx.timer.after(60000, () => no(new Error("the agent's prompt has an unfinished draft; clear it or use Paste to chat"))))]);
         if (r.code !== 0) throw new Error(r.stderr.trim() || `hc send exited with ${r.code}`);
       }
-      setShared(K.archive, [{ id: newId(), at: Date.now(), mode, target: target.address, items: list }, ...(shared(K.archive) ?? [])].slice(0, ARCHIVE_KEEP));
-      setShared(K.sent, { items: list, to: agentLabel(target), verb: mode === "paste" ? "Pasted" : "Sent" });
+      setShared(K.archive, [{ id: newId(), at: Date.now(), space: curSpace(), mode, target: target.address, items: list }, ...(shared(K.archive) ?? [])].slice(0, ARCHIVE_KEEP));
+      setShared(K.sent, { space: curSpace(), items: list, to: agentLabel(target), verb: mode === "paste" ? "Pasted" : "Sent" });
       // from the list as it is now (comments may have come in or changed while this was being delivered)
       const gone = new Set(list.map((i) => i.id));
       putItems(getItems().filter((i) => !gone.has(i.id)));
@@ -367,12 +472,13 @@ export default class Review extends View {
   }
 
   undo(cx) {
-    const sent = shared(K.sent);
+    const sent = sentOf();
     if (!sent) return;
     putItems([...sent.items, ...getItems()]);
     this.ensureEditors(cx);
     setShared(K.sent, null);
-    setShared(K.archive, (shared(K.archive) ?? []).slice(1));
+    const newest = archiveOf()[0]; // the batch of this space that is being undone
+    setShared(K.archive, (shared(K.archive) ?? []).filter((b) => b.id !== newest?.id));
   }
 
   setKind(item) {
@@ -452,7 +558,7 @@ export default class Review extends View {
     }
     // The selection is shown only once keys are used: the first key (not a move) shows it instead of acting on
     // a card you cannot see yet.
-    if (!this.keyed && list.length && !["j", "k", "down", "up", "h"].includes(k)) {
+    if (!this.keyed && list.length && !["j", "k", "down", "up", "h", "?"].includes(k)) {
       this.keyed = true;
       cx.stop_propagation();
       cx.notify();
@@ -460,7 +566,8 @@ export default class Review extends View {
     }
     this.keyed = true;
     const at = (n) => { this.sel = Math.max(0, Math.min(list.length - 1, n)); };
-    if (k === "h") this.view = this.view === "list" ? "archive" : "list";
+    if (k === "?") this.openHelp();
+    else if (k === "h") this.view = this.view === "list" ? "archive" : "list";
     else if (this.view !== "list") return;
     else if ((k === "j" || k === "down") && !shift) at(this.sel + 1);
     else if ((k === "k" || k === "up") && !shift) at(this.sel - 1);
@@ -468,10 +575,13 @@ export default class Review extends View {
     else if ((k === "k" || k === "up") && item) this.move(item, -1);
     else if ((k === "e" || k === "enter") && item) this.edit(item);
     else if ((k === "d" || k === "x" || k === "backspace" || k === "delete") && item) { this.remove(item); at(this.sel); if (list.length < 2) this.keyed = false; }
+    else if (k === "v" && item) this.openSnippet(item, true);
     else if (k === "t" && item) this.setKind(item);
     else if (k === "p") this.deliver("paste", cx, shift && item ? item.id : null);
     else if (k === "s") this.deliver("send", cx, shift && item ? item.id : null);
     else return;
+    // The selection follows the viewport: a card moved to by j/k/J/K (or left behind by a delete) is always in view.
+    if (this.view === "list" && list.length) this.scroll.scroll_to_item(Math.max(0, Math.min(getItems().length - 1, this.sel)));
     cx.stop_propagation();
     cx.notify();
   }
@@ -479,16 +589,13 @@ export default class Review extends View {
   // A comment from neovim: the file and lines it points at, over the code, highlighted.
   codePreview(t, item) {
     const state = this.editors.get(item.id);
-    const rows = item.text.split("\n").length;
+    // A quote may wrap, which the count of its lines doesn't show: at least two rows, so a long line is not one.
+    const rows = Math.max(item.ref ? 1 : 2, dedent(item.text).replace(/\s+$/, "").split("\n").length);
     const lineH = Math.round(Math.max(11, settings().font_size - 2) * 1.5);
     return v_flex().rounded(8).bg(t.background).overflow_hidden()
-      .child(h_flex().h(26).px(10).items_center().gap(6).border_b(1).border_color(t.border)
-        .child(glyph("file-text", 12, t.dim))
-        .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(item.ref.slice(1).replace("#L", ":")))
-        .child(div().flex_none().text_size(10.5).text_color(t.dim).child(`${rows} line${rows > 1 ? "s" : ""}`)))
       .child(state
-        ? div().h(Math.min(rows, 10) * lineH + 14).child(Editor.new(state).size_full())
-        : quoteBlock(t, clipQuote(item.text).split("\n")));
+        ? div().h(Math.min(rows, CARD_LINES) * lineH + 10).child(Editor.new(state).size_full())
+        : quoteBlock(t, clipQuote(item.text).split("\n"), { id: `rv-q-${item.id}`, rows: CARD_LINES }));
   }
 
   renderPanel(cx) {
@@ -505,7 +612,15 @@ export default class Review extends View {
     if (was?.terminal) this.back = was.terminal;
     const t = theme();
     const list = getItems();
-    const sent = shared(K.sent);
+    // another space: its own comments; the selection starts over
+    const space = curSpace();
+    if (space !== this.space) { this.space = space; this.sel = 0; this.keyed = false; this.view = "list"; this.picking = false; }
+    // Comments made in the dialog (another instance of this mod) have no editor yet: make them outside the render.
+    if (!this.ensuring && list.some((i) => !this.editors.has(i.id) && !this.noEditor.has(i.id))) {
+      this.ensuring = true;
+      cx?.timer.after(0, (c) => { this.ensuring = false; this.ensureEditors(c); });
+    }
+    const sent = sentOf();
     const target = pickTarget(list);
     const busy = Boolean(this.sending);
     const archiveView = this.view === "archive";
@@ -513,36 +628,37 @@ export default class Review extends View {
 
     const meta = (item) =>
       h_flex().items_center().gap(6).min_w(0)
-        .child(glyph("folder", 12, t.dim))
-        .child(div().truncate().text_size(11.5).text_color(t.muted).child(baseName(item.cwd) || sourceLabel(item)))
-        .when(Boolean(item.branch), (el) => el.child(glyph("git-branch", 12, t.dim)).child(div().truncate().text_size(11.5).text_color(t.dim).child(item.branch)))
-        .child(div().text_size(11).text_color(t.dim).flex_none().child(when(item.at)));
+        .child(glyph(item.ref ? "file-text" : "terminal", 12, t.dim))
+        .child(div().truncate().text_size(11.5).text_color(t.muted).child(item.ref ? item.ref.slice(1).replace("#L", ":") : (baseName(item.cwd) || sourceLabel(item))));
 
     const mini = (name) => (id, onClick, off, tip) =>
-      div().id(id).w(22).h(22).flex().items_center().justify_center().rounded(6).flex_none().opacity(off ? 0.3 : 1)
+      div().id(id).w(20).h(20).flex().items_center().justify_center().rounded(5).flex_none().opacity(off ? 0.3 : 1)
         .when(!off, (el) => el.cursor_pointer().hover((st) => st.bg(t.hover)).on_click(onClick)).tooltip(tip).child(svg(name).size(13).flex_none().text_color(t.dim));
     const upBtn = mini("mods/review/chevron-up.svg"), downBtn = mini("mods/workspace-chrome/chevron-down.svg");
+    const expandBtn = mini("mods/review/expand.svg");
     const pasteBtn = mini("mods/review/paste.svg"), sendBtn = mini("mods/review/send.svg");
 
     const kindPill = (item) => {
       const k = kindOf(item.kind);
       const c = k ? t[k.color] : t.dim;
-      return div().id(`rv-kind-${item.id}`).h(20).px(8).flex().items_center().rounded(10).flex_none().cursor_pointer().text_size(10.5).font_medium()
+      return div().id(`rv-kind-${item.id}`).h(18).px(6).flex().items_center().rounded(10).flex_none().cursor_pointer().text_size(10.5).font_medium()
         .border_1().border_color(k ? c : t.border).text_color(c).when(Boolean(k), (el) => el.bg(t.selected))
         .hover((st) => st.bg(t.hover)).on_click((_e, cx2) => { this.setKind(item); cx2.notify(); }).tooltip(k ? `Tag: ${k.label}. Click to change it (Bug, Must fix, Question, Nit, none)` : "Add a tag (Bug, Must fix, Question, Nit)").child(k ? k.label : "Tag");
     };
 
     const card = (item, i) =>
-      v_flex().id(`rv-${item.id}`).gap(10).p(12).rounded(12).bg(t.surface).border_1()
+      v_flex().id(`rv-${item.id}`).gap(5).px(8).py(6).rounded(8).bg(t.surface).border_1()
         .border_color(this.keyed && i === this.sel ? t.accent : t.border)
         .on_click(() => { this.sel = i; })
-        .child(h_flex().items_center().gap(8)
-          .child(div().w(20).h(20).flex().items_center().justify_center().rounded(6).bg(t.selected).flex_none().text_size(10.5).font_medium().text_color(t.muted).child(String(i + 1)))
+        // One header: the number, what the comment is about (the file and line, else the folder and program) and the tag.
+        .child(h_flex().items_center().gap(6)
+          .child(div().w(18).h(18).flex().items_center().justify_center().rounded(5).bg(t.selected).flex_none().text_size(10).font_medium().text_color(t.muted).child(String(i + 1)))
           .child(div().id(`rv-src-${item.id}`).flex_1().min_w(0).cursor_pointer().on_click(() => this.jump(item))
             .tooltip(item.ref ? "Open this file at this line in neovim" : "Go to the terminal this came from").child(meta(item)))
+          .child(expandBtn(`rv-x-${item.id}`, () => this.openSnippet(item, true), false, "View the code or text in a popup"))
           .child(kindPill(item)))
-        .child(item.ref ? this.codePreview(t, item) : quoteBlock(t, clipQuote(dedent(item.text)).split("\n")))
-        .child(v_flex().px(2).text_size(13).text_color(t.foreground).children(item.comment.split("\n").map((line) => div().child(line || " "))))
+        .child(this.codePreview(t, item))
+        .child(v_flex().px(2).text_size(12.5).text_color(t.foreground).children(item.comment.split("\n").map((line) => div().child(line || " "))))
         .child(h_flex().items_center().gap(2)
           .child(upBtn(`rv-up-${item.id}`, () => this.move(item, -1), i === 0, "Move up (sent earlier)"))
           .child(downBtn(`rv-dn-${item.id}`, () => this.move(item, 1), i === list.length - 1, "Move down (sent later)"))
@@ -552,9 +668,9 @@ export default class Review extends View {
           .child(iconButton(t, `rv-ed-${item.id}`, "square-pen", () => this.edit(item), "Edit the comment and its tag"))
           .child(iconButton(t, `rv-rm-${item.id}`, "x", () => this.remove(item), "Delete this comment")));
 
-    const archive = shared(K.archive) ?? [];
+    const archive = archiveOf();
     const batchRow = (b) =>
-      v_flex().id(`rv-b-${b.id}`).gap(8).p(12).rounded(12).bg(t.surface).border_1().border_color(t.border)
+      v_flex().id(`rv-b-${b.id}`).gap(5).px(8).py(6).rounded(8).bg(t.surface).border_1().border_color(t.border)
         .child(h_flex().items_center().gap(8)
           .child(div().flex_1().min_w(0).truncate().text_size(12).font_medium().child(`${b.mode === "paste" ? "Pasted" : "Sent"} ${b.items.length} comment${b.items.length > 1 ? "s" : ""}`))
           .child(div().text_size(11).text_color(t.dim).flex_none().child(when(b.at)))
@@ -568,8 +684,8 @@ export default class Review extends View {
         .when(b.items.length > 3, (el) => el.child(div().text_size(11).text_color(t.dim).child(`+ ${b.items.length - 3} more`)));
 
     const agentRow = (a, { current = false, onClick = null } = {}) =>
-      h_flex().gap(10).items_center().min_w(0)
-        .child(div().w(30).h(30).flex().items_center().justify_center().rounded(8).bg(t.raised).border_1().border_color(t.border).flex_none().child(agentIcon(a, 16, t.foreground)))
+      h_flex().gap(8).items_center().min_w(0)
+        .child(div().w(22).h(22).flex().items_center().justify_center().rounded(6).bg(t.raised).border_1().border_color(t.border).flex_none().child(agentIcon(a, 13, t.foreground)))
         .child(v_flex().flex_1().min_w(0).gap(1)
           .child(div().truncate().text_size(12.5).font_medium().text_color(t.foreground).child(a ? agentLabel(a) : "No agent running"))
           .child(a
@@ -579,9 +695,8 @@ export default class Review extends View {
         .when(current, (el) => el.child(glyph("check", 14, t.accent)));
 
     const targetPicker = () =>
-      v_flex().gap(6)
-        .child(div().px(4).text_size(10.5).font_medium().text_color(t.dim).child("DELIVER TO"))
-        .child(h_flex().id("rv-target").px(10).py(8).items_center().gap(8).rounded(10).bg(t.surface).border_1().border_color(t.border)
+      v_flex().gap(4)
+        .child(h_flex().id("rv-target").px(8).py(4).items_center().gap(6).rounded(8).bg(t.surface).border_1().border_color(t.border)
           .cursor_pointer().hover((s) => s.bg(t.raised)).on_click((_e, cx2) => { this.picking = !this.picking; cx2.notify(); })
           .child(div().flex_1().min_w(0).child(agentRow(target)))
           .child(glyph("chevron-down", 14, t.dim)))
@@ -606,7 +721,7 @@ export default class Review extends View {
               .children(keys.map((k) => keycap(t, k))))));
 
     const undoBar = () =>
-      h_flex().mx(12).mb(10).pl(12).pr(6).h(36).items_center().gap(8).rounded(10).bg(t.raised).border_1().border_color(t.border)
+      h_flex().mx(8).mb(6).pl(10).pr(4).h(28).items_center().gap(8).rounded(10).bg(t.raised).border_1().border_color(t.border)
         .child(glyph("circle-check", 14, t.done))
         .child(div().flex_1().truncate().text_size(12).text_color(t.muted).child(`${sent.verb ?? "Sent"} ${sent.items.length} ${sent.verb === "Pasted" ? "into" : "to"} ${sent.to}`))
         .child(div().id("rv-undo").px(8).h(24).flex().items_center().rounded(6).text_size(12).font_medium().text_color(t.accent).cursor_pointer()
@@ -616,13 +731,19 @@ export default class Review extends View {
     const link = (id, label, onClick) =>
       div().id(id).text_size(11.5).text_color(t.dim).cursor_pointer().hover((s) => s.text_color(t.foreground)).on_click(onClick).child(label);
 
+    // A delivery action: a link in the accent colour; dimmed and dead when there is nobody to deliver to.
+    const action = (id, label, disabled, onClick) =>
+      div().id(id).text_size(11.5).font_medium().text_color(t.accent).opacity(disabled ? 0.45 : 1)
+        .when(!disabled, (el) => el.cursor_pointer().hover((s) => s.opacity(0.8)).on_click(onClick)).child(label);
+
     return v_flex().id("review").size_full().bg(t.chrome ?? t.surface).text_color(t.foreground)
       .track_focus(this.handle)
       .on_key_down((e, cx2) => this.key(e, cx2))
       // a click gives the panel the keyboard, unless it was a click that moved to a terminal
       .on_click(() => { if (!this.leaving || Date.now() - this.leaving > 400) this.handle.focus(); })
-      .child(h_flex().h(48).px(16).items_center().gap(8)
+      .child(h_flex().h(34).px(10).items_center().gap(8)
         .child(div().text_size(14).font_semibold().child("Review"))
+        .child(div().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(spaces().find((sp) => sp.active)?.name ?? ""))
         .when(list.length > 0, (el) => el.child(div().px(8).h(18).flex().items_center().rounded(9).bg(t.selected).text_size(11).font_medium().text_color(t.muted).child(String(list.length))))
         .child(div().flex_1())
         .when(archive.length > 0 || archiveView, (el) => el.child(div().id("rv-hist").h(24).px(8).flex().items_center().gap(5).rounded(7).flex_none().cursor_pointer()
@@ -631,28 +752,25 @@ export default class Review extends View {
           .on_click((_e, cx2) => { this.view = archiveView ? "list" : "archive"; cx2.notify(); })
           .child(glyph("clock", 12, t.dim)).child(div().text_size(11.5).text_color(t.muted).child(archiveView ? "Back" : "History"))))
         .child(iconButton(t, "rv-close", "x", () => run("layout.hide", { id: BLOCK }), "Hide the panel")))
-      .when(!archiveView && list.length > 0, (el) => el.child(v_flex().px(12).pb(10).child(targetPicker())))
+      .when(!archiveView && list.length > 0, (el) => el.child(v_flex().px(8).pb(6).child(targetPicker())))
       .child(archiveView
         ? (archive.length
-          ? v_flex().id("rv-archive").flex_1().min_h(0).overflow_y_scrollbar().px(12).pb(12).gap(10).children(archive.map(batchRow))
+          ? v_flex().id("rv-archive").flex_1().min_h(0).overflow_y_scrollbar().px(8).pb(8).gap(6).children(archive.map(batchRow))
           : v_flex().flex_1().items_center().justify_center().child(div().text_size(12).text_color(t.dim).child("Nothing has been sent yet.")))
         : list.length
-        ? v_flex().id("rv-list").flex_1().min_h(0).overflow_y_scrollbar().px(12).pb(12).gap(10).children(list.map(card))
+        ? v_flex().id("rv-list").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.scroll).px(8).pb(8).gap(6).children(list.map(card))
         : empty())
       .when(Boolean(sent) && !archiveView, (el) => el.child(undoBar()))
-      .when(!archiveView && list.length > 0, (el) => el.child(v_flex().px(12).py(10).gap(8).border_t(1).border_color(t.border)
-        .child(h_flex().gap(8)
-          .child(wideButton(t, "rv-paste", this.sending === "paste" ? "Pasting…" : "Paste to chat", KEY_HINTS.paste,
-            { grow: true, disabled: !target || busy, onClick: (_e, cx2) => this.deliver("paste", cx2) }))
-          .child(wideButton(t, "rv-send", this.sending === "send" ? "Sending…" : "Send", KEY_HINTS.send,
-            { disabled: !target || busy, onClick: (_e, cx2) => this.deliver("send", cx2) })))
-        .child(h_flex().gap(16).justify_center().pt(2)
-          .child(link("rv-copy", "Copy as Markdown", (_e, cx2) => this.copy(cx2)))
-          .child(link("rv-clear", this.confirmClear ? "Really clear?" : "Clear all", (_e, cx2) => {
-            if (this.confirmClear) { putItems([]); this.confirmClear = false; } else { this.confirmClear = true; cx2.timer.after(2500, (c3) => { this.confirmClear = false; c3.notify(); }); }
-            cx2.notify();
-          })))
-        .child(div().text_size(10.5).text_color(t.dim).text_center().child("prefix p focuses this panel · j k select · J K move · e edit · t tag · d delete · p paste · s send (⇧: only the selected) · h history · esc back (last: to the terminal)"))));
+      // One slim row of text actions (no buttons: they took too much room in the half-height panel); keys are in Help (?).
+      .when(!archiveView && list.length > 0, (el) => el.child(h_flex().px(12).py(6).gap(12).flex_wrap().justify_center().border_t(1).border_color(t.border)
+        .child(action("rv-paste", this.sending === "paste" ? "Pasting…" : "Paste to chat", !target || busy, (_e, cx2) => this.deliver("paste", cx2)))
+        .child(action("rv-send", this.sending === "send" ? "Sending…" : "Send", !target || busy, (_e, cx2) => this.deliver("send", cx2)))
+        .child(link("rv-copy", "Copy as Markdown", (_e, cx2) => this.copy(cx2)))
+        .child(link("rv-clear", this.confirmClear ? "Really clear?" : "Clear all", (_e, cx2) => {
+          if (this.confirmClear) { putItems([]); this.confirmClear = false; } else { this.confirmClear = true; cx2.timer.after(2500, (c3) => { this.confirmClear = false; c3.notify(); }); }
+          cx2.notify();
+        }))
+        .child(link("rv-help", "Help ?", () => this.openHelp()))));
   }
 
   // ---- Dialog: the comment on a capture, or an existing comment being edited ---------------------------------
@@ -678,6 +796,12 @@ export default class Review extends View {
   }
 
   async close() {
+    // Esc is also handled by the app itself (it closes a modal popup before our key handler runs), so the hand-back
+    // lives here, where every way of closing ends. The panel takes the keyboard when it sees this request (the one
+    // `prefix p` makes), 150 ms later, after the app has returned it to the terminal.
+    if (this.snippetState && props()?.fromPanel) setShared("review.focus", { at: Date.now(), terminal: null });
+    this.snippetState?.release();
+    this.snippetState = null;
     for (const state of this.editors?.values() ?? []) state.release();
     this.editors?.clear();
     if (this.area && !this.closed) {
@@ -695,7 +819,7 @@ export default class Review extends View {
     } else {
       setShared(K.sent, null); // a new comment ends the Undo of the last batch
       putItems([...getItems(), {
-        id: newId(), at: c.at ?? Date.now(), text: c.text, comment, kind: this.kind,
+        id: newId(), at: c.at ?? Date.now(), space: spaceOf(c.terminal), text: c.text, comment, kind: this.kind,
         terminal: c.terminal, machine: c.machine ?? null, cwd: c.cwd ?? null,
         title: c.title ?? null, program: c.program ?? null, branch: c.branch ?? null,
       }]);
