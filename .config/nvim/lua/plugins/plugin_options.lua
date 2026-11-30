@@ -75,6 +75,8 @@ return {
         filtered_items = {
           visible = true,
         },
+        -- `nvim .` normally opens the tree; inside the herdr app it starts hidden
+        hijack_netrw_behavior = (vim.env.HC_TERMINAL_ID or "") ~= "" and "disabled" or "open_default",
       },
       window = {
         width = 35,

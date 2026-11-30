@@ -19,7 +19,7 @@ layouts, state, sockets, `.d.ts` files). That state is not tracked;
 | `themes/tokyo-night.json` | The Tokyo Night theme |
 | `layouts/main-copy.json` | Our layout (copy of `main`) with our mod blocks |
 | `mods/prefix/` | Prefix key mod; program keys use herdr-app-run |
-| `mods/status-bar/` | Status bar, hidden in the layout, code kept |
+| `mods/status-bar/` | Status bar at the bottom of the layout |
 | `mods/sidebar-footer/` | Footer: no "Add machine", has date and time |
 | `mods/spaces-tree/` | Spaces with their tabs nested below, tab count |
 | `mods/agents-tree/` | Agents with sub-agents and background commands below |
@@ -84,7 +84,8 @@ record. Add a line here whenever you copy a mod into
 | `prefix` | Dot-Fun/herdr-mods | yes | Adapted, see `mods/prefix/` |
 | `copy-mode` | willfish/herdr-copy-mode | yes | Adapted (MIT), see `mods/README.md` |
 | `over9k-switcher` | herunan/herdr-over9k | no | Steps below |
-| `over9k-usage` | herunan/herdr-over9k? | no | Source not noted |
+| `over9k-usage` | herunan/herdr-over9k | no | `over9k/mods/over9k-usage/` |
+| `auto-title` | kryptamine/herdr-auto-title | no | Installed by the project's service, not by hand |
 
 To restore on a new machine: stow the tracked mods, then copy each untracked
 one from its source into `~/.config/herdr-app/mods/<name>/`.
