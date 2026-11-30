@@ -24,7 +24,7 @@
 // multi-select, tv's remote-control/mode keys, `become`, actions that need a tty of their own.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { exec, appHome, focused, theme, settings, props, closeOverlay, notify, shared, setShared, checking } from "herdr";
+import { exec, hc, appHome, focused, theme, settings, props, closeOverlay, notify, shared, setShared, checking } from "herdr";
 
 // ---- Pure helpers (no host calls): template expansion, fuzzy matching, ANSI parsing ----
 
@@ -276,7 +276,20 @@ const NAV = { up: -1, down: 1, "ctrl-p": -1, "ctrl-n": 1, "ctrl-k": -1, "ctrl-j"
 // Everything a channel runs (source, preview, actions) knows it runs for the app: its scripts then talk to the app's
 // spaces (herdr-app) instead of the terminal UI's, and herdr-run places commands from the terminal that was focused.
 const appEnv = (was) => ["HERDR_RUN_TARGET=app", ...(was?.terminal ? [`HERDR_APP_RUN_FROM=${was.terminal}`] : [])];
-const sh = (cmd, cwd, timeout = 60000, was = null) => exec("env", [...appEnv(was), "sh", "-c", cmd], { cwd: cwd ?? undefined, timeout });
+// A focused terminal on another machine is "machine/t7": the channel's commands then run on that machine (hc exec
+// --on, which needs the channel's scripts and tools there too; the machine's own herdr-run places commands in the
+// machine's own herdr, not in this app), in the folder of that terminal. A channel that knows about machines itself
+// (`[metadata] machine = "env"`, e.g. herdr-zoxide, whose workspaces are this app's spaces) is run here instead,
+// with HERDR_MACHINE=<machine> to act on.
+const machineOf = (was) => (was?.terminal?.includes("/") ? was.terminal.split("/")[0] : null);
+const sh = (cmd, cwd, timeout = 60000, was = null, aware = false) => {
+  const on = machineOf(was);
+  if (!on || aware) {
+    return exec("env", [...appEnv(was), ...(on ? [`HERDR_MACHINE=${on}`] : []), "sh", "-c", cmd], { cwd: (on ? undefined : cwd) ?? undefined, timeout });
+  }
+  const secs = Math.min(600, Math.max(1, Math.ceil(timeout / 1000)));
+  return hc(["exec", "--on", on, ...(cwd ? ["--cwd", cwd] : []), "--timeout", String(secs), "sh", "-c", cmd]);
+};
 
 // a status word -> a colour of the theme (null: none), see `[source] color`
 function tone(t, word) {
@@ -427,8 +440,13 @@ export default class Tv extends View {
   }
 
   // ------------------------------------------------------------------------------------------------ source
+  // the open channel handles machines itself (see sh)
+  aware() {
+    return this.ch?.def.metadata?.machine === "env";
+  }
+
   cwd() {
-    return this.was.terminal?.includes("/") ? undefined : (this.was.cwd ?? undefined);
+    return this.was.cwd ?? undefined;
   }
 
   runSource(cx, keepSel = false) {
@@ -449,7 +467,7 @@ export default class Tv extends View {
       const delim = this.ch.def.source?.entry_delimiter ?? "\n";
       let r;
       try {
-        r = await sh(run, this.cwd(), 120000, this.was);
+        r = await sh(run, this.cwd(), 120000, this.was, this.aware());
       } catch (err) {
         r = { code: 1, stdout: "", stderr: String(err) };
       }
@@ -569,7 +587,7 @@ export default class Tv extends View {
       if (mine !== this.ptoken) return;
       let r;
       try {
-        r = await sh(expand(Array.isArray(cmd) ? cmd[0] : cmd, entry.raw), this.cwd(), 15000, this.was);
+        r = await sh(expand(Array.isArray(cmd) ? cmd[0] : cmd, entry.raw), this.cwd(), 15000, this.was, this.aware());
       } catch (err) {
         r = { code: 1, stdout: "", stderr: String(err) };
       }
@@ -629,7 +647,7 @@ export default class Tv extends View {
     const e = this.current();
     if (!a || !a.command || !e) return;
     const cmd = expand(a.command, e.raw);
-    const run = () => sh(cmd, this.cwd(), 600000, this.was);
+    const run = () => sh(cmd, this.cwd(), 600000, this.was, this.aware());
     const channel = this.ch.name;
     const failed = (r) => r.code && notify({ title: `${channel}: ${name} failed`, body: (r.stderr || r.stdout).trim().slice(-200), level: "error" });
     if ((a.mode ?? "execute") === "fork") {

@@ -259,7 +259,7 @@ fi
 # One row per terminal: address, program, directory, space, tab, pane, focused (1/0), remote (1/0). The program
 # and directory come from hc (herdr-app ls has neither), the places from herdr-app ls. `hc ls` only knows the
 # terminal'"'"'s own program (zsh even while nvim runs in it), so the foreground process comes from `hc get`, one call
-# per local terminal in parallel (a remote one would need ssh: it keeps the `hc ls` values).
+# per terminal in parallel (remote ones too: hc asks the machine).
 PY='
 import json, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
@@ -273,7 +273,7 @@ def fg(addr):
     except Exception:
         return {}
 SHELLS = {"sh", "bash", "zsh", "fish", "dash", "ksh", "nu", "xonsh"}
-local = [a for a in info if "/" not in a]
+local = list(info)
 with ThreadPoolExecutor(8) as ex:
     for a, f in zip(local, ex.map(fg, local)):
         name = f.get("name")
@@ -507,13 +507,18 @@ case ${mode:-default} in
   workspace|workdir)
     if [[ $mode == workdir ]]; then want=$workdir; else want=${opt_cwd:-$f_cwd}; fi
     [[ $want != - ]] || fail "$mode_flag: the focused terminal's directory is not known, give --cwd"
-    want=$(dir_real "$want")
+    # on a machine (HERDR_MACHINE, else the focused terminal's): the directory is that machine's and only its
+    # terminals and spaces count
+    m=${HERDR_MACHINE:-}
+    if [[ -z $m ]] && ((fi >= 0)) && [[ ${T_REMOTE[fi]} == 1 ]]; then m=${T_ID[fi]%%/*}; fi
+    if [[ -n $m ]]; then remote=1; else remote=0; want=$(dir_real "$want"); fi
     # 1. the focused terminal is there: exactly the default mode
-    if [[ $f_cwd == "$want" ]]; then [[ -z $cmd ]] || default_in_focus "$want"; exit 0; fi
+    if [[ $remote == 0 && $f_cwd == "$want" ]]; then [[ -z $cmd ]] || default_in_focus "$want"; exit 0; fi
     # 2. a terminal of any space is exactly there (an idle one first)
     pick=-1
     for i in "${!T_ID[@]}"; do
-      [[ ${T_REMOTE[i]} == 0 && ${T_CWD[i]} == "$want" ]] || continue
+      if [[ $remote == 1 ]]; then [[ ${T_ID[i]} == "$m"/* ]] || continue; else [[ ${T_REMOTE[i]} == 0 ]] || continue; fi
+      [[ ${T_CWD[i]} == "$want" ]] || continue
       if is_shell "${T_PROG[i]}"; then pick=$i; break; fi
       ((pick >= 0)) || pick=$i
     done
@@ -530,6 +535,7 @@ case ${mode:-default} in
     fi
     # 3. no such space: a new one, named after the directory
     a=(space.new --folder "$want" --name "$(basename -- "$want")")
+    [[ $remote == 0 ]] || a+=(--machine "$m")
     [[ -z $cmd ]] || a+=(--argv "$(wrapper_argv)")
     [[ -z $bg ]] || a+=(--focus false)
     do_app "${a[@]}"

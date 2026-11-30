@@ -2,6 +2,9 @@
 name = "herdr-zoxide"
 description = "Sesh-like picker: open herdr workspaces and zoxide directories, with several commands to start in the workspace"
 requirements = ["herdr", "jq", "zoxide"]
+# Used only by herdr-app's tv mod: run here, with HERDR_MACHINE set when a terminal of another machine is focused
+# (the script then lists and opens that machine's spaces and directories)
+machine = "env"
 
 [source]
 # Output format: directory<TAB>workspace id (empty if not open)<TAB>name<TAB>marker<TAB>status<TAB>directory with ~<TAB>display label

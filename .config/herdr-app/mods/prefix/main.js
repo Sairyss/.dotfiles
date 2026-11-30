@@ -140,7 +140,10 @@ export default class Prefix extends View {
     if (name === "popup" && POPUP_MODE !== "peek") {
       cx.spawn(async () => {
         try {
-          const r = await hc(["run", "--bg", "--json", "--no-parent", "--rm", "--cwd", f.cwd ?? home(), "--", ...extra.argv]);
+          // A focused terminal on another machine is "machine/t7": start the program on that machine (its
+          // folder is then that machine's), otherwise hc runs it locally and the popup is empty.
+          const on = f.terminal?.includes("/") ? f.terminal.split("/")[0] : null;
+          const r = await hc(["run", "--bg", "--json", "--no-parent", "--rm", ...(on ? ["--on", on] : []), "--cwd", f.cwd ?? home(), "--", ...extra.argv]);
           const terminal = JSON.parse(r.stdout).address;
           // Closed before the dialog opens: closing it afterwards hands the keyboard back to the pane behind.
           closeOverlay(overlay);

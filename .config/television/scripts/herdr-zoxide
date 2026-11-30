@@ -6,6 +6,8 @@
 # `open` and `run` jump to the directory through herdr-run (the workspace already open there, else a
 # new one named after it); `run` also starts <command> there.
 # In the herdr desktop app (see herdr_target) the workspaces are the app's spaces, found with herdr-app and hc.
+# With $HERDR_MACHINE=<machine> (the app's tv mod sets it when a terminal of another machine was focused) the
+# directories are that machine's: its spaces, its zoxide (through `hc exec --on`), and open/run jump there.
 # Needs herdr (or herdr-app and hc in the app), jq and zoxide (the preview needs eza, see dir-preview).
 set -euo pipefail
 
@@ -21,8 +23,8 @@ workspaces() {
     while IFS=$'\t' read -r id name term; do
       dir=$("${HC_BIN:-hc}" get "$term" --json 2>/dev/null | jq -r '.foreground.cwd // .cwd // empty') || dir=
       [[ -z $dir ]] || printf '%s\t%s\t%s\n' "$dir" "$id" "$name"
-    done < <("${HERDR_APP_BIN:-herdr-app}" ls | jq -r '
-      .spaces[] | select(.machine == null)
+    done < <("${HERDR_APP_BIN:-herdr-app}" ls | jq -r --arg m "${HERDR_MACHINE:-}" '
+      .spaces[] | select((.machine // "") == $m)
       | ([.tabs[].terminals[].terminal] | first) as $t | select($t != null) | [.id, .name, $t] | @tsv')
   else
     herdr workspace list | jq -r --argjson p "$(herdr pane list)" '
@@ -33,26 +35,39 @@ workspaces() {
   fi
 }
 
+# on_machine COMMAND...: runs the program on $HERDR_MACHINE (in its home), else here
+on_machine() {
+  if [[ -n ${HERDR_MACHINE:-} ]]; then "${HC_BIN:-hc}" exec --on "$HERDR_MACHINE" "$@"; else "$@"; fi
+}
+
 case ${1:-} in
   list)
     # one row per open workspace (the directory of its first pane), then the zoxide directories that no
     # workspace is in yet: directory, workspace id (empty if none), name, marker, status, ~ directory, display (added by align_rows)
     declare -A seen=()
+    home=$HOME
+    [[ -z ${HERDR_MACHINE:-} ]] || home=$(on_machine sh -c 'printf %s "$HOME"')
     {
       while IFS=$'\t' read -r dir ws label; do
         [[ -n $dir ]] || continue
         seen[$dir]=1
-        printf '%s\t%s\t%s\t●\topen\t%s\n' "$dir" "$ws" "$label" "${dir/#"$HOME"/\~}"
+        printf '%s\t%s\t%s\t●\topen\t%s\n' "$dir" "$ws" "$label" "${dir/#"$home"/\~}"
       done < <(workspaces)
-      if command -v zoxide >/dev/null 2>&1; then
+      if on_machine sh -c 'command -v zoxide' >/dev/null 2>&1; then
         while IFS= read -r dir; do
-          [[ -d $dir && -z ${seen[$dir]:-} ]] && printf '%s\t\t%s\t \t\t%s\n' "$dir" "${dir##*/}" "${dir/#"$HOME"/\~}"
-        done < <(zoxide query --list 2>/dev/null || true)
+          # a directory that is gone is skipped (on a machine that check is left out: one call per row is too slow)
+          [[ -n ${HERDR_MACHINE:-} || -d $dir ]] || continue
+          [[ -z ${seen[$dir]:-} ]] && printf '%s\t\t%s\t \t\t%s\n' "$dir" "${dir##*/}" "${dir/#"$home"/\~}"
+        done < <(on_machine zoxide query --list 2>/dev/null || true)
       fi
     } | align_rows 3 1 20 4 ;;
   preview)
     state="not open"; [[ -z ${3:-} ]] || state=open
     printf '%s  (workspace: %s)\n\n' "${2/#"$HOME"/\~}" "$state"
+    if [[ -n ${HERDR_MACHINE:-} ]]; then
+      # the machine's own copy of the script (the same dotfiles there)
+      exec "${HC_BIN:-hc}" exec --on "$HERDR_MACHINE" sh -c 'exec "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/dir-preview" "$1"' sh "$2"
+    fi
     exec "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/dir-preview" "$2" ;;
   open)
     # no command: herdr-run only goes there (see the herdr-task-runner plugin's README)
