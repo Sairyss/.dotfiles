@@ -473,7 +473,7 @@ export default class Tv extends View {
       }
       if (mine !== this.token) return;
       this.loading = false;
-      if (r.code !== 0 && !r.stdout) this.error = r.stderr.trim().split("\n").slice(-3).join("\n") || `The source exited with ${r.code}`;
+      if (r.code !== 0 && !r.stdout) this.error = r.stderr.trim().split("\n").slice(-12).join("\n") || `The source exited with ${r.code}`;
       const display = this.ch.def.source?.display;
       const src2 = this.ch.def.source ?? {};
       const color = src2.color;
@@ -649,7 +649,13 @@ export default class Tv extends View {
     const cmd = expand(a.command, e.raw);
     const run = () => sh(cmd, this.cwd(), 600000, this.was, this.aware());
     const channel = this.ch.name;
-    const failed = (r) => r.code && notify({ title: `${channel}: ${name} failed`, body: (r.stderr || r.stdout).trim().slice(-200), level: "error" });
+    // the full error also goes to the clipboard: a toast can't be selected
+    const failed = (r) => {
+      if (!r.code) return;
+      const full = (r.stderr || r.stdout).trim();
+      try { cx.write_to_clipboard(`${channel}: ${name} failed\n${full}`); } catch {}
+      notify({ title: `${channel}: ${name} failed (copied)`, body: full.slice(-200), level: "error" });
+    };
     if ((a.mode ?? "execute") === "fork") {
       // stays open: the list is read again afterwards (an action like "close" or "remove" changes it)
       cx.spawn(async (cx) => {
@@ -694,6 +700,7 @@ export default class Tv extends View {
       this.runSource(cx);
       return stop();
     }
+    if ((k === "ctrl-y" || k === "ctrl-c") && this.copyError(cx)) return cx.stop_propagation();
     if (k === "ctrl-r" && this.ch) return this.runSource(cx, true), stop();
     if (k === "home" && !this.query) return this.move(-1e9, cx), cx.stop_propagation();
     if (k === "end" && !this.query) return this.move(1e9, cx), cx.stop_propagation();
@@ -785,7 +792,7 @@ export default class Tv extends View {
 
   channelList(t, rows) {
     this.sel = Math.min(this.sel, Math.max(0, rows.length - 1));
-    if (!rows.length) return v_flex().flex_1().min_w(0).p(16).child(div().text_size(12).text_color(this.error ? t.blocked : t.dim).child(this.error || (this.channels ? "No channel matches" : "Loading…")));
+    if (!rows.length) return v_flex().flex_1().min_w(0).child(this.error ? this.errorBox(t) : div().p(16).text_size(12).text_color(t.dim).child(this.channels ? "No channel matches" : "Loading…"));
     return v_flex().flex_1().min_w(0).h(this.bodyH).child(this.windowed(t, "tv-channels", "scrollPx", rows.length, this.bodyH, ROW, (i) => {
       const r = rows[i], on = i === this.sel;
       return h_flex().id(`tvc-${r.c.name}`).h(ROW).flex_none().px(10).gap(10).items_center().rounded(7).overflow_hidden().cursor_pointer()
@@ -806,11 +813,25 @@ export default class Tv extends View {
     return { list: Math.max(0, H - GAP - p), preview: p };
   }
 
+  // The error text: click it (or press ctrl-y / ctrl-c) to copy it, as a toast or a dialog can't be selected.
+  errorBox(t) {
+    return v_flex().id("tv-error").p(16).gap(6).cursor_pointer().on_click((_e, cx) => this.copyError(cx))
+      .child(div().text_size(12).text_color(t.blocked).child(this.error))
+      .child(div().text_size(11).text_color(t.dim).child("click or ctrl-y to copy"));
+  }
+
+  copyError(cx) {
+    if (!this.error) return false;
+    cx.write_to_clipboard(this.error);
+    notify({ title: "Error copied", body: "", level: "info", timeout: 1500 });
+    return true;
+  }
+
   entryList(t, height) {
     const n = this.view.length;
     const mono = settings().font_family; // channels pad their columns with spaces
     return v_flex().flex_1().min_w(0).h(height)
-      .when(n === 0, (e) => e.child(div().p(16).text_size(12).text_color(this.error ? t.blocked : t.dim).child(this.error || (this.loading ? "Loading…" : this.query ? "No match" : "Nothing to show"))))
+      .when(n === 0, (e) => e.child(this.error ? this.errorBox(t) : div().p(16).text_size(12).text_color(t.dim).child(this.loading ? "Loading…" : this.query ? "No match" : "Nothing to show")))
       .when(n > 0, (e) => e.child(this.windowed(t, "tv-entries", "scrollPx", n, height, ROW, (i) => {
         const v = this.view[i], on = i === this.sel;
         return h_flex().id(`tve-${v.i}`).h(ROW).flex_none().px(10).gap(8).items_center().rounded(7).cursor_pointer().text_size(13).text_color(t.foreground).when(!!mono, (d) => d.font_family(mono))
