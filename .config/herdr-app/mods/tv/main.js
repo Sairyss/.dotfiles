@@ -17,6 +17,8 @@
 //   title  the bold part of the row, and detail: the dim part after it. They replace `display` on screen only:
 //          filtering and highlighting still use `display`, whose characters are mapped onto the two parts
 //   badge  a small pill at the right edge, in the status colour (e.g. "modified", "open")
+//   tag    a second pill before it, in its own colour (purple) and with a server icon: where the entry lives, e.g. a
+//          machine name; empty: none
 //
 // Open it with mod.open:tv (a channel list) or openOverlay({ mod: "tv", kind: "dialog", props: { channel: "name" } })
 // to start in one channel. Actions run with HERDR_RUN_TARGET=app and HERDR_APP_RUN_FROM=<terminal that was focused>,
@@ -497,7 +499,7 @@ export default class Tv extends View {
               break;
             }
           }
-          return { raw: clean, status: field(color).toLowerCase(), badge: field(src2.badge), text, title, detail, tAt, dAt };
+          return { raw: clean, status: field(color).toLowerCase(), badge: field(src2.badge), tag: field(src2.tag), text, title, detail, tAt, dAt };
         });
       this.refilter(!keepSel);
       if (prevSel != null) this.sel = Math.max(0, this.view.findIndex((v) => v.i === prevSel));
@@ -757,7 +759,10 @@ export default class Tv extends View {
         ]
       : [h_flex().flex_1().min_w(0).overflow_hidden().children(this.segs(t, e.text, pos, c))];
     const badge = e.badge ? div().flex_none().px(7).py(1).rounded(5).text_size(10).border_1().border_color(alpha(c ?? t.dim, 0.45)).bg(alpha(c ?? t.dim, 0.12)).text_color(c ?? t.dim).child(e.badge.replace(/_/g, " ")) : null;
-    return h_flex().flex_1().min_w(0).gap(6).items_center().when(!!bar, (d) => d.child(bar)).children(parts).when(!!badge && !!e.title && !e.detail, (d) => d.child(div().flex_1().min_w(0))).when(!!badge, (d) => d.child(badge));
+    const tc = t.ansi5;
+    const tag = e.tag ? h_flex().flex_none().gap(4).items_center().px(7).py(1).rounded(5).text_size(10).border_1().border_color(alpha(tc, 0.45)).bg(alpha(tc, 0.12)).text_color(tc).child(svg("mods/workspace-chrome/server.svg").size(11).text_color(tc)).child(e.tag) : null;
+    const pills = [tag, badge].filter(Boolean);
+    return h_flex().flex_1().min_w(0).gap(6).items_center().when(!!bar, (d) => d.child(bar)).children(parts).when(pills.length > 0 && !!e.title && !e.detail, (d) => d.child(div().flex_1().min_w(0))).children(pills);
   }
 
   channelPane(t, rows) {

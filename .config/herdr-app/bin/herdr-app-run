@@ -509,8 +509,9 @@ case ${mode:-default} in
     [[ $want != - ]] || fail "$mode_flag: the focused terminal's directory is not known, give --cwd"
     # on a machine (HERDR_MACHINE, else the focused terminal's): the directory is that machine's and only its
     # terminals and spaces count
+    # (HERDR_MACHINE set but empty: this computer, whatever is focused)
     m=${HERDR_MACHINE:-}
-    if [[ -z $m ]] && ((fi >= 0)) && [[ ${T_REMOTE[fi]} == 1 ]]; then m=${T_ID[fi]%%/*}; fi
+    if [[ -z ${HERDR_MACHINE+x} ]] && ((fi >= 0)) && [[ ${T_REMOTE[fi]} == 1 ]]; then m=${T_ID[fi]%%/*}; fi
     if [[ -n $m ]]; then remote=1; else remote=0; want=$(dir_real "$want"); fi
     # 1. the focused terminal is there: exactly the default mode
     if [[ $remote == 0 && $f_cwd == "$want" ]]; then [[ -z $cmd ]] || default_in_focus "$want"; exit 0; fi

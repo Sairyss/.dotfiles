@@ -103,6 +103,8 @@ them a row is its `display` text.
 - `title`: the bold part of the row.
 - `detail`: the dim part after the title.
 - `badge`: a small pill at the right edge, in the status colour.
+- `tag`: a second pill before it, in purple with a server icon, for where an
+  entry lives (herdr-zoxide: the machine, for rows of another machine).
 
 `title` and `detail` replace `display` on screen only: filtering and
 highlighting still use `display`, and the match positions are moved onto the
@@ -292,8 +294,9 @@ after `agents`:
 "content": {"mod": "slack-unread", "props": {"block": "slack-unread"}}}`.
 The block resizes itself (`layout.resize`) to fit its list, but a copy only
 starts once its block is shown, so keep the starting size above zero. Props:
-`channels` (`"mentions"` by default, `"all"`, `"none"`). Rows open Slack's
-web client, which hands over to the desktop app when it is installed.
+`channels` (`"mentions"` by default, `"all"`, `"none"`). Rows open the
+conversation in the Slack desktop app when one is registered for `slack://`
+links (`xdg-mime` and `xdg-open` needed), else in Slack's web client.
 
 **Tokens come from the environment or the keyring, never a form.**
 Store `SLACK_APP_TOKEN` (`xapp-`) and `SLACK_USER_TOKEN` (`xoxp-`) with

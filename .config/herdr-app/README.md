@@ -144,6 +144,13 @@ The longer descriptions are in [`mods/README.md`](mods/README.md):
 
 ## Things to be aware of
 
+- **Mods and tv channels must work on local and remote machines.** Check both.
+  Most act on the machine of the focused terminal (see `hc exec --on`,
+  `HERDR_MACHINE` in `bin/herdr-app-run`). Some may list every machine instead,
+  so you can switch to any of them: a tv channel opts in with
+  `[metadata] machine = "env"`, shows the machine with `[source] tag` and acts
+  on the machine of the selected row. Channels about one project's files should
+  stay on the focused machine.
 - **Do not edit `mods/spaces-tree/`.** It is left as it is on purpose: neither
   people nor AI assistants should change its code, not even for a small
   cosmetic tweak such as an icon. If you need something different in the

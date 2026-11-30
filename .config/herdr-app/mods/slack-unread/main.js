@@ -16,7 +16,7 @@
 //   app_env, user_env  names of the environment variables (SLACK_APP_TOKEN, SLACK_USER_TOKEN)
 //
 // Slack gives a user token no way to mark a conversation read, so a message stays listed until
-// you click its row (opens the conversation in Slack's web client), right-click it (dismisses it)
+// you click its row (opens the conversation in the Slack desktop app if installed, else the web client), right-click it (dismisses it)
 // or write in that conversation yourself. The list (conversation, sender, count; never the
 // message text) and the names it has looked up are kept in memory only, so a restart empties
 // them.
@@ -328,12 +328,24 @@ export default class SlackUnread extends View {
     this.touch(cx);
   }
 
-  // Slack's web client; it hands over to the desktop app when that is installed. (open_url only
-  // takes http and https, so a slack:// link can't be used.)
-  open(item, cx) {
+  // The desktop app first, when one is installed and registered for slack:// links (xdg-mime
+  // knows; Flatpak and distro packages both register it). Otherwise Slack's web client, which
+  // hands over to the desktop app itself when it can. Opening is detached from the row: the row
+  // is dismissed at once either way.
+  async open(item, cx) {
     const team = item.team ?? this.team;
-    cx.open_url(team ? `https://app.slack.com/client/${team}/${item.id}` : "https://app.slack.com/");
     this.dismiss(item.id, cx);
+    if (team && /^[A-Z0-9]+$/.test(team) && /^[A-Z0-9]+$/.test(item.id) && await this.openDesktop(team, item.id)) return;
+    cx.open_url(team ? `https://app.slack.com/client/${team}/${item.id}` : "https://app.slack.com/");
+  }
+
+  // true when the desktop app was asked to open the conversation.
+  async openDesktop(team, id) {
+    const ask = (cmd, args) => exec(cmd, args, { timeout: 5000 }).catch(() => null);
+    const handler = (await ask("xdg-mime", ["query", "default", "x-scheme-handler/slack"]))?.stdout?.trim();
+    if (!handler) return false;
+    const r = await ask("xdg-open", [`slack://channel?team=${team}&id=${id}`]);
+    return r !== null && !(typeof r.code === "number" && r.code !== 0);
   }
 
   // ── view ───────────────────────────────────────────────────────────────────────────────
