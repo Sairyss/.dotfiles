@@ -269,7 +269,10 @@ info = {t["address"]: t for t in hc.get("terminals", [])}
 def fg(addr):
     try:
         out = subprocess.run([hcbin, "get", addr, "--json"], capture_output=True, text=True, timeout=5).stdout
-        return json.loads(out).get("foreground") or {}
+        g = json.loads(out)
+        # job.state=working is set by zsh/jobs.zsh and the new-tab wrapper (the jobs mod shows it): a command is
+        # running even if the foreground process looks like the shell (a function, a builtin, a gap between processes)
+        return {**(g.get("foreground") or {}), "job": (g.get("labels") or {}).get("job.state") == "working"}
     except Exception:
         return {}
 SHELLS = {"sh", "bash", "zsh", "fish", "dash", "ksh", "nu", "xonsh"}
@@ -279,7 +282,9 @@ with ThreadPoolExecutor(8) as ex:
         name = f.get("name")
         if not name:
             continue
-        if name in SHELLS and "-c" in f.get("argv", []):  # a wrapper (sh -c ...) is not a prompt
+        if name in SHELLS and f.get("job"):  # the jobs mod lists it as working: busy, not at a prompt
+            name += "-job"
+        elif name in SHELLS and "-c" in f.get("argv", []):  # a wrapper (sh -c ...) is not a prompt
             name += "-c"
         elif name in SHELLS and info[a].get("agent") not in SHELLS | {None}:  # hc ls knows an agent the process list doesn'"'"'t
             name = info[a]["agent"]
