@@ -10,7 +10,7 @@
 //   this.keys = new Keymap("file-tree", ACTIONS);             // in init: the defaults are in force at once
 //   cx.spawn(async (cx) => { await this.keys.load(); cx.notify(); });   // then keys.json on top of them
 //   const action = this.keys.match(e);                        // in on_key_down: "down", or null
-//   helpDialog({ ..., groups: this.keys.groups() });          // the help is made from the same table
+//   openOverlay({ mod: "keys-help", ..., props: { groups: this.keys.groups() } });  // the help, from the same table
 //
 // The user's file is `keys.json` in the app folder, in the format of keys.json: one section per mod,
 // key -> action, the action written `<mod>.<action>` like a mod command there:
@@ -96,7 +96,8 @@ export class Keymap {
   // The keys of one action, for a label.
   keys(name) { return this.keysOf[name] ?? []; }
 
-  // Groups for helpDialog (ui.js): [[group title, [[keys, desc], ...]], ...]. Unbound actions are left out.
+  // Groups for the keys-help popup (mods/keys-help): [[group title, [[keys, desc], ...]], ...]. Unbound actions are
+  // left out.
   groups() {
     const by = new Map();
     for (const [name, a] of Object.entries(this.actions)) {

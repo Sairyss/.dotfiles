@@ -25,6 +25,7 @@ layouts, state, sockets, `.d.ts` files). That state is not tracked;
 | `mods/agents-tree/` | Agents with sub-agents and background commands below |
 | `lib/`, `bin/herdr-app-libs` | Code shared by the mods, see `lib/README.md` |
 | `mods/file-tree/` | File tree of the focused folder, opens in neovim; `prefix e` focuses it, Esc goes back |
+| `mods/keys-help/` | Key list popup for any mod, filtered as you type; opened with `openOverlay` and `groups` |
 | `mods/nvim/` | Open neovims (all tabs, machines) in the right panel |
 | `mods/jobs/` | Long-running commands in the sidebar, below the agents |
 | `zsh/jobs.zsh` | zsh hook that publishes slow commands for `mods/jobs/` |

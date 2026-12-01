@@ -94,8 +94,8 @@ const ACTIONS = {
   yazi: appWith(["--reuse"], "yazi", "yazi"),
   // --reuse: one already open in this directory (of the focused space) is shown instead of starting another
   nvim: appWith(["--reuse"], "nvim", "nvim", "."),
-  // The regular Claude Code CLI in a new tab (a terminal also works on remote machines).
-  claude: app("claude", "claude", "--permission-mode", "auto"),
+  // The regular Claude Code CLI, always in a new tab (--tab), even when the focused shell is idle.
+  claude: appWith(["--tab"], "claude", "claude", "--permission-mode", "auto"),
   btop: appWith(["--reuse"], "btop", "btop"),
   lazygit: popup("lazygit", "env", "LAZYGIT_POPUP=1", "lazygit"),
   // television channels, natively (mods/tv): tv lists them; "prefix.tv:<channel>" starts in one channel

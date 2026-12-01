@@ -167,6 +167,8 @@
     "ctrl-u": "file-tree.half-up",
     "pagedown": "file-tree.page-down",
     "pageup": "file-tree.page-up",
+    "]": "file-tree.next-change",
+    "[": "file-tree.prev-change",
     "home": "file-tree.first",
     "end": "file-tree.last",
     "l": "file-tree.open",

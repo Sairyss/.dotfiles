@@ -4,8 +4,8 @@
 // at load time.
 
 import { div, svg } from "gpui-kit";
-import { v_flex, h_flex } from "gpui-base";
-import { settings, props, closeOverlay } from "herdr";
+import { h_flex } from "gpui-base";
+import { settings } from "herdr";
 import { PANEL_HEAD, ROW_RADIUS, panelTheme as theme, alpha } from "./shared-theme.js";
 export { alpha }; // kept here too: mods import it from the ui pieces
 
@@ -25,29 +25,6 @@ export function iconButton(t, id, name, onClick, tip) {
   const el = div().id(id).w(20).h(20).flex().items_center().justify_center().rounded(6).flex_none().cursor_pointer()
     .hover((s) => s.bg(t.hover)).on_click(onClick).child(chromeIcon(name, 13, t.dim));
   return tip ? el.tooltip(tip) : el;
-}
-
-// The key help popup, for a mod opened as a modal dialog overlay:
-//   openOverlay({ mod: NAME, kind: "dialog", width: 460, modal: true, props: { help: true } })
-// In init the overlay's copy focuses a handle; its render returns helpDialog({ id, handle, title, groups }).
-// groups: [[title, [[keys[], text], ...]], ...] (Keymap.groups() in keys.js makes them). Esc, ?, Enter, q or a
-// click closes it.
-export function helpDialog({ id, handle, title, groups, footer }) {
-  const t = theme();
-  const close = (cx) => { closeOverlay(props().overlay); cx?.stop_propagation(); };
-  const row = (keys, text) => h_flex().items_center().gap(10)
-    .child(h_flex().w(110).gap(3).flex_none().children(keys.map((k) => keycap(t, k))))
-    .child(div().flex_1().text_size(12).text_color(t.muted).child(text));
-  const group = ([name, rows]) => v_flex().gap(7)
-    .child(div().px(2).text_size(10.5).font_medium().text_color(t.dim).child(name))
-    .children(rows.map(([keys, text]) => row(keys, text)));
-  return v_flex().id(id).track_focus(handle)
-    .on_key_down((e, cx) => { if (["escape", "?", "enter", "q"].includes(e.key)) close(cx); })
-    .on_click(() => close())
-    .w_full().p(20).gap(16).bg(t.popover).text_color(t.foreground)
-    .child(div().text_size(15).font_semibold().child(title))
-    .children(groups.map(group))
-    .child(div().text_size(10.5).text_color(t.dim).child(footer ?? "Esc or ? closes this help."));
 }
 
 // Header row of a sidebar panel, in the look of the usage panel: `name` and `summary` toggle the panel, `extra`

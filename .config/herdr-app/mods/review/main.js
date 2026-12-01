@@ -23,7 +23,7 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, ScrollHandle } from "gpui-base";
-import { helpDialog, keycap, iconButton, chromeIcon } from "./shared-ui.js";
+import { keycap, iconButton, chromeIcon } from "./shared-ui.js";
 import { TextEditor, NONE, CHANGED } from "./shared-input.js";
 import { fieldBox, colsFor } from "./shared-textbox.js";
 import { focused, settings, shared, setShared, props, run, hc, exec, home, appHome, readTextFile, writeTextFile, checking, agents, panes, spaces, nextCommand, openOverlay, closeOverlay, notify } from "herdr";
@@ -224,13 +224,37 @@ function makeEditor(item, big = false) {
   });
 }
 
+// The keys of the panel and of the prefix popup, for the keys-help popup (`?` in the panel or its Help link). The
+// prefix keys are bound in mods/prefix/main.js (p, P, R, E): keep this list in step.
+const HELP = [
+  ["ANYWHERE (PREFIX = CTRL-G)", [
+    [["prefix", "P"], "show or hide this panel"],
+    [["prefix", "p"], "focus this panel"],
+    [["prefix", "R"], "paste the comments into the agent's prompt"],
+    [["prefix", "E"], "send the comments to the agent"],
+    [["prefix", "V"], "view the selected comment (else the newest) in a popup"],
+  ]],
+  ["IN THE PANEL", [
+    [["j", "k"], "select a comment"],
+    [["J", "K"], "move it down or up"],
+    [["e"], "edit"],
+    [["v"], "view the code or text in a popup"],
+    [["t"], "tag"],
+    [["d"], "delete"],
+    [["p"], "paste (⇧: only the selected one)"],
+    [["s"], "send (⇧: only the selected one)"],
+    [["h"], "history of sent batches"],
+    [["?"], "this help"],
+    [["esc"], "back (last: to the terminal)"],
+  ]],
+];
+
 // ---- The mod: the panel, or the dialog when props().compose is set --------------------------------------------
 
 export default class Review extends View {
   init(_props, cx) {
     if (!checking() && !props()?.overlay && shared(CONSUMER) !== BLOCK) setShared(CONSUMER, BLOCK);
     this.compose = props()?.compose ?? null;
-    this.help = Boolean(props()?.help);
     const snippetId = props()?.snippet ?? null;
     if (snippetId) {
       // the popup with one card's code or text in a big editor
@@ -240,10 +264,6 @@ export default class Review extends View {
       cx.timer.after(150, () => this.handle.focus());
       if (this.snippet) this.snippetState = makeEditor(this.snippet, true);
       else closeOverlay(props().overlay);
-    } else if (this.help) {
-      this.handle = cx.focus_handle();
-      this.handle.focus();
-      cx.timer.after(150, () => this.handle.focus());
     } else if (this.compose) this.initCompose(cx);
     else {
       this.picking = false;
@@ -268,13 +288,11 @@ export default class Review extends View {
   }
 
   render(cx) {
-    return props()?.snippet ? this.renderSnippet() : this.help ? this.renderHelp() : this.compose ? this.renderCompose(cx) : this.renderPanel(cx);
+    return props()?.snippet ? this.renderSnippet() : this.compose ? this.renderCompose(cx) : this.renderPanel(cx);
   }
 
-  // The keys of the panel and of the prefix popup. Shown by `?` in the panel (or its Help link). The prefix keys are
-  // bound in mods/prefix/main.js (p, P, R, E): keep this list in step.
   openHelp() {
-    openOverlay({ mod: BLOCK, kind: "dialog", width: 460, modal: true, props: { help: true } });
+    openOverlay({ mod: "keys-help", kind: "dialog", width: 460, modal: true, props: { title: "Review keys", groups: HELP } });
   }
 
   // `fromPanel`: opened from the panel (its button or `v`), so closing gives the keyboard back to the panel, not to the
@@ -300,31 +318,6 @@ export default class Review extends View {
         .child(div().flex_1().min_w(0).truncate().text_size(13).font_semibold().child(label))
         .child(iconButton(t, "rv-snippet-x", "x", () => this.closeSnippet(), "Close (Esc)")))
       .child(div().flex_1().min_h(0).rounded(8).bg(t.background).overflow_hidden().child(Editor.new(this.snippetState).size_full()));
-  }
-
-  renderHelp() {
-    return helpDialog({ id: "review-help", handle: this.handle, title: "Review keys", groups: [
-      ["ANYWHERE (PREFIX = CTRL-G)", [
-        [["prefix", "P"], "show or hide this panel"],
-        [["prefix", "p"], "focus this panel"],
-        [["prefix", "R"], "paste the comments into the agent's prompt"],
-        [["prefix", "E"], "send the comments to the agent"],
-        [["prefix", "V"], "view the selected comment (else the newest) in a popup"],
-      ]],
-      ["IN THE PANEL", [
-        [["j", "k"], "select a comment"],
-        [["J", "K"], "move it down or up"],
-        [["e"], "edit"],
-        [["v"], "view the code or text in a popup"],
-        [["t"], "tag"],
-        [["d"], "delete"],
-        [["p"], "paste (⇧: only the selected one)"],
-        [["s"], "send (⇧: only the selected one)"],
-        [["h"], "history of sent batches"],
-        [["?"], "this help"],
-        [["esc"], "back (last: to the terminal)"],
-      ]],
-    ] });
   }
 
   // ---- Panel ----------------------------------------------------------------------------------------------

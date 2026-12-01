@@ -8,7 +8,8 @@
 // toggle, keyboard navigation. Needs: git, find, stat (GNU or BSD) on the machine of the folder.
 // Keys (list focused): j/k or arrows, ctrl-u/ctrl-d half a page, PgUp/PgDn, Home/End, l/h open or close a folder, Enter or double-click
 // opens a file in nvim (a folder toggles), Space toggles a folder, y copies the relative path, Y the absolute
-// one, . dotfiles, / filter, Esc clears, ? shows this list in a popup.
+// one, ]/[ next/previous git-changed file (opens folders, wraps round), . dotfiles, / filter, Esc clears, ? shows
+// this list in a popup (mods/keys-help).
 // Claude: `a` (or the @ button) types "@path " into the agent of the shown tab and gives it the keyboard.
 // With the hook (bridge.mjs, registered in ~/.claude/settings.json) the files Claude reads light up purple, writes
 // orange, commits green, and the tree opens to them (follow); an @path in a prompt selects that file.
@@ -23,9 +24,9 @@
 // Props (on the layout block): none.
 import { View, div, svg, image } from "gpui-kit";
 import { Keymap } from "./shared-keys.js";
-import { alpha, helpDialog } from "./shared-ui.js";
+import { alpha } from "./shared-ui.js";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list, VirtualListScrollHandle } from "gpui-base";
-import { spaces, panes, agents, terminals, focused, exec, nextCommand, readTextFile, watchFolder, settings, appHome, notify, run, home, shared, props, openOverlay, closeOverlay, window as appWindow } from "herdr";
+import { spaces, panes, agents, terminals, focused, exec, nextCommand, readTextFile, watchFolder, settings, appHome, notify, run, home, shared, openOverlay, window as appWindow } from "herdr";
 import { panelTheme as theme } from "./shared-theme.js";
 import { appRun } from "./shared-run.js";
 import { dirOf, baseName as baseOf } from "./shared-util.js";
@@ -65,6 +66,8 @@ const ACTIONS = {
   "half-up": { keys: ["ctrl-u"], desc: "half a page up", group: "MOVE" },
   "page-down": { keys: ["pagedown"], desc: "ten rows down", group: "MOVE" },
   "page-up": { keys: ["pageup"], desc: "ten rows up", group: "MOVE" },
+  "next-change": { keys: ["]"], desc: "next changed or new file", group: "MOVE" },
+  "prev-change": { keys: ["["], desc: "previous changed or new file", group: "MOVE" },
   first: { keys: ["home"], desc: "first row", group: "MOVE" },
   last: { keys: ["end"], desc: "last row", group: "MOVE" },
   open: { keys: ["l", "right"], desc: "open a folder", group: "MOVE" },
@@ -199,15 +202,6 @@ export default class FileTree extends View {
     this.keys = new Keymap(NAME, ACTIONS);
     this.colors = COLORS;
     cx.spawn(async (cx) => { await this.keys.load(); cx.notify(); });
-    // The help popup is this same mod opened as an overlay (props.help), as in mods/review: it only draws the key list.
-    if (props()?.help) {
-      this.help = true;
-      this.handle.focus();
-      cx.timer.after(150, () => this.handle.focus());
-      // keys bound in keys.json reach this copy as commands too: the ones that close the popup
-      cx.spawn(async (cx) => { for (;;) { const c = await nextCommand(); if (["help", "back", "enter"].includes(c)) closeOverlay(props().overlay); } });
-      return;
-    }
     this.scroll = VirtualListScrollHandle.new();
     let prefs = {};
     try { prefs = JSON.parse(localStorage.getItem("prefs") ?? "{}"); } catch {}
@@ -595,6 +589,38 @@ export default class FileTree extends View {
     cx.notify();
   }
 
+  // ── git changes ──────────────────────────────────────────────────────────────────────
+  // Jumps to the next/previous changed file (modified, staged or new; an untracked folder counts as one) in tree
+  // order, wrapping round, and opens the folders above it. Deleted files and hidden dotfiles have no row: skipped.
+  jumpChange(cx, delta) {
+    if (this.hits) return;
+    const g = this.git, parents = new Set();
+    for (const rel of g.status.keys()) for (const d of ancestors(rel)) parents.add(d);
+    const leaves = [...g.status].filter(([rel, st]) => !parents.has(rel) && st !== "D"
+      && (this.showHidden || !rel.split("/").some((s) => s.startsWith(".")))).map(([rel]) => rel);
+    if (!leaves.length) { notify({ title: "No changed files to show", body: "", level: "info", timeout: 2000 }); return; }
+    // tree order per path segment: folders first, then natural order; a folder comes before its contents
+    const curDir = Boolean(this.rows().find((r) => r.rel === this.cursor)?.e.dir);
+    // an untracked folder, or a changed submodule / nested repo (a folder in its parent's listing)
+    const isDir = (rel) => (rel === this.cursor ? curDir
+      : g.untracked.has(rel) || Boolean(this.entries.get(dirOf(rel))?.find((x) => x.name === baseOf(rel))?.dir));
+    const cmp = (a, b) => {
+      const x = a.split("/"), y = b.split("/");
+      for (let i = 0; i < Math.min(x.length, y.length); i++) {
+        if (x[i] === y[i]) continue;
+        const dx = i < x.length - 1 || isDir(a), dy = i < y.length - 1 || isDir(b);
+        return dx !== dy ? Number(dy) - Number(dx) : collator.compare(x[i], y[i]);
+      }
+      return x.length - y.length;
+    };
+    leaves.sort(cmp);
+    const cur = this.cursor;
+    const target = !cur ? (delta > 0 ? leaves[0] : leaves.at(-1))
+      : delta > 0 ? leaves.find((l) => cmp(l, cur) > 0) ?? leaves[0] : leaves.findLast((l) => cmp(l, cur) < 0) ?? leaves.at(-1);
+    this.cursor = target;
+    this.open(ancestors(target), cx, () => { this.scrollTo = target; });
+  }
+
   // ── keyboard ─────────────────────────────────────────────────────────────────────────
   move(rows, delta) {
     if (!rows.length) return;
@@ -612,19 +638,24 @@ export default class FileTree extends View {
   key(e, cx) {
     const k = e.key, rows = this.rows(), cur = rows.find((r) => r.rel === this.cursor);
     if (this.typing) {
-      if (k === "escape") { if (this.query) this.clearSearch(cx); else { this.handle.focus(); this.leave(); } }
+      if (k === "escape") this.escape(cx);
       else if (k === "down" || k === "up") this.move(rows, k === "down" ? 1 : -1);
       else return;
       cx.stop_propagation(); cx.notify(); return;
     }
   }
 
+  // Esc: clear the filter, else give the keyboard back to the terminal
+  escape(cx) { if (this.query) this.clearSearch(cx); else { this.handle.focus(); this.leave(); } }
+
   // A key bound in the "mod:file-tree" section of keys.json arrives as the command "file-tree.<action>"
-  // (nextCommand() gives "<action>"). While the filter field has the keyboard they are not ours.
+  // (nextCommand() gives "<action>"). While the filter field has the keyboard only Esc (back) is ours.
   act(act, cx) {
-    if (this.typing || !Object.hasOwn(ACTIONS, act)) return;
+    if (!Object.hasOwn(ACTIONS, act)) return;
+    // Esc is a bound key, so it comes here (not to key()) even while the filter has the keyboard
+    if (act === "back") { this.escape(cx); cx.stop_propagation(); cx.notify(); return; }
+    if (this.typing) return;
     const rows = this.rows(), cur = rows.find((r) => r.rel === this.cursor);
-    if (act === "back") { if (this.query) this.clearSearch(cx); else this.leave(); cx.stop_propagation(); cx.notify(); return; }
     const half = () => Math.max(1, Math.floor((this.scroll.viewport_size()?.height || 10 * ROW) / ROW / 2));
     if (act === "up") this.move(rows, -1);
     else if (act === "down") this.move(rows, 1);
@@ -632,6 +663,8 @@ export default class FileTree extends View {
     else if (act === "half-down") this.move(rows, half());
     else if (act === "page-up") this.move(rows, -10);
     else if (act === "page-down") this.move(rows, 10);
+    else if (act === "next-change") this.jumpChange(cx, 1);
+    else if (act === "prev-change") this.jumpChange(cx, -1);
     else if (act === "first") this.move(rows, -rows.length);
     else if (act === "last") this.move(rows, rows.length);
     else if (act === "help") this.openHelp();
@@ -650,13 +683,11 @@ export default class FileTree extends View {
   }
 
   // ── help ─────────────────────────────────────────────────────────────────────────────
+  // The popup is the generic keys-help mod (mods/keys-help): the keys of this mod are bound in keys.json, so a copy
+  // of this mod could not take them as filter text.
   openHelp() {
-    openOverlay({ mod: NAME, kind: "dialog", width: 460, modal: true, props: { help: true } });
-  }
-
-  renderHelp() {
-    return helpDialog({ id: "file-tree-help", handle: this.handle, title: "File tree keys", groups: this.keys.groups(),
-      footer: "Esc or ? closes this help. Prefix e focuses the tree. Keys are in keys.json." });
+    openOverlay({ mod: "keys-help", kind: "dialog", width: 460, modal: true, props: { title: "File tree keys", groups: this.keys.groups(),
+      footer: "Type to filter; Esc clears it, then closes. Prefix e focuses the tree. Keys are in keys.json." } });
   }
 
   // ── drawing ──────────────────────────────────────────────────────────────────────────
@@ -690,7 +721,6 @@ export default class FileTree extends View {
   }
 
   render(cx) {
-    if (this.help) return this.renderHelp();
     this.sync(cx);
     // The app redraws when a terminal's labels change, so neovim's file is seen the moment it is published
     // (state changes only here, as for the focus request below; the folders load in a task).
