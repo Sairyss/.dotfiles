@@ -22,8 +22,10 @@
 // when it starts and on the "review.inbox" command, and deletes each file once it is in review.items.
 
 import { View, div, image, svg } from "gpui-kit";
-import { v_flex, h_flex, TextareaState, Textarea, Editor, EditorState, ScrollHandle } from "gpui-base";
+import { v_flex, h_flex, Editor, EditorState, ScrollHandle } from "gpui-base";
 import { helpDialog, keycap, iconButton, chromeIcon } from "./shared-ui.js";
+import { TextEditor, NONE, CHANGED } from "./shared-input.js";
+import { fieldBox, colsFor } from "./shared-textbox.js";
 import { focused, settings, shared, setShared, props, run, hc, exec, home, appHome, readTextFile, writeTextFile, checking, agents, panes, spaces, nextCommand, openOverlay, closeOverlay, notify } from "herdr";
 import { panelTheme as theme } from "./shared-theme.js";
 
@@ -759,12 +761,13 @@ export default class Review extends View {
     }
     this.handle = cx.focus_handle();
     this.kind = this.item?.kind ?? null;
-    this.area = TextareaState.new({ value: this.item?.comment ?? "", placeholder: "What should change?" });
-    this.area.set_auto_grow(3, 8);
-    this.area.on("submit", (e) => { if (!e?.shift) this.save(); });
-    this.area.on("change", (_e, cx2) => cx2.notify());
-    this.area.focus();
-    cx.timer.after(150, () => { if (!this.closed) this.area.focus(); });
+    // The comment is drawn by us (lib/textbox.js) and edited by lib/input.js, not by the native Textarea: that one
+    // takes the keys before we see them, so it can't have a vim normal mode (ctrl-q).
+    this.ed = new TextEditor({ multiline: true });
+    this.ed.set(this.item?.comment ?? "");
+    this.cols = 60; // columns that fit the box, measured by renderCompose()
+    this.handle.focus();
+    cx.timer.after(150, () => { if (!this.closed) this.handle.focus(); });
     // Release the keyboard text state with the dialog.
     this.closed = false;
   }
@@ -778,14 +781,11 @@ export default class Review extends View {
     this.snippetState = null;
     for (const state of this.editors?.values() ?? []) state.release();
     this.editors?.clear();
-    if (this.area && !this.closed) {
-      this.closed = true;
-      this.area.release();
-    }
+    this.closed = true;
   }
 
   save() {
-    const comment = this.area.value().trim();
+    const comment = this.ed.text.trim();
     if (!comment) return;
     const c = this.capture;
     if (this.item) {
@@ -805,7 +805,7 @@ export default class Review extends View {
     const t = theme();
     if (!this.capture) return div();
     const c = this.capture;
-    const has = this.area.value().trim().length > 0;
+    const has = this.ed.text.trim().length > 0;
     const lines = dedent(c.text).split("\n");
     const chip = (name, text) =>
       h_flex().items_center().gap(5).px(8).h(22).rounded(11).bg(t.raised).border_1().border_color(t.border).flex_none()
@@ -824,8 +824,13 @@ export default class Review extends View {
     const hint = (keys, text) => h_flex().items_center().gap(5).children(keys.map((k) => keycap(t, k))).child(div().text_size(11).text_color(t.dim).child(text));
     return v_flex().id("review-compose").track_focus(this.handle)
       .on_key_down((e, cx) => {
+        const k = (e.keystroke ?? e.key ?? "").toLowerCase();
         if (e.key === "escape") { closeOverlay(props().overlay); cx.stop_propagation(); }
-        else if (e.key === "enter" && (e.modifiers.control || e.modifiers.platform)) { this.save(); cx.stop_propagation(); }
+        else if (e.key === "enter" && !e.modifiers.shift) { this.save(); cx.stop_propagation(); } // ctrl-enter too
+        else {
+          const r = this.ed.handle(e, k, { paste: () => cx.read_from_clipboard() ?? "" });
+          if (r !== NONE) { cx.stop_propagation(); cx.notify(); }
+        }
       })
       .w_full().min_h(0).p(20).gap(14).bg(t.popover).text_color(t.foreground)
       .child(h_flex().items_center().gap(8)
@@ -843,10 +848,15 @@ export default class Review extends View {
         .child(h_flex().gap(6).flex_wrap().children(KINDS.map(kindChip))))
       .child(v_flex().gap(6)
         .child(div().px(2).text_size(10.5).font_medium().text_color(t.dim).child("YOUR COMMENT"))
-        .child(Textarea.new(this.area).px(12).py(10).rounded(10).border_1().border_color(t.accent).bg(t.background).text_size(13).text_color(t.foreground)))
+        .child(div().id("rc-comment").w_full().px(12).py(10).rounded(10).border_1().border_color(t.accent).bg(t.background)
+          .on_size_change((size, cx) => {
+            const cols = colsFor(size.width / settings().zoom - 26, 13);
+            if (cols !== this.cols) (this.cols = cols), cx.notify();
+          })
+          .child(fieldBox(t, this.ed, { cols: this.cols, size: 13, placeholder: "What should change?" }))))
       .child(h_flex().items_center().gap(8)
         .child(h_flex().flex_1().items_center().gap(14)
-          .child(hint(["↵"], "save")).child(hint(["⇧", "↵"], "new line")).child(hint(["esc"], "cancel")))
+          .child(hint(["↵"], "save")).child(hint(["⇧", "↵"], "new line")).child(hint(["esc"], "cancel")).child(hint(["^q"], "vim mode")))
         .child(button("rc-cancel", "Cancel", false, () => closeOverlay(props().overlay)))
         .child(button("rc-save", this.item ? "Save" : "Add comment", true, () => this.save())));
   }

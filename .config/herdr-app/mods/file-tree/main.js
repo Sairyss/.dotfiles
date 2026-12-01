@@ -119,8 +119,8 @@ function fileIcon(path, dir, open, dark) {
   return `${ICON_DIR}/${id ?? ICONS.file}.svg`;
 }
 // Colors of the tree, in the roles of neovim's neo-tree (tokyonight): a theme token name (`ansi4`, `muted`, ...) or
-// #rrggbb. config.json's "colors" overrides any of them. directory/file: names; hidden: dotfiles; ignored: git-ignored.
-const COLORS = { directory: "ansi4", file: "muted", hidden: "dim", ignored: "dim", modified: "ansi3", staged: "ansi6", untracked: "ansi5", deleted: "ansi1", renamed: "ansi4" };
+// #rrggbb (directory is tokyonight moon's blue, which neo-tree uses; the terminal theme's ansi4 is a shade off). config.json's "colors" overrides any of them. directory/file: names; hidden: dotfiles; ignored: git-ignored.
+const COLORS = { directory: "#82aaff", file: "muted", hidden: "dim", ignored: "dim", modified: "ansi3", staged: "ansi6", untracked: "ansi5", deleted: "ansi1", renamed: "ansi4" };
 const ROLE = { D: "deleted", U: "deleted", "?": "untracked", A: "staged", C: "staged", R: "renamed" };
 // A role's color: its #rrggbb, or its theme token; a bad value in config.json falls back to the default, then to white.
 const paint = (t, colors, role) => {

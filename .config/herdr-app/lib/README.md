@@ -32,6 +32,8 @@ Libraries only define functions: no state and no host calls at load time.
 | `ui.js` | Interface pieces: key caps, the `?` help popup, panel header |
 | `keys.js` | A mod's actions and their keys, read from `keys.json` |
 | `sidebar.js` | Sidebar layout: rail detection, folding a panel to its header |
+| `input.js` | Editing a text field of ours: caret, keys, vim normal mode |
+| `textbox.js` | Drawing it: a one-line field, a wrapped multi-line box |
 | `util.js` | Small pure helpers: paths, durations, machine ids |
 | `secrets.js` | Secrets on demand (environment, keyring, login shell) |
 | `run.js` | Starting programs through `herdr-app-run`, error toasts |

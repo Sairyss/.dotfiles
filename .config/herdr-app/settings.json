@@ -3,6 +3,9 @@
   "sounds": {
     "enabled": true
   },
+  "font": "JetBrains Mono",
+  "font_size": 14,
+  "ui_font": "Adwaita Sans",
   "font_ligatures": false,
   "terminal_line_height": 1,
   "terminal_cell_width": 1,

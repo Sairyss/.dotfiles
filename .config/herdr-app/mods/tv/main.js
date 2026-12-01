@@ -40,6 +40,8 @@ import { v_flex, h_flex } from "gpui-base";
 import { exec, hc, appHome, focused, theme, settings, props, closeOverlay, notify, shared, setShared, checking } from "herdr";
 import { alpha } from "./shared-ui.js";
 import { tone } from "./shared-theme.js";
+import { LineEditor, NONE, CHANGED } from "./shared-input.js";
+import { fieldLine } from "./shared-textbox.js";
 
 // ---- Pure helpers (no host calls): template expansion, fuzzy matching, ANSI parsing ----
 
@@ -284,7 +286,7 @@ function skin(t) {
 }
 
 // ---- The mod ----
-const POPUP_H = 660, GAP = 10, ROW = 30, LINE = 17, MAX_ENTRIES = 100000, MAX_SHOWN = 2000, PREVIEW_LINES = 600;
+const POPUP_H = 880, GAP = 10, ROW = 30, LINE = 17, MAX_ENTRIES = 100000, MAX_SHOWN = 2000, PREVIEW_LINES = 600;
 const NAV = { up: -1, down: 1, "ctrl-p": -1, "ctrl-n": 1, "ctrl-k": -1, "ctrl-j": 1, pageup: -10, pagedown: 10 };
 
 // Everything a channel runs (source, preview, actions) knows it runs for the app: its scripts then talk to the app's
@@ -369,7 +371,7 @@ export default class Tv extends View {
     this.previewPx = 0; // the preview's scroll position
     // The filter is drawn here, not an Input widget: that one keeps ctrl-a, ctrl-e and the like for editing, so a
     // channel's own keys would never reach us. Every key arrives in key() instead.
-    this.query = "";
+    this.ed = new LineEditor(); // the filter: text, caret and vim normal mode (lib/input.js); this.query is its text
     this.handle = cx.focus_handle();
     this.handle.focus();
     cx.timer.after(400, () => this.handle.focus());
@@ -436,7 +438,7 @@ export default class Tv extends View {
     this.sel = 0;
     this.cache.clear();
     this.preview = { key: null, lines: null, busy: false };
-    this.query = "";
+    this.ed.reset();
     this.toTop();
     this.handle.focus();
     bump(CHANNELS, c.name);
@@ -450,7 +452,7 @@ export default class Tv extends View {
     this.loading = false;
     this.error = "";
     this.sel = 0;
-    this.query = "";
+    this.ed.reset();
     this.toTop();
     this.handle.focus();
     cx.notify();
@@ -717,6 +719,9 @@ export default class Tv extends View {
     this.schedulePreview(cx);
   }
 
+  get query() { return this.ed.text; }
+  set query(v) { this.ed.set(v); }
+
   key(e, cx) {
     const k = (e.keystroke ?? e.key ?? "").toLowerCase();
     const stop = () => (cx.stop_propagation(), cx.notify());
@@ -733,17 +738,17 @@ export default class Tv extends View {
     if (k === "home" && !this.query) return this.move(-1e9, cx), cx.stop_propagation();
     if (k === "end" && !this.query) return this.move(1e9, cx), cx.stop_propagation();
     if (k === "enter") return this.press("enter", cx), cx.stop_propagation();
-    // editing the filter (at its end; no cursor movement)
-    const m = e.modifiers ?? {};
-    if (k === "backspace") return (this.query = [...this.query].slice(0, -1).join("")), this.edited(cx), cx.stop_propagation();
-    if (k === "ctrl-backspace" || k === "ctrl-w" || k === "alt-backspace") return (this.query = this.query.replace(/\S*\s*$/, "")), this.edited(cx), cx.stop_propagation();
-    if (k === "ctrl-u") return (this.query = ""), this.edited(cx), cx.stop_propagation();
-    if (k === "ctrl-v" || k === "shift-insert" || k === "ctrl-shift-v") {
-      const text = (cx.read_from_clipboard() ?? "").split("\n")[0].replace(/\s+$/, "");
-      if (text) (this.query += text), this.edited(cx);
-      return cx.stop_propagation();
+    // Editing the filter (lib/input.js). A key a channel binds, and the list keys above, were handled before this
+    // point, so the caret and normal-mode keys never take anything from a channel. In normal mode j/k move the
+    // list, as in the pickers of neovim.
+    if (this.ed.mode === "normal" && !this.ed.pending && (e.key_char === "j" || e.key_char === "k") && !(e.modifiers?.control || e.modifiers?.alt)) {
+      return this.move(e.key_char === "j" ? 1 : -1, cx), cx.stop_propagation();
     }
-    if (e.key_char?.length >= 1 && !m.control && !m.alt && !m.platform && e.key_char >= " ") return (this.query += e.key_char), this.edited(cx), cx.stop_propagation();
+    const r = this.ed.handle(e, k, { paste: () => cx.read_from_clipboard() ?? "" });
+    if (r === NONE) return;
+    if (r === CHANGED) this.edited(cx);
+    else cx.notify();
+    cx.stop_propagation();
   }
 
   // ------------------------------------------------------------------------------------------------ rendering
@@ -935,7 +940,7 @@ export default class Tv extends View {
     }
     return v_flex().flex_none().gap(2)
       .child(h_flex().gap(4).flex_wrap().children(chips))
-      .child(div().px(4).h(18).text_size(11).text_color(t.dim).truncate().child(this.hint));
+      .child(div().px(4).h(14).text_size(11).text_color(t.dim).truncate().child(this.hint));
   }
 
   render() {
@@ -963,7 +968,7 @@ export default class Tv extends View {
       ? h_flex().gap(10).flex_1().min_h(0).child(this.channelList(t, rows)).child(this.channelPane(t, rows))
       : (portrait ? v_flex() : h_flex()).gap(GAP).flex_1().min_h(0).child(this.entryList(t, this.split(hasPreview, portrait).list)).when(hasPreview, (d) => d.child(this.previewPane(t, this.split(true, portrait).preview, portrait)));
 
-    return v_flex().id("tv").track_focus(this.handle).w_full().h(POPUP_H).bg(t.popover).text_size(13).p(18).gap(10)
+    return v_flex().id("tv").track_focus(this.handle).w_full().h(POPUP_H).bg(t.popover).text_size(13).px(18).pt(18).pb(8).gap(10)
       .on_key_down((e, cx) => this.key(e, cx))
       .child(h_flex().flex_none().gap(10).items_center().child(crumbs).child(tabs ?? div())
         // a fixed slot, so the spinner replacing the count doesn't move the source tabs next to it
@@ -973,9 +978,7 @@ export default class Tv extends View {
       .child(h_flex().flex_none().h(36).px(10).gap(8).items_center().rounded(9).border_1().border_color(t.accent).bg(t.background)
         .child(svg("mods/workspace-chrome/search.svg").size(15).text_color(t.dim))
         .child(h_flex().flex_1().min_w(0).h_full().items_center().overflow_hidden().whitespace_nowrap().text_size(12.8)
-          .when(!this.query, (d) => d.child(div().text_color(t.dim).child("Type to filter…")))
-          .when(!!this.query, (d) => d.child(div().flex_none().text_color(t.foreground).child(this.query)))
-          .child(div().flex_none().w(1.5).h(16).ml(1).bg(t.accent).loop("opacity", { from: 0.15, to: 1, period: 1100 }))))
+          .children(fieldLine(t, this.ed, { placeholder: "Type to filter…" }))))
       .child(div().id("tv-body").flex_1().min_h(0).w_full()
         .on_size_change((size, cx) => {
           const h = Math.round(size.height / settings().zoom);
