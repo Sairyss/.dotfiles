@@ -16,8 +16,6 @@
 # bb_base                  prints the Bitbucket API base URL
 # curl_auth USER TOKEN URL [ACCEPT]
 #                          GET with basic authentication over https only; prints the body, then the status code on a last line
-# strip_ctl                filter: removes control characters except tab and newline from text other people wrote (escape
-#                          sequences would move the cursor of the terminal that shows it)
 # open_url URL, copy_text TEXT
 #                          start a browser / put the text on the clipboard
 # Tokens go to curl on stdin (-K -), never on a command line.
@@ -69,7 +67,6 @@ bb_ago_def() { printf '%s' 'def epoch: if test("Z$") then sub("\\.[0-9]+"; "") |
   | if $s < 90 then "just now" elif $s < 5400 then "\(($s / 60) | round)m ago"
     elif $s < 129600 then "\(($s / 3600) | round)h ago" else "\(($s / 86400) | round)d ago" end) catch "";'; }
 
-strip_ctl() { tr -d '\000-\010\013-\037\177'; }
 
 open_url() {
   if command -v xdg-open >/dev/null 2>&1; then nohup xdg-open "$1" >/dev/null 2>&1 &

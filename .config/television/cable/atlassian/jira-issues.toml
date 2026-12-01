@@ -38,6 +38,10 @@ badges = [
 
 [preview]
 command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/jira-issues preview '{split:\\t:0}'"
+# Used only by herdr-app's tv mod: what `command` prints. The mod runs it with TV_PREVIEW_FORMAT=markdown and draws
+# the output itself (selectable text, links that open). tv does not know the key and gets the same command rendered
+# for the terminal
+format = "markdown"
 
 [ui.preview_panel]
 footer = "enter: open in browser  ^y: copy url  ^k: copy key  ^s: mine / all  ^r: reload"

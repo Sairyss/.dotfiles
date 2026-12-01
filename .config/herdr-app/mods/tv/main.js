@@ -31,13 +31,18 @@
 // naming the focused terminal. For a channel whose secrets are only here, or one that reaches other machines
 // itself (herdr-zoxide lists them all). The default is "focused".
 //
+// A channel may set `[preview] format = "markdown"` (tv ignores it; the default is "ansi"): what its preview `command`
+// prints. The command is run with TV_PREVIEW_FORMAT=<format> and its output is drawn by the app's own view for that
+// format (TEXT_FORMATS: Markdown in a TextView, selectable, links open, no wrapping to work out) instead of being parsed
+// as ANSI text. Without the variable the same command prints text for a terminal. A new format is one entry there.
+// A preview command of a channel without `format` gets TV_PREVIEW_COLS: the columns the preview pane holds, to wrap text at.
 // alt-m, the icon next to Esc and the footer chip toggle full screen (see toggleMax).
 // Open it with mod.open:tv (a channel list) or openOverlay({ mod: "tv", kind: "dialog", props: { channel: "name" } })
 // to start in one channel. Actions run with HERDR_RUN_TARGET=app and HERDR_APP_RUN_FROM=<terminal that was focused>,
 // so `herdr-run` in a channel's scripts places the command like it does from a terminal. Not supported (yet):
 // multi-select, tv's remote-control/mode keys, `become`, actions that need a tty of their own.
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex } from "gpui-base";
+import { v_flex, h_flex, TextView } from "gpui-base";
 import { exec, hc, appHome, focused, theme, settings, props, closeOverlay, openOverlay, run as runCommand, notify, shared, setShared, checking } from "herdr";
 import { alpha } from "./shared-ui.js";
 import { tone } from "./shared-theme.js";
@@ -348,6 +353,24 @@ function sourcesOf(ch) {
   return list.map((s) => (typeof s === "string" ? { name: "", run: s } : { name: s.name ?? "", run: s.run ?? s.command ?? "" })).filter((s) => s.run);
 }
 
+// How the output of a preview command is drawn, by `[preview] format`. draw(view, theme, text, height) returns the
+// element for the pane's body; failed(message) turns an error of the command into text of that format.
+const TEXT_FORMATS = {
+  // Drawn by the app's own TextView (selectable, scrolls itself). Raw HTML in it is shown as text, not rendered:
+  // descriptions are written by other people and must not load pictures or markup.
+  markdown: {
+    draw: (v, t, text, height) => div().w_full().h(height).px(14).py(8).when(v.preview.busy, (x) => x.opacity(0.45))
+      .child(TextView.markdown(`tv-fmt-${v.preview.seq}`, text).raw_html(false).selectable(true).scrollable(true).size_full()
+        .text_size(12.5).text_color(t.foreground).on_link_click((url) => v.openLink(url))),
+    // a fence longer than any run of backticks in the message (an HTTP error body may hold some), no control characters
+    failed: (message) => {
+      const text = message.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, " ");
+      const fence = "`".repeat(Math.max(3, ...(text.match(/`+/g) ?? []).map((m) => m.length + 1)));
+      return `${fence}\n${text}\n${fence}`;
+    },
+  },
+};
+
 export default class Tv extends View {
   init(p, cx) {
     this.opts = props() ?? p ?? {};
@@ -371,6 +394,8 @@ export default class Tv extends View {
     this.sel = 0;
     this.hint = "";
     this.bodyH = 400; // the list area's height in px, measured by render()
+    this.bodyW = 0; // and its width (0 until measured)
+    this.fmtSeq = 0; // numbers the previews drawn by a TEXT_FORMATS view: a new id per entry, so each starts at the top
     this.preview = { key: null, lines: null, busy: false };
     this.cache = new Map();
     this.token = 0; // source runs
@@ -638,16 +663,21 @@ export default class Tv extends View {
   // ------------------------------------------------------------------------------------------------ preview
   schedulePreview(cx) {
     if (this.closed) return;
-    const cmd = this.ch?.def.preview?.command;
+    // With `[preview] format = "markdown"` (tv ignores it) `command` is asked for that format (TEXT_FORMATS draws it
+    // here); else it prints ANSI text. A format that is not known is ANSI.
+    const pv = this.ch?.def.preview;
+    const format = Object.hasOwn(TEXT_FORMATS, pv?.format) ? pv.format : null;
+    const cmd = pv?.command;
     const entry = this.current();
     const mine = ++this.ptoken;
     if (!cmd || !entry) {
       this.preview = { key: null, lines: null, busy: false };
       return;
     }
-    const key = `${this.srcIdx}\u0000${entry.raw}`;
+    const cols = format ? 0 : this.previewCols();
+    const key = `${this.srcIdx}\u0000${cols}\u0000${entry.raw}`;
     if (this.cache.has(key)) {
-      this.preview = { key, lines: this.cache.get(key), busy: false };
+      this.preview = { key, ...this.cache.get(key), busy: false };
       this.previewTo(entry);
       cx.notify();
       return;
@@ -658,18 +688,32 @@ export default class Tv extends View {
       if (mine !== this.ptoken) return;
       let r;
       try {
-        r = await sh(expand(Array.isArray(cmd) ? cmd[0] : cmd, entry.raw), this.cwd(), 15000, this.was, this.hostOnly());
+        r = await sh(`${format ? `export TV_PREVIEW_FORMAT=${format}; ` : ""}${cols ? `export TV_PREVIEW_COLS=${cols}; ` : ""}${expand(Array.isArray(cmd) ? cmd[0] : cmd, entry.raw)}`, this.cwd(), 15000, this.was, this.hostOnly());
       } catch (err) {
         r = { code: 1, stdout: "", stderr: String(err) };
       }
       if (mine !== this.ptoken) return;
-      const lines = parseAnsi(r.stdout || r.stderr, PREVIEW_LINES);
+      // a failed command shows its error as a code block
+      const shown = format
+        ? { lines: [], format, text: r.stdout.trim() ? r.stdout : TEXT_FORMATS[format].failed((r.stderr || `exited with ${r.code}`).trim()), seq: ++this.fmtSeq }
+        : { lines: parseAnsi(r.stdout || r.stderr, PREVIEW_LINES), format: null, text: null };
       if (this.cache.size > 200) this.cache.clear();
-      this.cache.set(key, lines);
-      this.preview = { key, lines, busy: false };
+      // a failed command (a network or login error) is shown, but asked again next time
+      if (r.code === 0 || r.stdout.trim()) this.cache.set(key, shown);
+      this.preview = { key, ...shown, busy: false };
       this.previewTo(entry);
       cx.notify();
     });
+  }
+
+  // How many monospace columns the preview pane holds (0: not measured yet), for TV_PREVIEW_COLS: a preview that
+  // wraps its text (markdown) fits the pane, whose lines are not wrapped. A character is taken as 8px wide at the
+  // preview's 13px, a little more than usual, so a line is never cut at the edge.
+  previewCols() {
+    if (!this.bodyW) return 0;
+    const pct = this.ch?.def.ui?.preview_panel?.size ?? 50;
+    const w = this.ch?.def.ui?.layout === "portrait" ? this.bodyW : (this.bodyW * pct) / 100 - GAP / 2;
+    return Math.max(30, Math.floor((w - 30) / 8));
   }
 
   // scrolls the preview to the line of preview.offset (a template giving a 1-based line), else to the top
@@ -931,6 +975,12 @@ export default class Tv extends View {
       })));
   }
 
+  // A link in a preview (see TEXT_FORMATS): only web addresses, in the browser of this computer
+  openLink(url) {
+    if (!/^https?:\/\//i.test(url)) return;
+    exec("sh", ["-c", 'if command -v xdg-open >/dev/null 2>&1; then nohup xdg-open "$1" >/dev/null 2>&1 & elif command -v open >/dev/null 2>&1; then open "$1" >/dev/null 2>&1 & fi', "sh", url]).catch(() => {});
+  }
+
   previewPane(t, height, portrait) {
     const def = this.ch.def, e = this.current();
     const pct = def.ui?.preview_panel?.size ?? 50;
@@ -940,14 +990,17 @@ export default class Tv extends View {
     const HEAD = 32;
     // the panel has a 1px border all round; the header is a fixed height so the lines below it can be exact
     const bodyH = Math.max(0, height - 2 - (header ? HEAD : 0));
-    const body = this.preview.lines === null
+    const format = this.preview.format ?? null;
+    const body = format !== null
+      ? TEXT_FORMATS[format].draw(this, t, this.preview.text, bodyH)
+      : this.preview.lines === null
       ? div().p(14).text_size(12).text_color(t.dim).child(this.preview.busy ? "Loading…" : "")
       : div().w_full().h(bodyH).when(this.preview.busy, (x) => x.opacity(0.45)).child(this.windowed(t, "tv-preview", "previewPx", lines.length, bodyH, LINE, (i) =>
         h_flex().h(LINE).flex_none().px(14).overflow_hidden().whitespace_nowrap()
           .children(lines[i].map((s) => div().flex_none().text_color(this.color(t, s.fg, t.foreground)).when(!!s.bg, (x) => x.bg(this.color(t, s.bg))).when(s.bold, (x) => x.font_bold()).when(s.dim, (x) => x.opacity(0.6)).child(s.text)))));
     return (portrait ? v_flex().w_full() : v_flex().w(`${pct}%`)).h(height).flex_none().min_w(0).rounded(9).border_1().border_color(t.border).bg(t.background).overflow_hidden()
       .when(!!header, (d) => d.child(h_flex().h(HEAD).flex_none().px(14).items_center().text_size(11.5).font_semibold().text_color(t.muted).truncate().border_b(1).border_color(t.border).child(header)))
-      .child(div().w_full().when(!!mono, (d) => d.font_family(mono)).text_size(PREVIEW_FONT).child(body));
+      .child(div().w_full().when(!!mono && format === null, (d) => d.font_family(mono)).text_size(PREVIEW_FONT).child(body));
   }
 
   chip(t, label, key, hint, onClick) {
@@ -1025,7 +1078,8 @@ export default class Tv extends View {
           .children(fieldLine(t, this.ed, { placeholder: "Type to filter…" }))))
       .child(div().id("tv-body").flex_1().min_h(0).w_full()
         .on_size_change((size, cx) => {
-          const h = Math.round(size.height / settings().zoom);
+          const h = Math.round(size.height / settings().zoom), w = Math.round(size.width / settings().zoom);
+          this.bodyW = w;
           if (h !== this.bodyH) (this.bodyH = h), cx.notify();
         })
         .child(body.size_full()))

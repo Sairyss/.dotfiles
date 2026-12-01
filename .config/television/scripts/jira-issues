@@ -4,14 +4,16 @@
 # done; `all` is everybody's issues updated in the last JIRA_ALL_DAYS days (default 30; a search without a
 # restriction is refused by Jira), limited to JIRA_PROJECT (a key, optional). `list` prints tab-separated: key, url,
 # status category word (new, indeterminate, done), summary, status name, assignee (all mode only), issue type, age,
-# a one-line label. `preview` shows the fields and the description as plain text. Read-only.
+# a one-line label. `preview` shows the fields and the description, written as markdown (the description is converted from Jira's
+# document format) and rendered by render_markdown (lib/preview.sh: for a terminal, or left as markdown for herdr-app's tv mod). Read-only.
 # Settings: JIRA_URL (site, e.g. https://example.atlassian.net), ATLASSIAN_EMAIL (the same account email as for Bitbucket) and JIRA_TOKEN
 # (an Atlassian API token), each from the environment, else from `secret-get NAME` (see lib/atlassian.sh). The
 # token is sent to JIRA_URL only (over https).
-# Needs curl, jq, and xdg-open or open (open), wl-copy, xclip or pbcopy (copy). Shared code: lib/atlassian.sh.
+# Needs curl, jq, and xdg-open or open (open), wl-copy, xclip or pbcopy (copy). Shared code: lib/atlassian.sh, lib/preview.sh.
 set -euo pipefail
 
 source "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/lib/atlassian.sh"
+source "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/lib/preview.sh"
 
 usage() { echo "usage: jira-issues list [mine|all] | preview <key> | open <url> | copy <text>" >&2; exit 2; }
 
@@ -64,24 +66,71 @@ list() {
       | @tsv'
 }
 
+# adf_markdown: an issue (JSON) on stdin -> its description (Atlassian document format, a tree) as markdown. Text is
+# escaped (md_esc and the other md_ definitions of lib/preview.sh), so what a person typed shows as typed.
+adf_markdown() {
+  jq -r "$(md_jq_defs)"'
+    # a mark around text: spaces at the edges go outside it, markdown does not take "** bold **"
+    def wrap($o; $t): ($t | capture("^(?<l>\\s*)(?<b>.*?)(?<r>\\s*)$"; "s")) as $c
+      | if $c.b == "" then $t else $c.l + $o + $c.b + $o + $c.r end;
+    def mark($m; $t): if $m.type == "strong" then wrap("**"; $t) elif $m.type == "em" then wrap("*"; $t)
+      elif $m.type == "strike" then wrap("~~"; $t)
+      elif $m.type == "link" then "[" + $t + "](" + (($m.attrs.href // "") | md_href) + ")" else $t end;
+    def inline: if .type == "text" then . as $n | ($n.marks // []) as $ms
+        | (if any($ms[]; .type == "code") then ($n.text | md_code) else ($n.text | md_esc) end) as $base
+        | reduce ($ms[] | select(.type != "code")) as $m ($base; mark($m; .))
+      elif .type == "hardBreak" then "  \n"
+      elif .type == "mention" then ((.attrs.text // "@someone") | md_esc)
+      elif .type == "emoji" then ((.attrs.text // .attrs.shortName // "") | md_esc)
+      elif .type == "inlineCard" then (.attrs.url // "") as $u | "[" + ($u | md_esc) + "](" + ($u | md_href) + ")"
+      elif .type == "status" then "\\[" + ((.attrs.text // "") | md_esc) + "\\]"
+      else ((.content // []) | map(inline) | join("")) end;
+    def inlines: (.content // []) | map(inline) | join("");
+    # the first line as it is, the others moved in by $p
+    def hang($p): split("\n") | .[0] + (.[1:] | map("\n" + (if . == "" then "" else $p + . end)) | join(""));
+    def prefixed($p): split("\n") | map($p + .) | join("\n");
+    def blk:
+      def blocks: (.content // []) | map(blk) | join("\n\n");
+      # the blocks of a list item: a nested list directly below the text, other blocks as paragraphs
+      def item: (.content // []) as $c | reduce range(0; $c | length) as $i ("";
+        . + (if $i == 0 then "" elif ($c[$i].type | IN("bulletList", "orderedList", "taskList")) then "\n" else "\n\n" end) + ($c[$i] | blk));
+      if .type == "paragraph" then inlines
+      elif .type == "heading" then ([range(.attrs.level // 1) | "#"] | join("")) + " " + inlines
+      elif .type == "codeBlock" then ((.content // []) | map(.text // "") | join("")) as $t | md_fence($t) as $f
+        | $f + ((.attrs.language // "") | gsub("[^A-Za-z0-9_+#.-]"; "")) + "\n" + $t + "\n" + $f
+      elif .type == "bulletList" then ((.content // []) | map("- " + (item | hang("  "))) | join("\n"))
+      elif .type == "orderedList" then ((.content // []) | to_entries | map("\(.key + 1). " + (.value | item | hang("   "))) | join("\n"))
+      elif .type == "taskList" then ((.content // []) | map("- [" + (if .attrs.state == "DONE" then "x" else " " end) + "] " + inlines) | join("\n"))
+      elif .type == "decisionList" then ((.content // []) | map("- " + inlines) | join("\n"))
+      elif .type == "listItem" then item
+      elif .type == "tableCell" or .type == "tableHeader" then blocks
+      elif .type == "blockquote" or .type == "panel" then (blocks | prefixed("> "))
+      elif .type == "rule" then "---"
+      elif .type == "table" then (.content // []) as $rows
+        | if ($rows | length) == 0 then "" else
+            ($rows | map("| " + ((.content // []) | map(blocks | gsub("\n+"; " ")) | join(" | ")) + " |")) as $lines
+            | (($rows[0].content // []) | length) as $n
+            | ($lines[0:1] + ["|" + ([range($n) | " --- |"] | join(""))] + $lines[1:]) | join("\n") end
+      elif .type == "mediaSingle" or .type == "mediaGroup" then "[attachment]"
+      else blocks end;
+    (.fields.description | if type == "object" then . else {} end) | blk'
+}
+
+# preview KEY: the issue as markdown (render_markdown makes it text for a terminal, or leaves it to the app)
 preview() {
-  local issue
+  local issue desc
   load
   issue=$(api "/rest/api/3/issue/$1?fields=summary,status,assignee,reporter,issuetype,priority,labels,updated,description")
-  jq -r 'def c: gsub("[\u0001-\u001f\u007f]"; " ");
-    "\u001b[1m\(.key)  \(.fields.summary | c)\u001b[0m\n\(.fields.issuetype.name // "" | c)  \(.fields.status.name // "" | c)  \(.fields.priority.name // "" | c)\nassignee: \(.fields.assignee.displayName // "none" | c)   reporter: \(.fields.reporter.displayName // "?" | c)\(if (.fields.labels // []) | length > 0 then "\nlabels: \(.fields.labels | join(", ") | c)" else "" end)\n"' <<<"$issue"
-  # the description is Atlassian document format (a tree): its text nodes, one line per paragraph or list item
-  jq -r 'def txt: if type == "object" then (if .type == "text" then .text elif .type == "hardBreak" then "\n" else ((.content // []) | map(txt) | join("")) end) else "" end;
-         def block: if .type == "paragraph" or .type == "heading" or .type == "codeBlock" then txt
-           elif .type == "bulletList" or .type == "orderedList" then ((.content // []) | map("- " + (block)) | join("\n"))
-           elif .type == "listItem" then ((.content // []) | map(block) | join(" "))
-           else txt end;
-         (.fields.description // {}) | (.content // []) | map(block) | join("\n\n")' <<<"$issue" | strip_ctl | head -n 80
+  # text written by others is shown as text: control characters become spaces and markdown characters are escaped
+  jq -r "$(md_jq_defs)"'
+    "## \(.key)  \(.fields.summary | md_esc)\n\n\(.fields.issuetype.name // "" | md_esc) · **\(.fields.status.name // "" | md_esc)** · \(.fields.priority.name // "" | md_esc)\n\nAssignee: \(.fields.assignee.displayName // "none" | md_esc) · Reporter: \(.fields.reporter.displayName // "?" | md_esc)\(if (.fields.labels // []) | length > 0 then "\n\nLabels: \(.fields.labels | join(", ") | md_esc)" else "" end)"' <<<"$issue"
+  desc=$(adf_markdown <<<"$issue" | strip_ctl | md_limit 20000)
+  printf '\n\n---\n\n%s\n' "${desc:-_No description_}"
 }
 
 case ${1:-} in
   list)    case ${2:-mine} in mine|all) list "${2:-mine}" ;; *) echo "jira-issues: unknown scope: $2" >&2; exit 2 ;; esac ;;
-  preview) [[ $# -ge 2 && $2 =~ ^[A-Za-z][A-Za-z0-9_]*-[0-9]+$ ]] || usage; preview "$2" ;;
+  preview) [[ $# -ge 2 && $2 =~ ^[A-Za-z][A-Za-z0-9_]*-[0-9]+$ ]] || usage; preview "$2" | render_markdown ;;
   open)    [[ $# -ge 2 ]] || usage; open_url "$2" ;;
   copy)    [[ $# -ge 2 ]] || usage; copy_text "$2" ;;
   *) usage ;;

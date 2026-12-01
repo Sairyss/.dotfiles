@@ -30,6 +30,26 @@ open a pull request unless asked.
 - Say which tools a script needs (`requirements` in a channel, a comment in a
   script). Don't assume GNU-only behaviour when a portable form is as easy.
 
+## Prefer clean, generic APIs
+
+When two parts have to work together (a channel and the tv mod of the app, a
+script and a mod), design a small interface that any of them can use, not a
+special case for the one in front of you.
+
+- The producer says what it is, the consumer decides what to do with it. A
+  channel declares `[preview] format = "markdown"`; the mod picks the renderer.
+  Neither names the other's commands, scripts or channels.
+- One command, one code path. Let the same command serve every consumer (it
+  learns what is wanted from a variable such as `TV_PREVIEW_FORMAT`) instead of
+  a second command or subcommand per consumer.
+- Unknown or missing values fall back to the old behaviour, so the plain tool
+  (`tv`, a terminal) keeps working. A new case is one more entry in a table,
+  not a new key.
+- Shared logic goes in a library; document the contract (key, variable,
+  default) where it is defined and in the README of the consumer.
+- Before adding a one-off key, flag or subcommand, ask whether a second channel
+  or mod would need the same thing. If so, make it generic first.
+
 ## Shell scripts
 
 - `#!/usr/bin/env bash`, `set -euo pipefail`, and a usage line at the top.

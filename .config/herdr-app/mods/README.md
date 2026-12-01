@@ -73,10 +73,22 @@ resized, so the popup is closed and opened again; the channel, source, filter
 and selected entry are kept, so the results are the same. A channel that binds
 `alt-m` keeps its own action.
 
+`[preview] format = "markdown"` is ours, `tv` ignores it (the default is
+`"ansi"`): what the channel's preview `command` prints. The command is run with
+`TV_PREVIEW_FORMAT=<format>` and the app draws the output with its own view for
+that format instead of parsing ANSI text: Markdown goes to a `TextView`
+(selectable, links open in the browser, scrolls by itself; raw HTML is shown as
+text). Another format is one entry of `TEXT_FORMATS` in `mods/tv/main.js`.
+Without the variable the same command prints text for the terminal `tv`:
+scripts pipe their Markdown through `render_markdown` (`lib/atlassian.sh`),
+which does either.
+
 What it reads from a channel: `source.command` (one command, a list, or
 `{ name, run }` entries; `ctrl-s` or the tabs switch between them),
 `source.display`, `source.output`, `source.no_sort`, `source.entry_delimiter`,
-`preview.command` (ANSI colours are kept), `ui.layout`,
+`preview.command` (ANSI colours are kept; for a channel without `format` it
+gets `TV_PREVIEW_COLS`, the columns the preview pane holds, to wrap text at), `preview.format`,
+`ui.layout`,
 `ui.preview_panel.size` and `.header`, `[keybindings]` and `[actions.*]` with
 `mode = "execute"` (closes, then runs) or `"fork"` (runs, then reloads the
 list). The footer lists the channel's keys as chips; hover one for the
@@ -259,22 +271,26 @@ copy), so it is the text as the terminal shows it.
 
 ### From neovim
 
-`<leader>ac` (normal or visual mode) opens a small floating window for a
-comment (several lines: Enter is a new line, `Ctrl-s` adds, `Esc` cancels) on
-the selected lines or the cursor's line; `<leader>ao` shows and hides the
-panel. The agent gets a reference, not the code:
-`@herdr-app/README.md#L10-12`, relative to neovim's working directory when the
-file is inside it. The panel card shows the code instead, highlighted and
-read-only, under the file and lines. The keys and the code are in
-`nvim/lua/plugins/herdr/app-review.lua` (loaded only inside the app, by
-`config/options.lua`).
+`<leader>ac` (normal or visual mode) opens a small floating window for a comment
+(several lines: Enter is a new line, `Ctrl-s` adds, `Esc` cancels) on the
+selected lines or the cursor's line; `<leader>as` does the same but pastes the
+comment (its reference, then the comment after `>`) straight into an agent's
+prompt, without the panel and without pressing Enter, then goes to that agent
+(the agent in neovim's tab, else the only agent in its space, else the one you
+pick from a list of the space's agents; on failure you get the error and the
+comment is not kept); `<leader>ao` shows and hides the panel. The agent gets a
+reference, not the code: `@herdr-app/README.md#L10-12`, relative to neovim's
+working directory when the file is inside it. The panel card shows the code
+instead, highlighted and read-only, under the file and lines. The keys and the
+code are in `nvim/lua/plugins/herdr/app-review.lua` (loaded only inside the app,
+by `config/options.lua`).
 
 The hand-over is a file in `~/.config/herdr-app/data/review-inbox/`, then
-`herdr-app do review.inbox` (after `layout.show` for the panel). The panel
-reads that folder when it starts too, so a comment made while it was hidden is
-not lost. Works for a neovim running in the app on this computer. The code in
-the card is the buffer as it was when you commented; the agent reads the file
-as it is on disk. The panel's language comes from the file's extension.
+`herdr-app do review.inbox` (after `layout.show` for the panel). The panel reads
+that folder when it starts too, so a comment made while it was hidden is not
+lost. Works for a neovim running in the app on this computer. The code in the
+card is the buffer as it was when you commented; the agent reads the file as it
+is on disk. The panel's language comes from the file's extension.
 
 Not done: paste to agents on other machines; going to a file in a neovim on
 another machine.
