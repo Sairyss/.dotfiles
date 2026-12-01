@@ -285,7 +285,11 @@ with ThreadPoolExecutor(8) as ex:
         if name in SHELLS and f.get("job"):  # the jobs mod lists it as working: busy, not at a prompt
             name += "-job"
         elif name in SHELLS and "-c" in f.get("argv", []):  # a wrapper (sh -c ...) is not a prompt
-            name += "-c"
+            # one this script started in a new tab: `bash -c <wrapper> herdr-app-run <command> ...` runs the command as
+            # a child, so the command is the program (--reuse finds it); any other wrapper stays "<shell>-c"
+            av = f.get("argv", [])
+            k = av.index("herdr-app-run") if "herdr-app-run" in av else -1
+            name = av[k + 1] if 0 <= k < len(av) - 1 and av[k + 1].strip() else name + "-c"
         elif name in SHELLS and info[a].get("agent") not in SHELLS | {None}:  # hc ls knows an agent the process list doesn'"'"'t
             name = info[a]["agent"]
         info[a] = {**info[a], "agent": name, "cwd": f.get("cwd") or info[a].get("cwd")}

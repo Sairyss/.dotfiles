@@ -541,9 +541,18 @@ export default class Agents extends View {
             .child(
               div()
                 .id("ag-sort")
+                .flex_none()
+                .w(22)
+                .h(20)
+                .rounded(5)
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
                 .text_size(11)
                 .text_color(t.dim)
-                .hover((s) => s.text_color(t.foreground))
+                // raised: the header around it already takes the hover colour
+                .hover((s) => s.bg(t.raised).text_color(t.foreground))
                 .on_click(() => openOverlay({ mod: "agents-tree", kind: "popup", width: 200, height: 140, props: { sortMenu: true } }))
                 .tooltip(`Sort agents: ${sort.label}`)
                 .child(svg(`mods/workspace-chrome/${sort.icon}.svg`).size(14)),

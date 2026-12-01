@@ -68,8 +68,8 @@ split_vertical = "prefix+|"
 settings = "prefix+shift+s"
 edit_scrollback = "prefix+shift+e" # default prefix+e
 # open_notification_target = "prefix+o" # jump to the agent that finished / needs attention
-next_agent = "alt+u"
-previous_agent = "alt+i"
+next_agent = "alt+i"
+previous_agent = "alt+u"
 
 [keys.indexed]
 tabs = "ctrl" # ctrl+1..9 jump to the n-th tab

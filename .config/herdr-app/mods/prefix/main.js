@@ -20,7 +20,9 @@ import { tone } from "./shared-theme.js";
 // logic lives in bin/herdr-app-run (appRun, lib/run.js). While this popup has the keyboard the app reports no
 // focused terminal, so the one that was focused before it opened is passed with --from. Works on remote
 // machines' terminals too. (HERDR_APP_RUN_DEBUG=1 traces every run in herdr-run.log.)
+// `flags`: herdr-app-run options before the command, e.g. ["--reuse"] to jump to one that already runs there.
 const app = (name, ...argv) => ["run", { name, argv }];
+const appWith = (flags, name, ...argv) => ["run", { name, argv, flags }];
 
 // Runs a program in a popup over the current tab (like the old TUI's). It closes when the program exits.
 // "dialog": a modal dialog over a hidden terminal: appears at once and takes the keyboard (as in the
@@ -85,11 +87,12 @@ const ACTIONS = {
   settings: ["app.settings"],
   help: ["app.help"],
   // programs (were herdr-run / tv popups in the TUI config)
-  yazi: app("yazi", "yazi"),
-  nvim: app("nvim", "nvim", "."),
+  yazi: appWith(["--reuse"], "yazi", "yazi"),
+  // --reuse: one already open in this directory (of the focused space) is shown instead of starting another
+  nvim: appWith(["--reuse"], "nvim", "nvim", "."),
   // The regular Claude Code CLI in a new tab (a terminal also works on remote machines).
   claude: app("claude", "claude", "--permission-mode", "auto"),
-  btop: app("btop", "btop"),
+  btop: appWith(["--reuse"], "btop", "btop"),
   lazygit: popup("lazygit", "env", "LAZYGIT_POPUP=1", "lazygit"),
   // television channels, natively (mods/tv): tv lists them; "prefix.tv:<channel>" starts in one channel
   tv: ["tv", {}],
@@ -337,7 +340,7 @@ export default class Prefix extends View {
     }
     if (name === "run") {
       closeOverlay(overlay);
-      appRun(["--from", f.terminal ?? "", "--", ...extra.argv], { failTitle: `${extra.name} failed to start` });
+      appRun(["--from", f.terminal ?? "", ...(extra.flags ?? []), "--", ...extra.argv], { failTitle: `${extra.name} failed to start` });
       return;
     }
     if (name === "file-tree.focus") {

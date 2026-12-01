@@ -29,9 +29,13 @@ Every open neovim shows in the right panel (`rightbar`), at the top
 and, on the right, the machine (for a connected one) and the number of buffers
 with unsaved changes. Click a row to go to its terminal.
 
-Keys: `alt-u` / `alt-shift-u` go to the next / previous neovim in the list
-(`nvim.next`, `nvim.prev` in `keys.json`), wrapping around; `alt-i` /
-`alt-shift-i` do the same for agents.
+The button in the header (as the agents' sort button) groups the list by
+machine, by space or not at all; the choice is remembered. A single group gets
+no header.
+
+Keys: `alt-,` / `alt-m` go to the next / previous neovim in the list
+(`nvim.next`, `nvim.prev` in `keys.json`), wrapping around; `alt-i` / `alt-u`
+do the same for agents.
 
 The app cannot see inside an nvim terminal buffer, so the claude running in
 claudecode.nvim is reported through the same labels (`nvim.claude`, the state
