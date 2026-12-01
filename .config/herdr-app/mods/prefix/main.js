@@ -78,6 +78,8 @@ const ACTIONS = {
   "file-tree-focus": ["file-tree.focus"],
   // tabs, spaces, app
   "tab-new": ["tab.new"],
+  // the first idle terminal of the space (a new tab when every one is busy)
+  "terminal-idle": ["run", { name: "idle", argv: [], flags: ["--idle"] }],
   "tab-close": ["tab.close", (f) => ({ id: f.tab })],
   "tab-rename": ["tab.rename", (f) => ({ id: f.tab })],
   "space-new": ["space.new"],

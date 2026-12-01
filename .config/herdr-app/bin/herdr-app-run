@@ -12,6 +12,8 @@
 #              in the focused terminal if it is there and idle; else in a space that has a terminal exactly there
 #              (an idle one runs the command, a busy one gets a new tab); else in a new space
 #   --work-dir DIR  like --workspace for DIR. Without a command it only goes there
+#   --idle     no command: go to the first idle terminal (a shell at its prompt) of the focused space, else open
+#              a new tab. Stays put when the focused terminal is idle
 #   --here     run in this very terminal (e.g. in a popup)
 #   --job      shortcut: --tab --linger default (HERDR_RUN_LINGER, else 1m)
 #   --background, --bg  start it without taking you there (no focus change). Not with --here/--split
@@ -85,6 +87,7 @@ while (($#)); do
     --workspace) set_mode workspace --workspace ;;
     --work-dir) (($# > 1)) || fail "--work-dir needs a directory" 2; set_mode workdir --work-dir; workdir=$2; shift ;;
     --here) set_mode here --here ;;
+    --idle) set_mode idle --idle ;;
     --background|--bg) bg=1 ;;
     --from) (($# > 1)) || fail "--from needs a terminal" 2; from=$2; shift ;;
     --cwd) (($# > 1)) || fail "--cwd needs a directory" 2; opt_cwd=$2; shift ;;
@@ -124,7 +127,8 @@ if [[ -n $edit_file ]]; then
   fi
   mode=tab reuse=
 fi
-[[ -n $cmd || $mode == workdir || $mode == workspace ]] || fail "no command given (see --help)" 2
+[[ $mode != idle || -z $cmd ]] || fail "--idle takes no command" 2
+[[ -n $cmd || $mode == workdir || $mode == workspace || $mode == idle ]] || fail "no command given (see --help)" 2
 [[ -z $edit_line || -n $edit_file ]] || fail "--line only works with --edit" 2
 [[ $linger != default || ${HERDR_RUN_LINGER:-1m} =~ ^[0-9]+[smhd]?$ ]] ||
   fail "bad linger duration: $HERDR_RUN_LINGER (check HERDR_RUN_LINGER)" 2
@@ -508,6 +512,16 @@ if [[ -n $reuse && -n $cmd && ( -z $mode || $mode == tab ) ]]; then
 fi
 
 case ${mode:-default} in
+  idle)
+    # the focused terminal first, then the others of its space in the order the app lists them; a remote
+    # terminal's program is not known, so it never counts
+    for i in "$fi" "${!T_ID[@]}"; do
+      ((i >= 0)) && [[ ${T_SPACE[i]} == "$f_space" && ${T_REMOTE[i]} == 0 ]] && is_shell "${T_PROG[i]}" || continue
+      ((i == fi)) || go_to "$i"
+      exit 0
+    done
+    new_tab "$f_space" "$f_cwd"
+    ;;
   default) default_in_focus "$opt_cwd" ;;
   tab) new_tab "$f_space" "${opt_cwd:-$f_cwd}" ;;
   split)

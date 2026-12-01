@@ -272,6 +272,11 @@ export default class FileTree extends View {
   current(ctx) { return this.ctx === ctx; }
 
   sync(cx) {
+    // An overlay (the prefix popup, tv, ...) holds the keyboard: focused() names no pane and no folder, and the
+    // fallback (the space's folder, which differs from the pane's folder when that is a subfolder) would reset
+    // the tree to another root and back. Keep what is shown. A popup terminal has a folder, so it still follows.
+    const f = focused();
+    if (this.root && !f?.pane && !f?.cwd) return;
     const w = this.wanted();
     this.terminal = w.terminal;
     if (w.cwd === undefined && w.root === undefined) return;

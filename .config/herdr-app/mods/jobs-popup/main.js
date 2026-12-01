@@ -205,6 +205,10 @@ export default class JobsPopup extends View {
       this.open.add(k);
       // the scroll handles of the card's two blocks: created here, in an event, never in render()
       for (const id of [`jobc-${k}`, `jobo-${k}`]) this.blockScroll[id] ??= ScrollHandle.new();
+      // bring the whole opened card into view: the request runs after the next layout, so it sees the card's new height
+      // (by key, not this.sel: the chevron opens a card without choosing it)
+      const i = this.items().findIndex((x) => this.key(x) === k);
+      if (i >= 0) this.scroll.scroll_to_item(i);
     }
     this.sig = null;
   }
