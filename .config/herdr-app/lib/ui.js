@@ -5,8 +5,8 @@
 
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { theme, settings, props, closeOverlay } from "herdr";
-import { PANEL_HEAD, ROW_RADIUS } from "./shared-theme.js";
+import { settings, props, closeOverlay } from "herdr";
+import { PANEL_HEAD, ROW_RADIUS, panelTheme as theme } from "./shared-theme.js";
 
 // A theme color (#rrggbb) at some opacity, for a tint behind a row.
 export const alpha = (c, a) => (/^#[0-9a-f]{6}/i.test(c ?? "") ? c.slice(0, 7) + Math.round(a * 255).toString(16).padStart(2, "0") : c);

@@ -3,7 +3,8 @@
 // be edited; the layout's sidebar-footer block (in `rightbar`) must use this one.
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { theme, run, updates, layout, window } from "herdr";
+import { run, updates, layout, window } from "herdr";
+import { panelTheme as theme } from "./shared-theme.js";
 import { isNarrow } from "./shared-sidebar.js";
 
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];

@@ -6,7 +6,8 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, nextCommand, openOverlay, closeOverlay, props, window, layout } from "herdr";
+import { agents, terminals, panes, focused, spaces, run, shared, setShared, setAgentOrder, nextCommand, openOverlay, closeOverlay, props, window, layout } from "herdr";
+import { panelTheme as theme } from "./shared-theme.js";
 import { findBlock as find, isNarrow, collapsiblePanel } from "./shared-sidebar.js";
 import { PANEL_HEAD as HEAD } from "./shared-theme.js";
 

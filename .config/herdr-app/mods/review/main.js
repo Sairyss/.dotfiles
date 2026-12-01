@@ -24,7 +24,8 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea, Editor, EditorState, ScrollHandle } from "gpui-base";
 import { helpDialog, keycap, iconButton, chromeIcon } from "./shared-ui.js";
-import { focused, theme, settings, shared, setShared, props, run, hc, exec, home, appHome, readTextFile, writeTextFile, checking, agents, panes, spaces, nextCommand, openOverlay, closeOverlay, notify } from "herdr";
+import { focused, settings, shared, setShared, props, run, hc, exec, home, appHome, readTextFile, writeTextFile, checking, agents, panes, spaces, nextCommand, openOverlay, closeOverlay, notify } from "herdr";
+import { panelTheme as theme } from "./shared-theme.js";
 
 // ---- Shared state -----------------------------------------------------------------------------------------
 

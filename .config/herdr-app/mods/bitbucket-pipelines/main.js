@@ -15,7 +15,8 @@
 // Props (on the layout block): block, the block's id, so it grows and shrinks with its list.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { theme, props, exec, run, shared, setShared, window as appWindow } from "herdr";
+import { props, exec, run, shared, setShared, window as appWindow } from "herdr";
+import { panelTheme as theme } from "./shared-theme.js";
 import { secretValues } from "./shared-secrets.js";
 import { ago } from "./shared-util.js";
 import { PANEL_HEAD as HEAD } from "./shared-theme.js";

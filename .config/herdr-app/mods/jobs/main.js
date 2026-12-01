@@ -10,7 +10,8 @@
 import { panelHeader } from "./shared-ui.js";
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { theme, props, terminals, focused, hc, run, shared, setShared, window as appWindow } from "herdr";
+import { props, terminals, focused, hc, run, shared, setShared, window as appWindow } from "herdr";
+import { panelTheme as theme } from "./shared-theme.js";
 import { qualify, dur, nowSec as now } from "./shared-util.js";
 import { PANEL_HEAD as HEAD } from "./shared-theme.js";
 

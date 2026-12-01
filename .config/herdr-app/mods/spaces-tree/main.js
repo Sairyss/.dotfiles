@@ -12,7 +12,8 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { spaces, machines, panes, terminals, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout } from "herdr";
+import { spaces, machines, panes, terminals, run, openOverlay, exec, hc, shared, setShared, watchFolder, window, layout } from "herdr";
+import { panelTheme as theme } from "./shared-theme.js";
 import { isNarrow, collapsiblePanel } from "./shared-sidebar.js";
 import { qualify, baseName as base } from "./shared-util.js";
 import { PANEL_HEAD as HEAD } from "./shared-theme.js";

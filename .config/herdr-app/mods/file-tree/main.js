@@ -17,15 +17,16 @@
 // moves when that file (or the nvim) changes (seen as soon as the app reports the label), so the tree stays free to browse in between.
 // Focus: `prefix e` (mods/prefix) gives the tree the keyboard; Esc (with nothing to clear) gives it back to the
 // terminal that had it, like the review panel does.
-// config.json (next to this file, read at start): { "highlights": true | false } turns the Claude highlights on or off
-// (default off). Off, the activity file is not read at all; the hook may still write it, and sending a file to
-// Claude (a) is not affected.
+// config.json (next to this file, read at start): { "highlights": true | false, "colors": { ... } }.
+// highlights: the Claude highlights (default off; off, the activity file is not read at all, the hook may still
+// write it, and sending a file to Claude (a) is not affected). colors: recolors names and git status, see COLORS.
 // Props (on the layout block): none.
 import { View, div, svg, image } from "gpui-kit";
 import { Keymap } from "./shared-keys.js";
 import { alpha, helpDialog } from "./shared-ui.js";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list, VirtualListScrollHandle } from "gpui-base";
-import { spaces, panes, agents, terminals, focused, exec, nextCommand, readTextFile, watchFolder, theme, settings, appHome, notify, run, home, shared, props, openOverlay, closeOverlay } from "herdr";
+import { spaces, panes, agents, terminals, focused, exec, nextCommand, readTextFile, watchFolder, settings, appHome, notify, run, home, shared, props, openOverlay, closeOverlay } from "herdr";
+import { panelTheme as theme } from "./shared-theme.js";
 import { appRun } from "./shared-run.js";
 import { dirOf, baseName as baseOf } from "./shared-util.js";
 import { PANEL_HEAD as HEAD, tone } from "./shared-theme.js";
@@ -117,7 +118,19 @@ function fileIcon(path, dir, open, dark) {
   for (let dot = name.indexOf("."); !id && dot !== -1; dot = name.indexOf(".", dot + 1)) id = lookup("fileExtensions", name.slice(dot + 1), dark);
   return `${ICON_DIR}/${id ?? ICONS.file}.svg`;
 }
-const gitColor = (t, s) => (!s ? null : s === "D" || s === "U" ? t.ansi1 : s === "?" || s === "A" || s === "C" ? t.ansi2 : s === "R" ? t.ansi4 : t.ansi11 ?? t.ansi3);
+// Colors of the tree, in the roles of neovim's neo-tree (tokyonight): a theme token name (`ansi4`, `muted`, ...) or
+// #rrggbb. config.json's "colors" overrides any of them. directory/file: names; hidden: dotfiles; ignored: git-ignored.
+const COLORS = { directory: "ansi4", file: "muted", hidden: "dim", ignored: "dim", modified: "ansi3", staged: "ansi6", untracked: "ansi5", deleted: "ansi1", renamed: "ansi4" };
+const ROLE = { D: "deleted", U: "deleted", "?": "untracked", A: "staged", C: "staged", R: "renamed" };
+// A role's color: its #rrggbb, or its theme token; a bad value in config.json falls back to the default, then to white.
+const paint = (t, colors, role) => {
+  for (const c of [colors[role], COLORS[role]]) {
+    if (typeof c === "string" && /^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(c)) return c;
+    if (typeof c === "string" && t[c]) return t[c];
+  }
+  return t.foreground;
+};
+const gitColor = (t, colors, s) => (!s ? null : paint(t, colors, ROLE[s] ?? "modified"));
 
 // ── where to look ──────────────────────────────────────────────────────────────────────
 // The focused pane's folder; when the focused pane is a mod, the first terminal beside it.
@@ -184,6 +197,7 @@ export default class FileTree extends View {
   init(_props, cx) {
     this.handle = cx.focus_handle();
     this.keys = new Keymap(NAME, ACTIONS);
+    this.colors = COLORS;
     cx.spawn(async (cx) => { await this.keys.load(); cx.notify(); });
     // The help popup is this same mod opened as an overlay (props.help), as in mods/review: it only draws the key list.
     if (props()?.help) {
@@ -219,6 +233,7 @@ export default class FileTree extends View {
       try {
         const cfg = JSON.parse((await readTextFile(`${appHome()}/mods/${NAME}/config.json`)) ?? "{}");
         if (cfg.highlights === true) this.watchActivity(cx);
+        if (cfg.colors && typeof cfg.colors === "object") { this.colors = { ...COLORS, ...cfg.colors }; cx.notify(); }
       } catch (e) { notify({ title: "file-tree: config.json is invalid", body: String(e).slice(0, 160), level: "warning", timeout: 4000 }); }
     });
   }
@@ -649,10 +664,10 @@ export default class FileTree extends View {
     const { rel, e, depth, open } = r, g = this.git;
     const status = g.status.get(rel) ?? (this.inSet(g.untracked, rel) ? "?" : null);
     const ignored = !status && this.inSet(g.ignored, rel);
-    const gc = gitColor(t, status), hidden = e.name.startsWith(".");
+    const gc = gitColor(t, this.colors, status), hidden = e.name.startsWith(".");
     const fl = this.flashOf(rel, open, Date.now()), lit = fl ? tone(t, fl.tone) : null;
     const pulse = (el) => el.loop("opacity", { from: 0.35, to: 1, period: 900 });
-    const nameColor = lit ?? (ignored ? t.dim : gc ?? (hidden ? t.muted : t.foreground));
+    const nameColor = lit ?? (ignored ? paint(t, this.colors, "ignored") : gc ?? paint(t, this.colors, hidden ? "hidden" : e.dir ? "directory" : "file"));
     const selected = rel === this.cursor;
     return h_flex().id(`ft-${rel}`).h(ROW).flex_none().relative().pl(4 + depth * INDENT).pr(8).gap(4).items_center().rounded(5).cursor_pointer()
       .when(selected, (el) => el.bg(t.selected).child(div().absolute().left(0).top(4).bottom(4).w(2).rounded(1).bg(t.accent))).when(!selected, (el) => el.hover((s) => s.bg(t.hover)))
