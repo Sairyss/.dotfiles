@@ -1,7 +1,7 @@
 // file-tree: the folder of the focused terminal as a tree in the sidebar. A trimmed copy of
 // cybertron288/herdr-mods `filetree` (MIT), itself a port of claude-code-filetree (MIT, Kurt Buhler).
-// Changes: no branch summary above the tree, no Recent tab, no Claude hook, no preview, no menu, Material
-// icons kept (icons/, icons.js), sidebar colours (the `chrome` background of the other sidebar panels),
+// Changes: no branch summary above the tree, no Recent tab, no preview, no menu, Material
+// icons kept (icons/, icons.json), sidebar colours (the `chrome` background of the other sidebar panels),
 // and a file opens in neovim through herdr-app-run --edit (the same way the picker and the prefix keys do),
 // not in a panel.
 // Kept: git colours and status letters on rows, a filter that searches folders you haven't opened, dotfile
@@ -25,7 +25,7 @@ import { View, div, svg, image } from "gpui-kit";
 import { Keymap } from "./shared-keys.js";
 import { alpha, helpDialog } from "./shared-ui.js";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list, VirtualListScrollHandle } from "gpui-base";
-import { spaces, panes, agents, terminals, focused, exec, nextCommand, readTextFile, watchFolder, settings, appHome, notify, run, home, shared, props, openOverlay, closeOverlay } from "herdr";
+import { spaces, panes, agents, terminals, focused, exec, nextCommand, readTextFile, watchFolder, settings, appHome, notify, run, home, shared, props, openOverlay, closeOverlay, window as appWindow } from "herdr";
 import { panelTheme as theme } from "./shared-theme.js";
 import { appRun } from "./shared-run.js";
 import { dirOf, baseName as baseOf } from "./shared-util.js";
@@ -227,7 +227,8 @@ export default class FileTree extends View {
       cx.notify();
     });
     cx.spawn(async (cx) => { for (;;) { this.act(await nextCommand(), cx); } });
-    cx.timer.every(10000, (cx) => this.refresh(cx));
+    // Remote folders have no watch, and the watch skips .git (a commit changes only the git colours).
+    cx.timer.every(10000, (cx) => { if (appWindow()?.visible !== false) this.refresh(cx); });
     cx.timer.every(1000, (cx) => this.tick(cx));
     cx.spawn(async (cx) => {
       try {
@@ -256,6 +257,8 @@ export default class FileTree extends View {
   }
 
   reset(root, on) {
+    // the old folder's watch would otherwise hold one of the app's 64 watch slots until something changes there
+    this.watchHandle?.cancel(); this.watchHandle = null;
     if (this.ctx?.root) this.saved.set(this.ctx.key, { folders: this.folders, cursor: this.cursor });
     const key = JSON.stringify([root, on]), s = this.saved.get(key);
     this.ctx = { key, root, on }; this.root = root; this.on = on;
@@ -333,7 +336,7 @@ export default class FileTree extends View {
     cx.spawn(async (cx) => {
       try {
         while (this.current(ctx)) {
-          const paths = await watchFolder(root);
+          const paths = await (this.watchHandle = watchFolder(root));
           if (!this.current(ctx)) return;
           const base = root.replace(/\/+$/, "") + "/";
           // .git itself changes on every status read of another tool: not worth a refresh

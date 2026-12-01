@@ -22,7 +22,9 @@ when one of its files is saved. A new file in this folder also needs its stow
 link (see the main README). A lib file may import another
 (`./shared-<name>.js`): the sync copies those too.
 
-Libraries only define functions: no state and no host calls at load time.
+Libraries define functions and make no host calls at load time. Keep them
+without module state; where a file needs some (`jobs.js`: the history cache,
+first sight of a job), it says so at the top, and each mod's copy has its own.
 
 ## Files
 

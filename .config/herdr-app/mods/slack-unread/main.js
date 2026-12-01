@@ -17,9 +17,9 @@
 //
 // Slack gives a user token no way to mark a conversation read, so a message stays listed until
 // you click its row (opens the conversation in the Slack desktop app if installed, else the web client), right-click it (dismisses it)
-// or write in that conversation yourself. The list (conversation, sender, count; never the
-// message text) and the names it has looked up are kept in memory only, so a restart empties
-// them.
+// or write in that conversation yourself. The list (conversation, sender, count and the start of
+// the last message) and the names it has looked up are kept in memory only, never on disk, so a
+// restart empties them.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { WebSocket } from "websocket";
@@ -91,12 +91,11 @@ async function api(cx, token, method, params = {}, post = false) {
   try { return JSON.parse(text); } catch (_) { throw new Error(`Slack answered with status ${res.status}`); }
 }
 
-// Unread items and names live in memory only (nothing about messages touches the disk). Older
-// versions stored them in localStorage: drop what they left behind.
-for (const k of ["items", "names"]) { try { localStorage.removeItem(k); } catch (_) {} }
-
 export default class SlackUnread extends View {
   init(p, cx) {
+    // Unread items and names live in memory only (nothing about messages touches the disk). Older
+    // versions stored them in localStorage: drop what they left behind.
+    for (const k of ["items", "names"]) { try { localStorage.removeItem(k); } catch (_) {} }
     this.opts = props() ?? p ?? {};
     this.gen = 0;
     this.open = shared("slack.open") !== false; // list shown or only the header; remembered

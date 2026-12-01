@@ -1,5 +1,5 @@
 # Source this file (it defines a function, it doesn't run anything):
-#   source "$(dirname "$(readlink -f "$0")")/lib/scope-dirs.sh"
+#   source "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/lib/scope-dirs.sh"
 #
 # scope_dirs PREDICATE [LIMIT]
 #   Prints the directories a channel should work on, one per line:

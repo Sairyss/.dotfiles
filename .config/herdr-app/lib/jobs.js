@@ -1,5 +1,6 @@
 // The jobs of the app: what the sidebar's jobs mod and the jobs popup both list. Source in lib/; a mod imports its
-// copy `./shared-jobs.js` (see mods/README.md, "Shared code"). Only defines functions.
+// copy `./shared-jobs.js` (see mods/README.md, "Shared code"). Unlike the other libs it keeps module state (jobSeen,
+// the history's cache and write queue): each mod's copy has its own, and only the sidebar's jobs mod records.
 //
 // Nothing is watched: zsh/jobs.zsh, herdr-app-run's tabs and claude/jobs.mjs publish a job as labels on its
 // terminal (`hc label`), and jobs() lists the terminals that carry them:
@@ -276,6 +277,7 @@ const wantsHistory = (j) => isFinished(j) && Boolean(SRC[j.src]?.history) && Boo
 export const historySettled = (j) => loaded && (!wantsHistory(j) || fileEntries.some((e) => e.key === jobKey(j))) && !recording.has(jobKey(j));
 export function recordHistory(list) {
   if (!loaded) return; // the file has not been read yet: the next call does it
+  for (const k of failedAt.keys()) if (!list.some((j) => jobKey(j) === k)) failedAt.delete(k); // gone from the list
   const known = new Set(fileEntries.map((e) => e.key));
   const add = list.filter((j) => wantsHistory(j) && !known.has(jobKey(j)) && !recording.has(jobKey(j)) && !(failedAt.get(jobKey(j)) > nowSec() - RETRY_AFTER));
   if (!add.length) return;

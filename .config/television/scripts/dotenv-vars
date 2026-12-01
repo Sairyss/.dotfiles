@@ -1,11 +1,24 @@
 #!/usr/bin/env bash
-# Usage: dotenv-vars
-# Lists the variables of the .env* files below the current directory (or the git root), else below the top
+# Usage: dotenv-vars [list] | copy <file> <line>
+# list (default) lists the variables of the .env* files below the current directory (or the git root), else below the top
 # zoxide directories that have any (see lib/scope-dirs.sh). One entry per variable: file:line:KEY=VALUE,
 # with paths relative to the current directory when that is where they were found, else absolute.
 # Prints a single placeholder entry (file ".") when there is nothing, so the channel explains the empty list.
+# copy puts the value of the variable on that line of the file on the clipboard, read from the file (safe for any
+# quoting) with one pair of surrounding quotes removed; the placeholder (no file) copies nothing.
+# Needs rg (list), wl-copy, xclip or pbcopy (copy).
 set -euo pipefail
 source "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/lib/scope-dirs.sh"
+source "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/lib/clipboard.sh"
+
+if [[ ${1:-list} == copy ]]; then
+  file=${2:?usage: dotenv-vars copy <file> <line>} line=${3:?usage: dotenv-vars copy <file> <line>}
+  [[ -f $file && $line =~ ^[1-9][0-9]*$ ]] || exit 0
+  value=$(sed -n "${line}p" "$file" | sed -E "s/^[^=]*=//; s/^\"(.*)\"\$/\\1/; s/^'(.*)'\$/\\1/")
+  copy_text "$value"
+  exit
+fi
+[[ ${1:-list} == list ]] || { echo "usage: dotenv-vars [list] | copy <file> <line>" >&2; exit 2; }
 
 pattern='^[A-Z_][A-Z0-9_]*=.*'
 depth=4 # bounds the search of directories that are not the current one, which can be huge

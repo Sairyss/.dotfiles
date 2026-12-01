@@ -11,7 +11,7 @@ function M.send(state)
   local path = node.path
   local ok_mod, agents = pcall(require, "herdr-nvim.agents")
   if not ok_mod then
-    vim.notify("herdr-nvim: not running inside herdr", vim.log.levels.WARN)
+    vim.notify("herdr-nvim is not installed (its spec is commented out in plugins/herdr.lua)", vim.log.levels.WARN)
     return
   end
   local dispatch = require("herdr-nvim.dispatch")

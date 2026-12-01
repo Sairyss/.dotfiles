@@ -64,10 +64,11 @@ nvim's terminal is not listed.
 
 A native version of `tv` for the channels in `~/.config/television/cable`
 (`$TELEVISION_CONFIG` if set). `ctrl-g t` opens it (`mod.open:tv` also works);
-`ctrl-g s` starts in the `herdr-zoxide` channel, `ctrl-g ctrl-g` in the
-`fff-files` one (see below). It lists the channels,
-the ones you used most first, then `custom` ones; a channel whose tools
-(`requirements`) are missing is marked. Enter opens a channel:
+`ctrl-g d` (or `ctrl-g s s`) starts in the `herdr-zoxide` channel,
+`ctrl-g ctrl-g` (or `ctrl-g f f`) in the `fff-files` one (see below). It
+lists the channels, the ones you used most first, then `custom` ones; a
+channel whose tools (`requirements`) are missing is marked. Enter opens a
+channel:
 type to filter, up/down (or `ctrl-n`/`ctrl-p`) to move, enter or a click to
 run the enter action, `esc` to close.
 
@@ -84,7 +85,7 @@ that format instead of parsing ANSI text: Markdown goes to a `TextView`
 (selectable, links open in the browser, scrolls by itself; raw HTML is shown as
 text). Another format is one entry of `TEXT_FORMATS` in `mods/tv/main.js`.
 Without the variable the same command prints text for the terminal `tv`:
-scripts pipe their Markdown through `render_markdown` (`lib/atlassian.sh`),
+scripts pipe their Markdown through `render_markdown` (`lib/preview.sh`),
 which does either.
 
 What it reads from a channel: `source.command` (one command, a list, or
@@ -160,14 +161,17 @@ Other keys: `ctrl-t` back to the channel list, `ctrl-r` reload the source.
 Without an action on enter the entry goes to the clipboard (tv would print it
 for the shell).
 
-Sources, previews and actions run with `HERDR_RUN_TARGET=app` and
-`HERDR_APP_RUN_FROM` set to the terminal that was focused. So `herdr-run` in a
+Sources, previews and actions that run on this computer get
+`HERDR_RUN_TARGET=app` and `HERDR_APP_RUN_FROM` set to the terminal that was
+focused (on another machine, through `hc exec --on`, they get neither: that
+machine's own herdr places commands, and `fff-files paste` and `agent` can't
+work there). So `herdr-run` in a
 channel's script places the command the way it does from a terminal, and a
 script can ask `herdr_target` (`lib/herdr-run.sh`) whether it runs for the app
 or the TUI: `herdr-zoxide` uses it to list and close the app's spaces instead
 of the TUI's workspaces. They have no terminal of their own, so a script that
-needs a tty has to go through `herdr-run`. Not supported:
-multi-select, tv's mode and remote-control keys, `become`.
+needs a tty has to go through `herdr-run` (an editor: `scripts/edit-file`).
+Not supported: multi-select, tv's mode and remote-control keys, `become`.
 
 The channels are read by `bin/tv-channels` (python3 >= 3.11); the mod finds it
 in `~/.config/herdr-app/bin`, which stow links file by file, so a new file
@@ -204,8 +208,9 @@ marker on the clipboard, copies, and puts the previous text back (an image in
 the clipboard would be lost); `y` and the review panel's other buttons do not
 touch it, except "Copy as Markdown".
 
-It is one file because a mod's imports can't go through stow's links. The
-text model is willfish's; the key table and the entry from the prefix popup
+It is one file, as upstream: nothing in it is shared with other mods (if
+that changes, move it to `lib/`, see "Shared code"). The text model is
+willfish's; the key table and the entry from the prefix popup
 are ours. The first word motion (`w`, `b`, `e`) in a session flashes the
 selection once: it measures where the buffer ends with the native selection
 (willfish's way, done once here instead of on every motion).
@@ -512,9 +517,9 @@ button that looks again without restarting Herdr.
 **List behaviour.** Slack has no "mark as read" for a user
 token, so a message stays listed until you click or right-click its row, or
 write in that conversation. `@here`, `@channel` and `@everyone` count as
-mentions. Up to 40 conversations and the names looked up are kept in memory
-only (never the message text), so a restart empties the list; "Clear" does
-too. A token in the environment wins over one saved by the setup form.
+mentions. Up to 40 conversations (with the first 200 characters of the last
+message) and the names looked up are kept in memory only, never on disk, so a
+restart empties the list; "Clear" does too.
 
 ## Bitbucket pipelines (`mods/bitbucket-pipelines/`)
 

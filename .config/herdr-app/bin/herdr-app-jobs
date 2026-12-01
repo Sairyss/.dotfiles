@@ -93,7 +93,7 @@ if [[ -n "$agent" ]]; then
     done < <(ps -o pid=,etimes= --ppid "$a" --sort=-etimes)
   done
 elif ((wrapper)); then
-  roots=$(ps -o pid= --ppid "$fg_pid" | tr -s ' \n' ' ')
+  roots=$({ ps -o pid= --ppid "$fg_pid" || true; } | tr -s ' \n' ' ') # ps fails when there are no children
   [[ -n "${roots// /}" ]] || roots="$fg_pid" # a builtin of the wrapper itself
 else
   # an idle shell has no job: signalling it would close the terminal
@@ -107,12 +107,12 @@ target=${roots%% *}
 # is it still the job's own process? Its program must be named in the job's command ("make" in "cd x && make -j4"); not
 # for an agent's child (a shell the agent started) nor a wrapper's own builtin
 if [[ -z "$agent" ]] && ! { ((wrapper)) && [[ "$target" == "$fg_pid" ]]; }; then
-  comm=$(ps -o comm= -p "$target" | tr -d ' ')
+  comm=$({ ps -o comm= -p "$target" || true; } | tr -d ' ')
   [[ -n "$comm" && "$job_cmd" == *"$comm"* ]] || die "the process ($comm) is not part of the job's command"
 fi
 
-pgid=$(ps -o pgid= -p "$target" | tr -d ' ')
-args=$(ps -o args= -p "$target")
+pgid=$({ ps -o pgid= -p "$target" || true; } | tr -d ' ')
+args=$(ps -o args= -p "$target" || true)
 if [[ "$cmd" == target ]]; then printf '%s\t%s\t%s\n' "$target" "$pgid" "$args"; exit 0; fi
 
 # each root and everything below it, leaves first so a parent does not respawn or reap them early; a root that leads

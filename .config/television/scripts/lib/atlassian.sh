@@ -1,7 +1,7 @@
 # Source this file (it only defines functions, it doesn't run anything):
 #   source "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/lib/atlassian.sh"
-# Shared by the Bitbucket and Jira channels. Needs curl and jq; open_url needs xdg-open or open, copy_text wl-copy,
-# xclip or pbcopy.
+# Shared by the Bitbucket and Jira channels. Needs curl and jq; open_url needs xdg-open or open. Also sources
+# lib/clipboard.sh (copy_text).
 #
 # die MESSAGE              prints "<script>: MESSAGE" on stderr and exits 1
 # keyring NAME             prints the value of NAME from secret-get ($SECRET_GET, else PATH, else
@@ -16,8 +16,8 @@
 # bb_base                  prints the Bitbucket API base URL
 # curl_auth USER TOKEN URL [ACCEPT]
 #                          GET with basic authentication over https only; prints the body, then the status code on a last line
-# open_url URL, copy_text TEXT
-#                          start a browser / put the text on the clipboard
+# open_url URL              start a browser
+# copy_text TEXT           put the text on the clipboard (lib/clipboard.sh)
 # Tokens go to curl on stdin (-K -), never on a command line.
 
 bb_base() { printf '%s\n' https://api.bitbucket.org/2.0; }
@@ -74,7 +74,4 @@ open_url() {
   else die "no xdg-open or open to start a browser"; fi
 }
 
-copy_text() {
-  printf %s "$1" | { wl-copy || xclip -selection clipboard || pbcopy; } >/dev/null 2>&1 \
-    || die "no clipboard tool (wl-copy, xclip, pbcopy)"
-}
+source "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/lib/clipboard.sh"

@@ -33,7 +33,8 @@ import { panelTheme as theme } from "./shared-theme.js";
 
 const K = { items: "review.items", sent: "review.sent", archive: "review.archive", target: "review.target", handled: "review.handled" };
 const CAPTURE = "copy-mode.capture";
-const BLOCK = "review";
+const BLOCK = "review"; // the mod, and its layout block
+const CONSUMER = "copy-mode.consumer"; // where copy mode finds the block to show after a capture (its "Capture API")
 const ARCHIVE_KEEP = 20;
 // Tags a comment may carry (none by default). `color` names a theme colour.
 const KINDS = [
@@ -227,6 +228,7 @@ function makeEditor(item, big = false) {
 
 export default class Review extends View {
   init(_props, cx) {
+    if (!checking() && !props()?.overlay && shared(CONSUMER) !== BLOCK) setShared(CONSUMER, BLOCK);
     this.compose = props()?.compose ?? null;
     this.help = Boolean(props()?.help);
     const snippetId = props()?.snippet ?? null;
@@ -374,6 +376,7 @@ export default class Review extends View {
     const c = shared(CAPTURE);
     if (!c || c.id === shared(K.handled)) return;
     setShared(K.handled, c.id);
+    setShared(CAPTURE, null); // taken: the terminal text is in the dialog's props now, not in the saved state
     // modal: a click beside the dialog must not throw the capture away (it is handled already)
     openOverlay({ mod: BLOCK, kind: "dialog", width: 580, modal: true, props: { compose: { capture: c } } });
   }

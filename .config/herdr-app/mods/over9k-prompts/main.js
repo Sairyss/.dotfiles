@@ -13,14 +13,10 @@
 // Followed: all agents (default), or with "This agent" the one you're in, else the last one you were in.
 // Agents on other machines: the scripts run there with `exec(..., {on})` as `python -c`.
 
-import { View, div, svg } from "gpui-kit";
+import { View, div } from "gpui-kit";
 import { v_flex, h_flex, TextView } from "gpui-base";
-import { theme, exec, home, appHome, focused, agents, panes, readTextFile, hc, run, layout } from "herdr";
+import { theme, exec, home, appHome, focused, agents, panes, readTextFile, hc, run, layout, window as appWindow } from "herdr";
 
-// Python 3 runs as "python3", else "python" (as on Windows): found once.
-let PY = null;
-const python = (args) => (PY ??= exec("python3", ["-c", "1"]).then((r) => (r?.code === 0 ? "python3" : "python"), () => "python"))
-  .then((p) => exec(p, args));
 
 const READER = () => `${appHome()}/mods/over9k-prompts/prompts.py`;
 // Lines of the prompt shown on a closed card. gpui has no line clamp: the height
@@ -85,6 +81,8 @@ export default class Prompts extends View {
     this.at = 0; // the keyboard's row (newest first)
     this.follow(cx);
     cx.timer.every(2000, (cx) => {
+      // The window is hidden: keep what was read, but start no process until it shows again.
+      if (appWindow()?.visible === false) return;
       // Hidden: track nothing, and drop what was read (it is read again when shown).
       if (hidden()) {
         if (this.feeds.size || this.lives.size) { this.feeds.clear(); this.lives.clear(); this.open = null; this.atKey = null; }
@@ -107,8 +105,11 @@ export default class Prompts extends View {
   // Runs one of this mod's scripts here, or on another machine: there it isn't installed,
   // so its source goes over as `python -c` (the script only uses sys.argv[1:]).
   async run(script, args, machine) {
-    if (!machine) return python(["-I", `${appHome()}/mods/over9k-prompts/${script}`, ...args]);
-    if (!this.srcs.has(script)) this.srcs.set(script, await readTextFile(`${appHome()}/mods/over9k-prompts/${script}`).catch(() => null));
+    // Python 3 runs as "python3", else "python" (as on Windows): found once per copy.
+    this.py ??= exec("python3", ["-c", "1"]).then((r) => (r?.code === 0 ? "python3" : "python"), () => "python");
+    if (!machine) return exec(await this.py, ["-I", `${appHome()}/mods/over9k-prompts/${script}`, ...args]);
+    // a failed read is not kept: the next pass tries again
+    if (!this.srcs.get(script)) this.srcs.set(script, await readTextFile(`${appHome()}/mods/over9k-prompts/${script}`).catch(() => null));
     const src = this.srcs.get(script);
     return src ? exec("python3", ["-I", "-c", src, ...args], { on: machine, timeout: 8000 }) : null;
   }

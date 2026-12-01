@@ -14,7 +14,7 @@ command = "bat -n --color=always '{}'"
 f12 = "actions:edit"
 
 [actions.edit]
-description = "Opens the selected entries with the default editor (falls back to vim)"
-command = "${EDITOR:-vim} {}"
+description = "Open the selected file: in neovim through herdr-run --edit inside herdr, else in $EDITOR (falls back to vim)"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/edit-file '{}'"
 shell = "bash"
 mode = "execute"

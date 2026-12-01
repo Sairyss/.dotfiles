@@ -177,7 +177,13 @@ function emit(events) {
   } catch {}
 }
 
-try {
+// The mod reads the file only with "highlights": true in its config.json (next to this file; node resolves the stow
+// link, so it is the repo's copy): otherwise there is no reader, so write nothing.
+const highlights = () => {
+  try { return JSON.parse(readFileSync(new URL("config.json", import.meta.url), "utf8")).highlights === true; } catch { return false; }
+};
+
+if (highlights()) try {
   const input = JSON.parse(readFileSync(0, "utf8"));
   const hook = input.hook_event_name ?? "";
   const tool = input.tool_name ?? "";

@@ -6,17 +6,18 @@
 // Workspace spaces: stable colored avatars, worktrees under their checkout,
 // grouped by machine when more than one is known. After a space's name, from its second tab on:
 // the repo its first terminal is in (a folder icon on master/main, else the branch with a git
-// icon), then what runs there, then ~changed +untracked and ahead/behind on the right. Agent
-// state lives in the agents list, not here. Click to switch, right-click for its menu, drag to
-// reorder.
+// icon), then what runs there, then ~changed +untracked and ahead/behind on the right. A space,
+// tab or pane shows its agents' state as a dot (blocked, done) and a spinner while an agent or a job
+// (lib/jobs.js) works there. Click to switch, right-click for its menu, drag to reorder.
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { spaces, machines, panes, terminals, run, openOverlay, exec, hc, shared, setShared, watchFolder, window, layout } from "herdr";
 import { panelTheme as theme } from "./shared-theme.js";
 import { isNarrow, collapsiblePanel } from "./shared-sidebar.js";
-import { qualify, baseName as base } from "./shared-util.js";
+import { baseName as base } from "./shared-util.js";
 import { PANEL_HEAD as HEAD } from "./shared-theme.js";
+import { listJobs } from "./shared-jobs.js";
 
 
 // The sidebar's rail goes by its width, not a flag: dragging its edge narrows it too.
@@ -117,16 +118,14 @@ function programIcon(p, size, color) {
 // text; any other pane falls back to its program's name (as a tab does).
 const paneLabel = (p) => p.name || liveTitle(p) || (p.program?.agent ? "" : p.terminal ? (p.program?.name ?? "Terminal") : (p.mod ?? p.title));
 
-// Spaces and tabs with a running job: terminals the jobs mod lists as working (labels set by
-// zsh/jobs.zsh and herdr-app-run). An agent's terminal is never a job.
+// Spaces and tabs with a running job: the jobs the jobs mod lists as working (lib/jobs.js; labels set by
+// zsh/jobs.zsh, herdr-app-run and claude/jobs.mjs).
 function runningJobs() {
   const spaceIds = new Set(), tabIds = new Set();
-  for (const t of terminals()) {
-    const l = t.labels ?? {};
-    if (!l.job || t.state !== "live" || t.reported || t.status) continue;
-    if (l["job.state"] && l["job.state"] !== "working") continue;
-    if (l["herdr.space"]) spaceIds.add(qualify(t.address, l["herdr.space"]));
-    if (l["herdr.tab"]) tabIds.add(qualify(t.address, l["herdr.tab"]));
+  for (const j of listJobs()) {
+    if (j.state !== "working") continue;
+    if (j.space) spaceIds.add(j.space);
+    if (j.tab) tabIds.add(j.tab);
   }
   return { spaceIds, tabIds };
 }

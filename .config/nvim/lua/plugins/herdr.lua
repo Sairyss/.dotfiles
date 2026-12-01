@@ -12,7 +12,7 @@ return {
   --   config = function()
   --     -- custom <M-h/j/k/l> navigation between nvim splits (incl. neo-tree / terminal); always loaded,
   --     -- at a split edge it crosses into herdr (if in herdr) or tmux (TmuxNavigate*, from this plugin);
-  --     -- in herdr it calls ~/.dotfiles/.config/herdr/local-plugins/vim-herdr-navigation/navigate.sh at a split edge
+  --     -- in herdr it calls ~/.config/herdr/local-plugins/vim-herdr-navigation/navigate.sh at a split edge
   --     require("plugins.herdr.navigation")
   --   end,
   -- },

@@ -1,16 +1,15 @@
 // Vim-style copy mode (tmux-like) driven by the app's native terminal selection: the cursor is a one-cell
 // selection and a range is the pane's own highlight, so fonts, colours and wide characters stay right and
 // copying is the app's `terminal.copy` (no clipboard tool). Opened with `mod.open:copy-mode` (prefix `[`,
-// ctrl-shift-y). One file (a mod's imports can't resolve through stow's links): the screen text model, the key
+// ctrl-shift-y). One file, as upstream (it shares nothing with the other mods): the screen text model, the key
 // table, then the mod. `c` publishes a capture for other mods: the contract is "Capture API", above the mod.
 // Adapted from github.com/willfish/herdr-copy-mode (MIT, Copyright (c) 2026 William Fish). Changes: key table
 // written by hand (no Rust step), `y` with nothing selected copies the row, and the mod waits for the focused
 // terminal when it is opened from the prefix popup (the app reports no focus while a popup has the keyboard).
 import { View, div } from "gpui-kit";
-import { closeOverlay, focused, hc, nextCommand, notify, panes, props, run, setShared, terminals } from "herdr";
+import { closeOverlay, focused, hc, nextCommand, notify, panes, props, run, shared, setShared, terminals } from "herdr";
 
-// ---- screen text model (from willfish/herdr-copy-mode, MIT; kept in this file because a mod's imports
-// can't resolve through the symlinks stow makes) ----
+// ---- screen text model (from willfish/herdr-copy-mode, MIT) ----
 // Adapted from github.com/willfish/herdr-copy-mode (MIT, Copyright (c) 2026 William Fish): the
 // rendered-text model (cells, words, URLs, agent resume commands, indent blocks, braces). Unchanged.
 // hc's plain-text read joins soft wraps and drops trailing empty rows.
@@ -340,11 +339,13 @@ const transitions = { move: table("move"), visual: table("visual"), line: table(
 //   `c` in copy mode (a selection, whole rows in V mode, else the row under the cursor) leaves copy mode and
 //   sets shared("copy-mode.capture") to { v: 1, id, at, kind: "selection" | "lines", text, range: {start, end}
 //   (absolute rows/cols, inclusive), terminal, machine (null: here), cwd, title, program, branch }.
-//   `id` is unique and grows; a consumer remembers the last id it handled (it must not use the value twice).
-//   It then shows the layout block CONSUMER_BLOCK, because a mod only starts once its block is shown.
-//   Nothing else is shared: copy mode knows nothing about comments, agents or storage.
+//   `id` is unique and grows; a consumer remembers the last id it handled (it must not use the value twice) and
+//   sets the key to null once it has taken it, so the text does not stay in the app's saved state.
+//   A consumer names its layout block in shared("copy-mode.consumer"); copy mode shows that block after a capture,
+//   because a mod only starts once its block is shown. Nothing else is shared: copy mode knows nothing about
+//   comments, agents or storage, nor which mod takes the capture.
 const CAPTURE_KEY = "copy-mode.capture";
-const CONSUMER_BLOCK = "review";
+const CONSUMER_KEY = "copy-mode.consumer";
 let captures = 0;
 
 const MAX_HISTORY_ROWS = 1000;
@@ -806,7 +807,8 @@ export default class CopyMode extends View {
       program: pane?.program?.name ?? null,
       branch: pane?.branch ?? null,
     });
-    run("layout.show", { id: CONSUMER_BLOCK });
+    const block = shared(CONSUMER_KEY);
+    if (typeof block === "string" && block) run("layout.show", { id: block });
   }
 
   finish(action) {

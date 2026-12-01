@@ -5,11 +5,8 @@
 -- into the neighbouring herdr pane. When not inside herdr it falls back to tmux
 -- (if any) or plain wincmd, so a tmux setup keeps working.
 --
--- Load it so it wins over other <M-h/j/k/l> mappings (e.g. vim-tmux-navigator).
--- The simplest reliable way is to drop it in your config's after/plugin dir:
---   cp editor/nvim.lua ~/.config/nvim/after/plugin/herdr_nav.lua
--- or source it from your config after plugins load:
---   dofile("/path/to/vim-herdr-navigation/editor/nvim.lua")
+-- It must load after other <M-h/j/k/l> mappings (e.g. vim-tmux-navigator) so it wins: plugins/herdr.lua
+-- requires it from vim-tmux-navigator's config (that spec is commented out for now).
 
 -- Inside herdr, treat neo-tree as the sidebar of this nvim (like broot's sidebar in other tabs, which herdr navigation
 -- steps over): moving into it is then not navigation but an edge. <leader>e (or herdr's prefix+e) focuses it.
@@ -37,7 +34,8 @@ local function nav(wincmd, dir)
     end
     -- Target this pane explicitly: `--current` resolves to the server's
     -- globally focused pane, which is not necessarily the one we are in.
-    local script = vim.fn.expand("~/.dotfiles/.config/herdr/local-plugins/vim-herdr-navigation/navigate.sh")
+    local config = (vim.env.XDG_CONFIG_HOME or "") ~= "" and vim.env.XDG_CONFIG_HOME or vim.fn.expand("~/.config")
+    local script = config .. "/herdr/local-plugins/vim-herdr-navigation/navigate.sh"
     if vim.fn.executable(script) == 1 or vim.fn.filereadable(script) == 1 then
       -- navigate.sh also switches tabs at the edge of the tab; NO_FORWARD avoids bouncing back into nvim
       vim.fn.system({ "env", "HERDR_NAV_NO_FORWARD=1", "bash", script, dir })

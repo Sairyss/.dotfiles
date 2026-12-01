@@ -76,7 +76,7 @@ export default class Jobs extends View {
   dropStale(alive) {
     const keys = new Set();
     for (const j of alive) {
-      if (j.state !== "working" || j.address.includes("/")) continue;
+      if (j.state !== "working") continue; // a connected machine's too: `idle` works there (bin/herdr-app-jobs)
       const k = jobKey(j);
       keys.add(k);
       const rec = (this.idle[k] ??= { at: 0, n: 0, busy: false });

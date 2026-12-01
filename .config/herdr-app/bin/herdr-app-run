@@ -215,8 +215,10 @@ trap - INT
 : > "$flag"; kill "$watcher" >/dev/null 2>&1
 state=done; { [ "$rc" -eq 0 ] || [ "$rc" -eq 130 ]; } || state=failed
 now=$(date +%s)
+# job.until only for a tab that will close: a failed run stays open (no countdown)
+closes=; [ "$state" = done ] && [ -n "$secs" ] && closes=$((now + secs))
 [ -n "$keep$secs" ] && [ $((now - start)) -ge "$thr" ] &&
-  lbl "job=$name" "job.cmd=$c" "job.start=$start" "job.state=$state" "job.end=$now" "job.exit=$rc" job.src=run "job.cwd=$wd" ${secs:+"job.until=$((now + secs))"}
+  lbl "job=$name" "job.cmd=$c" "job.start=$start" "job.state=$state" "job.end=$now" "job.exit=$rc" job.src=run "job.cwd=$wd" ${closes:+"job.until=$closes"}
 fin=1
 [ -z "$keep" ] || exit "$rc"
 [ -n "$secs" ] || bye

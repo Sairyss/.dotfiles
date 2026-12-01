@@ -99,7 +99,7 @@ const ACTIONS = {
   // television channels, natively (mods/tv): tv lists them; "prefix.tv:<channel>" starts in one channel
   tv: ["tv", {}],
   // send the prefix key itself (ctrl-g) to the program in the terminal. Pressing the prefix twice opens the
-  // fff file picker, so this is the way to type ctrl-g, e.g. for nvim.
+  // fff file picker, so this is the way to type ctrl-g, e.g. for nvim (keys.json: `prefix G`).
   "send-prefix": ["send-prefix"],
 };
 
@@ -165,12 +165,11 @@ export default class Prefix extends View {
     this.loading = !this.tree;
     this.done = false;
     // the list waits a moment after the popup opens and after every key that opens or leaves a layer
-    this.cx = cx;
     this.listShown = false;
     this.listSeen = false; // the list has been shown in this popup
     this.listTimer = 0;
     if (checking()) return;
-    this.armList();
+    this.armList(cx);
     cx.spawn(async (cx2) => {
       try {
         const text = await readTextFile(`${appHome()}/keys.json`);
@@ -220,18 +219,18 @@ export default class Prefix extends View {
 
   // Hides the list and shows it again after LIST_DELAY, unless another key comes first (that re-arms it).
   // Once the list has shown in this popup, the next layer shows its list at once (as which-key does).
-  armList() {
+  armList(cx) {
     const mine = ++this.listTimer;
     if (this.listSeen) {
       this.listShown = true;
       return;
     }
     this.listShown = false;
-    this.cx.timer.after(LIST_DELAY, () => {
+    cx.timer.after(LIST_DELAY, (cx) => {
       if (mine !== this.listTimer || this.closed || this.done) return;
       this.listShown = true;
       this.listSeen = true;
-      this.cx.notify();
+      cx.notify();
     });
   }
 
@@ -268,7 +267,7 @@ export default class Prefix extends View {
     }
     if (e.key === "backspace" && this.path.length) {
       this.path.pop();
-      this.armList();
+      this.armList(cx);
       cx.notify();
       return;
     }
@@ -279,7 +278,7 @@ export default class Prefix extends View {
     if (!hit) return void this.finish();
     if (hit.layer) {
       this.path.push(hit.layer);
-      this.armList();
+      this.armList(cx);
       cx.notify();
       return;
     }

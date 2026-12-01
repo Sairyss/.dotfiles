@@ -6,11 +6,7 @@ import { h_flex, v_flex } from "gpui-base";
 import { run, updates, layout, window } from "herdr";
 import { panelTheme as theme } from "./shared-theme.js";
 import { isNarrow } from "./shared-sidebar.js";
-
-const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const pad = (n) => String(n).padStart(2, "0");
-
+import { clockLabel } from "./shared-util.js";
 
 // The footer lives in the right panel (`rightbar`); its rail is decided by that panel's width.
 const narrow = () => isNarrow("rightbar");
@@ -27,10 +23,7 @@ export default class SidebarFooter extends View {
     });
   }
 
-  clock() {
-    const d = new Date();
-    return `${DAYS[d.getDay()]} ${d.getDate()} ${MONTHS[d.getMonth()]}  ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  }
+  clock() { return clockLabel(); }
 
   render() {
     const t = theme();

@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Usage: edit-file <file> [line]
+# Opens a file in the editor, for the "edit" action of any channel. Inside herdr (the TUI or the app, see
+# lib/herdr-run.sh) it goes to herdr-run --edit: a running nvim gets it, else a new tab runs nvim. The app's
+# picker runs actions without a terminal, so an editor started here would have nowhere to show. Outside herdr
+# (plain `tv` in a terminal) it runs $EDITOR (default vim) in place. An empty or 0 line is none.
+# Needs herdr-run inside herdr, else $EDITOR.
+set -euo pipefail
+source "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/lib/herdr-run.sh"
+
+file=${1:?usage: edit-file <file> [line]}
+line=${2:-}
+[[ $line =~ ^[0-9]*$ && $line != 0 ]] || line=
+
+if [[ -n ${HERDR_RUN_TARGET:-}${HERDR_PANE_ID:-}${HERDR_SOCKET_PATH:-}${HC_TERMINAL_ID:-} ]]; then
+  exec "$(herdr_run_bin)" --edit "$file" ${line:+--line "$line"}
+fi
+exec ${EDITOR:-vim} ${line:+"+$line"} "$file" # EDITOR may carry arguments: not quoted

@@ -17,7 +17,7 @@ layouts, state, sockets, `.d.ts` files). That state is not tracked;
 | `keys.json` | All key bindings: the app's, and each mod's own in a `mod:<name>` section (see "Keys") |
 | `settings.json` | Theme and other personal settings |
 | `themes/tokyo-night.json` | The Tokyo Night theme |
-| `layouts/main-copy.json` | Our layout (copy of `main`): left `sidebar`, right `rightbar` (neovims, pipelines, usage, footer) |
+| `layouts/main-copy.json` | Our layout (copy of `main`): left `sidebar` (files, spaces, agents, jobs), right `rightbar` (review, neovims, Slack, pipelines, usage, footer) |
 | `mods/prefix/` | Prefix key mod; program keys use herdr-app-run |
 | `mods/status-bar/` | Status bar at the bottom of the layout |
 | `mods/sidebar-footer/` | Footer of the right panel: no "Add machine", has date and time |
@@ -205,8 +205,9 @@ Differences:
 - A focused terminal on a connected machine is never typed into (its program is
   not visible from here), so the command opens in a new tab there.
 - `--from TERMINAL` takes that terminal as the focused one. The prefix mod uses
-  it (`f`, `n`, `i`, `m`): the app reports no focused terminal while the popup
-  has the keyboard, so the mod passes the one focused before it opened.
+  it for the programs it starts (nvim, Claude, yazi, btop): the app reports no
+  focused terminal while the popup has the keyboard, so the mod passes the one
+  focused before it opened.
 
 ## Mod guides
 

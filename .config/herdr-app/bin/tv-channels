@@ -29,7 +29,8 @@ def config_dir(argv):
 def main(argv):
     cable = os.path.join(config_dir(argv), "cable")
     files = []
-    for root, _dirs, names in os.walk(cable):
+    # followlinks: tv reads cable recursively through links too (a folder stow folded into one link)
+    for root, _dirs, names in os.walk(cable, followlinks=True):
         for n in names:
             if n.endswith(".toml"):
                 path = os.path.join(root, n)

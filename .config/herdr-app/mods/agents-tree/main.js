@@ -1,7 +1,9 @@
 // Copy of the shipped `agents` mod (replaced on every start, so it can't be edited; the layout's
 // agents block must use this one). Added: under an agent, the sub-agents and background commands
 // its program reports on the terminal (`records` of `hc get`, one per Claude Code Task sub-agent or
-// background Bash command) are listed like hc-started sub-agents; rows are tighter.
+// background Bash command) are listed like hc-started sub-agents; rows are tighter. Key commands
+// (keys.json): agents-tree.waiting jumps to the latest agent or job waiting for you, .left / .right
+// go to the next pane, or the next tab from the edge pane.
 // Agents in grouped or priority views; parents take their most urgent sub-agent's place.
 
 import { View, div, image, svg } from "gpui-kit";
@@ -10,6 +12,7 @@ import { agents, terminals, panes, focused, spaces, run, shared, setShared, setA
 import { panelTheme as theme } from "./shared-theme.js";
 import { findBlock as find, isNarrow, collapsiblePanel } from "./shared-sidebar.js";
 import { PANEL_HEAD as HEAD } from "./shared-theme.js";
+import { listJobs } from "./shared-jobs.js";
 
 
 // The sidebar's rail goes by its width, not a flag: dragging its edge narrows it too.
@@ -113,7 +116,7 @@ export default class Agents extends View {
     this.migratingPins = new Set();
     cx.timer.every(30000, (cx) => cx.notify());
     // Key command "<key>": "agents-tree.waiting" (keys.json): go to the latest agent or job waiting for you.
-    cx.spawn(async () => {
+    cx.spawn(async (cx) => {
       try {
         for (;;) {
           const c = await nextCommand();
@@ -146,13 +149,9 @@ export default class Agents extends View {
     for (const a of agents()) {
       if ((a.status === "blocked" || a.status === "done") && a.address !== here) found.push({ key: a.address, at: this.since(a), seq: a.seq, pane: a.pane });
     }
-    for (const k of terminals()) {
-      const l = k.labels ?? {};
-      if (!l.job || k.state !== "live" || k.reported || k.status || k.address === here) continue;
-      if (l["job.state"] !== "done" && l["job.state"] !== "failed") continue;
-      // a connected machine's labels omit the machine
-      const q = (id) => (id && k.address.includes("/") && !id.includes("/") ? `${k.address.split("/")[0]}/${id}` : id);
-      found.push({ key: k.address, at: (Number(l["job.end"]) || 0) * 1000, seq: 0, terminal: k.address, space: q(l["herdr.space"]), tab: q(l["herdr.tab"]) });
+    for (const j of listJobs()) {
+      if (j.state === "working" || j.hidden || j.address === here) continue;
+      found.push({ key: j.address, at: (j.end ?? 0) * 1000, seq: 0, terminal: j.address, space: j.space, tab: j.tab });
     }
     found.sort((x, y) => y.at - x.at || y.seq - x.seq);
     this.visited ??= new Set();

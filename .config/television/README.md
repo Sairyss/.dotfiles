@@ -29,8 +29,21 @@ mixes with them.
   zoxide directories".
 - `scripts/lib/align-rows.sh`: `align_rows`, aligns the columns of a `list`
   output (name padded, then a value) and adds a display field.
+- `scripts/lib/clipboard.sh`: `copy_text`, the clipboard with wl-copy, xclip
+  or pbcopy.
+- `scripts/lib/preview.sh`: `render_markdown` and helpers, for previews that
+  are Markdown (`[preview] format = "markdown"`).
+- `scripts/lib/atlassian.sh`: settings, API calls and helpers of the Bitbucket
+  and Jira channels.
+- `scripts/edit-file`: opens a file (at a line) in neovim through
+  `herdr-run --edit` inside herdr, else in `$EDITOR`. For "edit" actions.
+- `scripts/bat-line`: a file preview with one line highlighted.
 - `scripts/dir-preview`: the preview of a directory (top-level directories as a
   tree, like yazi's). Channels pass the depth as a second argument.
+
+The herdr desktop app shows these channels in its own picker, which reads a
+few keys `tv` ignores (`[metadata] machine`, `[preview] format`, ...): see
+`~/.config/herdr-app/mods/README.md`, "Television channels".
 
 Before copying a block between scripts, check whether it belongs in a library.
 

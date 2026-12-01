@@ -254,6 +254,13 @@ export default class JobsPopup extends View {
   // its own, so it starts in a new tab (the way herdr-run --job does) in the folder it ran in.
   restart(e) {
     if (e.hist) {
+      // A --job tab opens in the focused space, on its machine; the folder is the machine the entry ran on (its key is
+      // "<address>:<start>", an address on a connected machine "<machine>/t3"), so both must be the same.
+      const machineOf = (addr) => (addr?.includes("/") ? addr.slice(0, addr.indexOf("/")) : "");
+      const machine = machineOf(e.key.slice(0, e.key.lastIndexOf(":")));
+      if (machine !== machineOf(this.was.terminal)) {
+        return void notify({ title: "Not run again", body: `It ran on ${machine || "this computer"}: focus a terminal there first.`, level: "warning", timeout: 4000 });
+      }
       closeOverlay(props().overlay);
       return void appRun(["--from", this.was.terminal ?? "", ...(e.cwd ? ["--cwd", e.cwd] : []), "--job", "--", e.cmd], { failTitle: "Could not run the command again" });
     }

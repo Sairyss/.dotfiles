@@ -78,6 +78,7 @@
     "y": "prefix.copy-mode",
     "shift-p": "prefix.review-toggle",
     "shift-r": "prefix.review-paste",
+    "shift-g": "prefix.send-prefix",
     "p": "prefix.review-focus",
     "shift-e": "prefix.review-send",
     "shift-v": "prefix.review-view",

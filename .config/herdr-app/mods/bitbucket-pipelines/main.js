@@ -14,7 +14,7 @@
 // Props (on the layout block): block, the block's id, so it grows and shrinks with its list.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { props, exec, run, shared, setShared, window as appWindow } from "herdr";
+import { props, run, shared, setShared, window as appWindow } from "herdr";
 import { panelTheme as theme } from "./shared-theme.js";
 import { secretValues } from "./shared-secrets.js";
 import { ago } from "./shared-util.js";
@@ -67,12 +67,10 @@ async function get(cx, auth, url) {
 }
 
 // Values of the variables above: the app's environment, then `secret-get` (the keyring), then a login shell, each
-// step only for what is still missing (secretValues in lib/secrets.js). The repo-specific token wins, so the generic
-// one is only asked for when that one is not stored.
+// step only for what is still missing (secretValues in lib/secrets.js). BITBUCKET_PIPELINE_USERS is optional, so a
+// missing one doesn't start the login shell.
 const envValues = () => secretValues(NAMES, {
-  keyring: [NAMES[0], NAMES[2], NAMES[1], NAMES[3]],
-  skip: (name, v) => name === NAMES[1] && v[NAMES[2]],
-  done: (v) => v[NAMES[0]] && (v[NAMES[1]] || v[NAMES[2]]) && v[NAMES[3]],
+  done: (v) => v.ATLASSIAN_EMAIL && v.BITBUCKET_TOKEN && v.BITBUCKET_REPO,
 });
 
 const repoOf = (e) => (/^[\w.-]+\/[\w.-]+$/.test(e.BITBUCKET_REPO) ? e.BITBUCKET_REPO : null);

@@ -1,7 +1,7 @@
 [metadata]
 name = "dotenv"
 description = "Search environment variables in .env* files of the current directory or the top zoxide directories"
-requirements = ["rg", "bat", "wl-copy", "zoxide"]
+requirements = ["rg", "bat", "zoxide"]
 
 [source]
 # Output format: file:line:KEY=VALUE
@@ -9,7 +9,6 @@ requirements = ["rg", "bat", "wl-copy", "zoxide"]
 # Nothing found: a single placeholder entry (file ".") explaining why the list is empty
 command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/dotenv-vars"
 display = "{split:\\::2} [{split:\\::0}]"
-output = "{split:=:1..}"
 
 [preview]
 # Show the file with the target line highlighted
@@ -29,7 +28,6 @@ enter = "actions:copy"
 
 [actions.copy]
 description = "Copy the selected variable's value to the clipboard"
-# Read the value from the file (safe for any quoting), strip one pair of surrounding quotes.
-# Placeholder entry (not a file) copies nothing.
-command = "[ -f '{split:\\::0}' ] && sed -n '{split:\\::1}p' '{split:\\::0}' | sed -E 's/^[^=]*=//; s/^\"(.*)\"$/\\1/; s/^'\"'\"'(.*)'\"'\"'$/\\1/' | tr -d '\\n' | wl-copy"
+# read from the file by the script (safe for any quoting); the placeholder entry copies nothing
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/dotenv-vars copy '{split:\\::0}' '{split:\\::1}'"
 mode = "execute"

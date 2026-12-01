@@ -17,15 +17,17 @@ ctrl-m = "actions:move"
 
 [actions.open]
 description = "Open the selected file with default application"
-command = "xdg-open {} 2>/dev/null || open {}"
+command = "xdg-open '{}' 2>/dev/null || open '{}'"
 mode = "fork"
 
 [actions.delete]
-description = "Delete the selected file"
-command = "rm -i {}"
-mode = "execute"
+# to the trash, not rm: no prompt is needed (the herdr app's picker runs actions without a terminal to answer
+# one) and a wrong key can be undone
+description = "Move the selected file to the trash (gio trash, else trash-put)"
+command = "gio trash '{}' 2>/dev/null || trash-put '{}'"
+mode = "fork"
 
 [actions.move]
 description = "Move the selected file to current directory"
-command = "mv {} ."
+command = "mv -n '{}' ."
 mode = "fork"

@@ -38,8 +38,9 @@
 // A preview command of a channel without `format` gets TV_PREVIEW_COLS: the columns the preview pane holds, to wrap text at.
 // alt-m, the icon next to Esc and the footer chip toggle full screen (see toggleMax).
 // Open it with mod.open:tv (a channel list) or openOverlay({ mod: "tv", kind: "dialog", props: { channel: "name" } })
-// to start in one channel. Actions run with HERDR_RUN_TARGET=app and HERDR_APP_RUN_FROM=<terminal that was focused>,
-// so `herdr-run` in a channel's scripts places the command like it does from a terminal. Not supported (yet):
+// to start in one channel. Actions run here get HERDR_RUN_TARGET=app and HERDR_APP_RUN_FROM=<terminal that was focused>
+// (not on another machine: see `sh` below), so `herdr-run` in a channel's scripts places the command like it does
+// from a terminal. Not supported (yet):
 // multi-select, tv's remote-control/mode keys, `become`, actions that need a tty of their own.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, TextView } from "gpui-base";
@@ -423,17 +424,23 @@ export default class Tv extends View {
       was: this.was,
     });
     const maximize = !this.maximized;
-    this.close();
+    this.dismiss();
     if (maximize) openOverlay({ mod: "tv", kind: "dialog", modal: true, width: 1, height: 1, props: { maximized: true } });
     else runCommand("mod.open", { name: "tv" }); // the size of mods/tv/mod.json
   }
 
-  close() {
-    // nothing that is still running may touch the dialog or start more commands
+  // Leaves the picker: closes its dialog.
+  dismiss() {
+    this.close();
+    closeOverlay(props().overlay);
+  }
+
+  // Also the app's cleanup hook (the dialog is going, by Esc or by dismiss()): nothing that is still running may
+  // touch the dialog or start more commands.
+  async close() {
     this.closed = true;
     this.token++;
     this.ptoken++;
-    closeOverlay(props().overlay);
   }
 
   // ------------------------------------------------------------------------------------------------ channels
@@ -738,7 +745,7 @@ export default class Tv extends View {
     if (!e) return;
     const out = expand(this.ch.def.source?.output ?? "{}", e.raw, { quote: false });
     bump(this.ch.name, e.raw);
-    this.close();
+    this.dismiss();
     exec("sh", ["-c", 'printf %s "$1" | { wl-copy || xclip -selection clipboard || pbcopy; } >/dev/null 2>&1', "sh", out])
       .then((r) => notify({ title: r.code ? "No clipboard tool found (wl-copy, xclip, pbcopy)" : "Copied", body: out.slice(0, 120), level: r.code ? "warning" : "info", timeout: 2500 }))
       .catch(() => {});
@@ -769,7 +776,7 @@ export default class Tv extends View {
       return;
     }
     bump(channel, e.raw); // not for "fork" actions: those manage entries (close, remove), they aren't uses
-    this.close();
+    this.dismiss();
     run().then(failed).catch(() => {});
   }
 
@@ -796,7 +803,7 @@ export default class Tv extends View {
   key(e, cx) {
     const k = (e.keystroke ?? e.key ?? "").toLowerCase();
     const stop = () => (cx.stop_propagation(), cx.notify());
-    if (k === "escape") return this.close(), cx.stop_propagation();
+    if (k === "escape") return this.dismiss(), cx.stop_propagation();
     if (this.ch && k !== "enter" && this.bindings()[k]) return this.act(this.bindings()[k], cx), cx.stop_propagation();
     if (MAX_KEYS.includes(k)) return this.toggleMax(), cx.stop_propagation();
     if (k in NAV) return this.move(NAV[k], cx), cx.stop_propagation();
@@ -1059,7 +1066,7 @@ export default class Tv extends View {
           .children(this.loading && (!this.liveCommand() || !this.entries.length) ? [this.spinner(t, 12), div().child("loading…")] : [div().child(count)]))
         .child(div().id("tv-max").flex_none().p(4).rounded(5).cursor_pointer().hover((s) => s.bg(t.hover)).on_click(() => this.toggleMax())
           .child(svg(this.maximized ? "mods/tv/minimize.svg" : "mods/tv/maximize.svg").size(14).text_color(t.dim)))
-        .child(div().id("tv-esc").flex_none().px(6).py(2).rounded(5).text_size(11).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(() => this.close()).child("Esc")))
+        .child(div().id("tv-esc").flex_none().px(6).py(2).rounded(5).text_size(11).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(() => this.dismiss()).child("Esc")))
       .child(h_flex().flex_none().h(36).px(10).gap(8).items_center().rounded(9).border_1().border_color(t.accent).bg(t.background)
         .child(svg("mods/workspace-chrome/search.svg").size(15).text_color(t.dim))
         .child(h_flex().flex_1().min_w(0).h_full().items_center().overflow_hidden().whitespace_nowrap().text_size(12.8)

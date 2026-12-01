@@ -5,7 +5,8 @@ requirements = ["git", "bat"]
 
 [source]
 command = [
-  { name = "Recent",    run = "git diff --name-only HEAD~10 HEAD 2>/dev/null || find . -type f -mtime -7 -not -path '*/.*' 2>/dev/null | head -100" },
+  # git prints paths from the repo's root: --show-cdup makes them relative to this directory, as the preview and edit want
+  { name = "Recent",    run = "cdup=$(git rev-parse --show-cdup 2>/dev/null) && git diff --name-only --diff-filter=d HEAD~10 HEAD 2>/dev/null | sed \"s|^|$cdup|\" || find . -type f -mtime -7 -not -path '*/.*' 2>/dev/null | head -100" },
   { name = "Last hour", run = "find . -type f -mmin -60 -not -path '*/.*' 2>/dev/null | head -100" },
 ]
 
@@ -17,7 +18,7 @@ command = "bat -n --color=always '{}'"
 enter = "actions:edit"
 
 [actions.edit]
-description = "Open the selected file in editor"
-command = "${EDITOR:-vim} {}"
+description = "Open the selected file: in neovim through herdr-run --edit inside herdr, else in $EDITOR (falls back to vim)"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/edit-file '{}'"
 shell = "bash"
 mode = "execute"

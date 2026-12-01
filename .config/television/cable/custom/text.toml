@@ -4,7 +4,8 @@ description = "A channel to find and select text from files"
 requirements = ["rg", "bat"]
 
 [source]
-command = "rg . --no-heading --line-number"
+# stdin from /dev/null: without a path rg reads stdin when that is no terminal (the herdr app's picker)
+command = "rg . --no-heading --line-number < /dev/null"
 display = "[{split:\\::..2}]\t{split:\\::2}"
 output = "{split:\\::..2}"
 

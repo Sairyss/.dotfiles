@@ -4,7 +4,8 @@ description = "Find TODO, FIXME, HACK, and XXX comments in codebase"
 requirements = ["rg", "bat"]
 
 [source]
-command = "rg -n --color=always '(TODO|FIXME|HACK|XXX|BUG|WARN):?'"
+# stdin from /dev/null: without a path rg reads stdin when that is no terminal (the herdr app's picker)
+command = "rg -n --color=always '(TODO|FIXME|HACK|XXX|BUG|WARN):?' < /dev/null"
 ansi = true
 output = "{strip_ansi|split:\\::..2}"
 
@@ -20,7 +21,7 @@ preview_panel = { header = "{strip_ansi|split:\\::..2}" }
 enter = "actions:edit"
 
 [actions.edit]
-description = "Open file in editor at the comment"
-command = "${EDITOR:-vim} '+{strip_ansi|split:\\::1}' '{strip_ansi|split:\\::0}'"
+description = "Open the file at the comment: in neovim through herdr-run --edit inside herdr, else in $EDITOR (falls back to vim)"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/edit-file '{strip_ansi|split:\\::0}' '{strip_ansi|split:\\::1}'"
 shell = "bash"
 mode = "execute"

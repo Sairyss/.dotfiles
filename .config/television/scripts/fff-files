@@ -20,6 +20,7 @@
 set -euo pipefail
 cfg=${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}
 source "$cfg/scripts/lib/herdr-run.sh"
+source "$cfg/scripts/lib/clipboard.sh"
 
 root() { git rev-parse --show-toplevel 2>/dev/null || pwd; }
 find_files() { python3 -I "$cfg/scripts/fff-search" "$@"; }
@@ -90,8 +91,7 @@ case ${1:-} in
                                  || git -C "$(dirname -- "$2")" rm --cached -q -- "$2" ;;
              *) git -C "$(dirname -- "$2")" add -- "$2" ;;
            esac ;;
-  copy)    printf %s "$2" | { wl-copy || xclip -selection clipboard || pbcopy; } >/dev/null 2>&1 \
-             || { echo "fff-files: no clipboard tool (wl-copy, xclip, pbcopy)" >&2; exit 1; } ;;
+  copy)    copy_text "$2" ;;
   paste)   [[ -n ${HERDR_APP_RUN_FROM:-} ]] || { echo "fff-files: no terminal was focused before the picker (herdr-app only)" >&2; exit 1; }
            paste_into "$HERDR_APP_RUN_FROM" "$2" shell ;;
   agent)   IFS=$'\t' read -r term app < <(agent_of "${HERDR_APP_RUN_FROM:-}") || true
