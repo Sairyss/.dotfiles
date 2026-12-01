@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# Usage: jira-issues list [mine|all] | preview <key> | open <url> | copy <text>
+# Jira issues, most recently updated first (the last 100). `mine`, the default, is what is assigned to you and not
+# done; `all` is everybody's issues updated in the last JIRA_ALL_DAYS days (default 30; a search without a
+# restriction is refused by Jira), limited to JIRA_PROJECT (a key, optional). `list` prints tab-separated: key, url,
+# status category word (new, indeterminate, done), summary, status name, assignee (all mode only), issue type, age,
+# a one-line label. `preview` shows the fields and the description as plain text. Read-only.
+# Settings: JIRA_URL (site, e.g. https://example.atlassian.net), ATLASSIAN_EMAIL (the same account email as for Bitbucket) and JIRA_TOKEN
+# (an Atlassian API token), each from the environment, else from `secret-get NAME` (see lib/atlassian.sh). The
+# token is sent to JIRA_URL only (over https).
+# Needs curl, jq, and xdg-open or open (open), wl-copy, xclip or pbcopy (copy). Shared code: lib/atlassian.sh.
+set -euo pipefail
+
+source "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/lib/atlassian.sh"
+
+usage() { echo "usage: jira-issues list [mine|all] | preview <key> | open <url> | copy <text>" >&2; exit 2; }
+
+load() {
+  [[ -z ${jira_url:-} ]] || return 0
+  jira_url=$(setting JIRA_URL); jira_url=${jira_url%/}
+  [[ -z $jira_url || $jira_url == http* ]] || jira_url=https://$jira_url
+  jira_user=$(setting ATLASSIAN_EMAIL)
+  jira_token=$(setting JIRA_TOKEN)
+  [[ $jira_url == https://* ]] || die "set JIRA_URL (https://<site>.atlassian.net)"
+  [[ -n $jira_user && -n $jira_token ]] || die "set ATLASSIAN_EMAIL and JIRA_TOKEN"
+}
+
+# api PATH: the body of a successful answer; the error text of a failed one
+api() {
+  local out code
+  out=$(curl_auth "$jira_user" "$jira_token" "$jira_url$1") || die "cannot reach Jira"
+  code=${out##*$'\n'}
+  case $code in
+    2??) printf '%s' "${out%$'\n'*}" ;;
+    401) die "Jira rejected the credentials" ;;
+    403) die "the token has no access to this" ;;
+    404) die "issue not found" ;;
+    *)   die "Jira answered $code" ;;
+  esac
+}
+
+list() {
+  local mode=${1:-mine} jql proj=${JIRA_PROJECT:-}
+  load
+  [[ $proj =~ ^[A-Za-z0-9_]*$ ]] || die "JIRA_PROJECT must be a project key"
+  if [[ $mode == mine ]]; then
+    jql='assignee = currentUser() AND statusCategory != Done'
+  else
+    [[ ${JIRA_ALL_DAYS:-30} =~ ^[0-9]+$ ]] || die "JIRA_ALL_DAYS must be a number"
+    jql="updated >= -${JIRA_ALL_DAYS:-30}d"
+    [[ -z $proj ]] || jql="project = $proj AND $jql"
+  fi
+  api "/rest/api/3/search/jql?maxResults=100&fields=summary,status,assignee,issuetype,updated&jql=$(jq -rn --arg q "$jql ORDER BY updated DESC" '$q | @uri')" |
+    jq -r --arg mode "$mode" --arg site "$jira_url" "$(bb_ago_def)"'
+      (.issues // [])[]
+      | (.fields.status.statusCategory.key // "") as $cat
+      | (.fields.summary | gsub("[\u0001-\u001f\u007f]+"; " ")) as $sum
+      | (.fields.status.name // "") as $st
+      | (if $mode == "all" then ((.fields.assignee.displayName // "Unassigned") | gsub("[\u0001-\u001f\u007f]+"; " ")) else "" end) as $who
+      | (.fields.issuetype.name // "") as $type
+      | (.fields.updated | ago) as $age
+      | [ .key, "\($site)/browse/\(.key)", $cat, $sum, $st, $who, $type, $age,
+          ([.key, $sum, $who] | map(select(. != "")) | join("  ")) ]
+      | @tsv'
+}
+
+preview() {
+  local issue
+  load
+  issue=$(api "/rest/api/3/issue/$1?fields=summary,status,assignee,reporter,issuetype,priority,labels,updated,description")
+  jq -r 'def c: gsub("[\u0001-\u001f\u007f]"; " ");
+    "\u001b[1m\(.key)  \(.fields.summary | c)\u001b[0m\n\(.fields.issuetype.name // "" | c)  \(.fields.status.name // "" | c)  \(.fields.priority.name // "" | c)\nassignee: \(.fields.assignee.displayName // "none" | c)   reporter: \(.fields.reporter.displayName // "?" | c)\(if (.fields.labels // []) | length > 0 then "\nlabels: \(.fields.labels | join(", ") | c)" else "" end)\n"' <<<"$issue"
+  # the description is Atlassian document format (a tree): its text nodes, one line per paragraph or list item
+  jq -r 'def txt: if type == "object" then (if .type == "text" then .text elif .type == "hardBreak" then "\n" else ((.content // []) | map(txt) | join("")) end) else "" end;
+         def block: if .type == "paragraph" or .type == "heading" or .type == "codeBlock" then txt
+           elif .type == "bulletList" or .type == "orderedList" then ((.content // []) | map("- " + (block)) | join("\n"))
+           elif .type == "listItem" then ((.content // []) | map(block) | join(" "))
+           else txt end;
+         (.fields.description // {}) | (.content // []) | map(block) | join("\n\n")' <<<"$issue" | strip_ctl | head -n 80
+}
+
+case ${1:-} in
+  list)    case ${2:-mine} in mine|all) list "${2:-mine}" ;; *) echo "jira-issues: unknown scope: $2" >&2; exit 2 ;; esac ;;
+  preview) [[ $# -ge 2 && $2 =~ ^[A-Za-z][A-Za-z0-9_]*-[0-9]+$ ]] || usage; preview "$2" ;;
+  open)    [[ $# -ge 2 ]] || usage; open_url "$2" ;;
+  copy)    [[ $# -ge 2 ]] || usage; copy_text "$2" ;;
+  *) usage ;;
+esac

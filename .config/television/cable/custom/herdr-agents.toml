@@ -1,0 +1,42 @@
+[metadata]
+name = "herdr-agents"
+description = "Find a running coding agent in the herdr desktop app by its title, space or tab, and jump to it"
+requirements = ["herdr-app", "hc", "jq"]
+# Used only by herdr-app's tv mod: the script lists the agents of this computer and every connected machine itself
+machine = "host"
+
+[source]
+# Output format: terminal<TAB>status<TAB>title<TAB>space / tab<TAB>directory with ~<TAB>program<TAB>display label
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/herdr-agents list"
+display = "{split:\\t:6}"
+# Used only by herdr-app's tv mod (see mods/README.md, "row decoration"): a bar in the colour of the agent's
+# status, the title in bold with the space and tab dimmed after it, and the program and status as pills
+color = "{split:\\t:1}"
+title = "{split:\\t:2}"
+detail = "{split:\\t:3}"
+states = [
+  { match = "blocked", color = "red" },
+  { match = "done", color = "green" },
+  { match = "working", color = "blue" },
+]
+badges = [
+  { text = "{split:\\t:5}", color = "dim" },
+  { text = "{split:\\t:1}", color = "{split:\\t:1}" },
+]
+no_sort = true
+frecency = false
+
+[preview]
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/herdr-agents preview '{split:\\t:0}'"
+
+[ui.preview_panel]
+header = "{split:\\t:2}  ({split:\\t:4})"
+footer = "enter: jump to the agent"
+
+[keybindings]
+enter = "actions:focus"
+
+[actions.focus]
+description = "Show the agent's space and tab and focus its terminal (herdr-app do pane.focus)"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/herdr-agents focus '{split:\\t:0}'"
+mode = "execute"

@@ -67,6 +67,12 @@ the ones you used most first, then `custom` ones; a channel whose tools
 type to filter, up/down (or `ctrl-n`/`ctrl-p`) to move, enter or a click to
 run the enter action, `esc` to close.
 
+`alt-m`, the icon next to Esc or the footer chip makes it full screen
+and back to the usual size (`width` in `mods/tv/mod.json`). An overlay can't be
+resized, so the popup is closed and opened again; the channel, source, filter
+and selected entry are kept, so the results are the same. A channel that binds
+`alt-m` keeps its own action.
+
 What it reads from a channel: `source.command` (one command, a list, or
 `{ name, run }` entries; `ctrl-s` or the tabs switch between them),
 `source.display`, `source.output`, `source.no_sort`, `source.entry_delimiter`,
@@ -344,9 +350,8 @@ too. A token in the environment wins over one saved by the setup form.
 Missing values are looked up with
 `secret-get NAME` (`~/.config/.zsh/scripts/secret-get`: environment, then
 `secret-tool lookup Title NAME`; so shells don't have to export them on
-every start), and only then by asking the login shell. Set `BITBUCKET_USER`
-and `BITBUCKET_TOKEN` (or `BITBUCKET_PIPELINES_TOKEN`
-to leave the other alone), with the scopes `read:pipeline:bitbucket` and
+every start), and only then by asking the login shell. Set `ATLASSIAN_EMAIL`
+and `BITBUCKET_TOKEN`, with the scopes `read:pipeline:bitbucket` and
 `read:user:bitbucket`, plus `BITBUCKET_REPO` (`workspace/repo`, as in the
 repository's Bitbucket URL; no checkout is read, so the code can be on
 another machine). Optional:

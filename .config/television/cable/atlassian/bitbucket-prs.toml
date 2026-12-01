@@ -1,0 +1,64 @@
+[metadata]
+name = "bitbucket-prs"
+description = "Open Bitbucket pull requests: yours first (ctrl-s: everybody's), with the description, reviewers and changed files in the preview; enter opens one in the browser"
+requirements = ["curl", "jq"]
+# Used only by herdr-app's tv mod: always run on this computer, also when a terminal of another machine is focused
+# (the Bitbucket tokens are only stored here)
+machine = "host"
+
+[source]
+# Output format: PR id<TAB>url<TAB>status word<TAB>title<TAB>source branch<TAB>author (only in the list of all)<TAB>age<TAB>approvals<TAB>label<TAB>branch without feature/
+# Two sources, ctrl-s (cycle_sources) switches: the PRs you wrote, then everybody's (the last 50 each).
+# Settings (repository, account, tokens) are described at the top of the script.
+command = [
+  "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/bitbucket-prs list mine",
+  "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/bitbucket-prs list all",
+]
+display = "{split:\\t:8}"
+no_sort = true
+frecency = false
+# Used only by herdr-app's tv mod (see mods/README.md, "row decoration"): a bar in the colour of the review state,
+# the title in bold and pills for the review state, the branch (without "feature/"), the author, the approvals and the age
+color = "{split:\\t:2}"
+title = "{split:\\t:3}"
+# about 39 characters: a long title is cut with "…" so the badges (the author especially) stay visible
+title_max = 300
+states = [
+  { match = "^changes", color = "red" },
+  { match = "^approved", color = "green" },
+  { match = "^draft", color = "dim", shape = "hollow" },
+  { match = ".", color = "blue" },
+]
+badges = [
+  { text = "{split:\\t:2}", color = "{split:\\t:2}" },
+  { text = "{split:\\t:9}", color = "blue", icon = "layers", max = 260 },
+  { text = "{split:\\t:5}", color = "purple" },
+  { text = "{split:\\t:7}", color = "green", icon = "check" },
+  { text = "{split:\\t:6}", color = "dim", icon = "clock" },
+]
+
+[preview]
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/bitbucket-prs preview '{split:\\t:0}'"
+
+[ui.preview_panel]
+footer = "enter: open in browser  ^y: copy url  ^b: copy branch  ^s: mine / all  ^r: reload"
+
+[keybindings]
+enter = "actions:open"
+ctrl-y = "actions:copy"
+ctrl-b = "actions:branch"
+
+[actions.open]
+description = "Open the pull request in the browser"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/bitbucket-prs open '{split:\\t:1}'"
+mode = "execute"
+
+[actions.copy]
+description = "Copy the pull request's URL to the clipboard"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/bitbucket-prs copy '{split:\\t:1}'"
+mode = "execute"
+
+[actions.branch]
+description = "Copy the pull request's full source branch name (with feature/) to the clipboard, looked up by id"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/bitbucket-prs branch '{split:\\t:0}'"
+mode = "execute"

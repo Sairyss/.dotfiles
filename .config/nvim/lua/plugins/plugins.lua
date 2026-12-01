@@ -251,14 +251,14 @@ return {
   --     return {
   --       providers = {
   --         bitbucket = {
-  --           user = secret("BITBUCKET_USER"),
+  --           user = secret("ATLASSIAN_EMAIL"),
   --           token = secret("BITBUCKET_TOKEN"),
   --           cache_ttl = 300, -- Set to 0 to disable caching.
   --         },
   --         ---@type AtlasJiraConfig
   --         jira = {
   --           base_url = secret("JIRA_URL"),
-  --           email = secret("JIRA_EMAIL"), -- Required for basic authentication only.
+  --           email = secret("ATLASSIAN_EMAIL"), -- Required for basic authentication only.
   --           --- See: https://support.atlassian.com/atlassian-account/docs/manage-api-tokens-for-your-atlassian-account/
   --           token = secret("JIRA_TOKEN"),
   --           auth_method = "basic", -- "basic" or "bearer", defaults to "basic". If using bearer, set `token` to your API token.

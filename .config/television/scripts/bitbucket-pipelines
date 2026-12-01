@@ -4,56 +4,21 @@
 # started, `all` shows everybody's). `list` prints tab-separated: build number, uuid, url, status word,
 # branch, pipeline name, starter (all mode only), age, a one-line label (see the channel for how the tv mod decorates them).
 # `preview` shows the steps of a pipeline and the tail of the first failed step's log. Read-only.
-# Settings are the ones of herdr-app's bitbucket-pipelines mod and are looked up the same way, nothing is stored
-# here: BITBUCKET_USER (account email), BITBUCKET_PIPELINES_TOKEN or BITBUCKET_TOKEN (an API token with the scopes
-# read:pipeline:bitbucket and read:user:bitbucket), BITBUCKET_REPO ("workspace/repo"), optional
+# Settings, nothing is stored here: ATLASSIAN_EMAIL (account email), BITBUCKET_TOKEN (an API token with the scopes
+# read:pipeline:bitbucket, read:user:bitbucket and read:repository:bitbucket), BITBUCKET_REPO ("workspace/repo"), optional
 # BITBUCKET_PIPELINE_USERS (comma-separated account ids or uuids, default: the token's user). Each comes from the
 # environment, else from `secret-get NAME` ($SECRET_GET, else PATH, else ~/.config/.zsh/scripts/secret-get); the
 # optional BITBUCKET_PIPELINE_USERS only from the environment, as in the mod.
 # The token goes to curl on stdin (-K -), never on a command line.
-# Needs curl, jq, and xdg-open or open (open), wl-copy, xclip or pbcopy (copy).
+# Needs curl, jq, and xdg-open or open (open), wl-copy, xclip or pbcopy (copy). Shared code: lib/atlassian.sh.
 set -euo pipefail
 
-API=https://api.bitbucket.org/2.0
-die() { echo "bitbucket-pipelines: $*" >&2; exit 1; }
+source "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/lib/atlassian.sh"
+
+API=$(bb_base)
 usage() { echo "usage: bitbucket-pipelines list [mine|all] | preview <pipeline-uuid> | open <url> | copy <url>" >&2; exit 2; }
-
-# value of setting $1 from secret-get (silent when it has none); the caller has looked at the environment already
-keyring() {
-  local sg=${SECRET_GET:-}
-  [[ -n $sg ]] || sg=$(command -v secret-get || echo "${XDG_CONFIG_HOME:-$HOME/.config}/.zsh/scripts/secret-get")
-  [[ -x $sg ]] && "$sg" -q "$1" 2>/dev/null || true
-}
-# value of setting $1: the environment, else the keyring
-setting() { local v=${!1:-}; [[ -n $v ]] || v=$(keyring "$1"); printf '%s' "$v"; }
-
-load_settings() {
-  [[ -z ${repo:-} ]] || return 0
-  user=$(setting BITBUCKET_USER)
-  repo=$(setting BITBUCKET_REPO)
-  # the repository-specific token wins over the generic one; the keyring is only asked when the environment
-  # has neither (so a complete environment never reaches it)
-  token=${BITBUCKET_PIPELINES_TOKEN:-${BITBUCKET_TOKEN:-}}
-  if [[ -z $token ]]; then token=$(keyring BITBUCKET_PIPELINES_TOKEN); [[ -n $token ]] || token=$(keyring BITBUCKET_TOKEN); fi
-  [[ -n $user && -n $token ]] || die "set BITBUCKET_USER and BITBUCKET_TOKEN"
-  [[ $repo =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "set BITBUCKET_REPO (workspace/repo)"
-}
-
-# api URL: the body of a successful answer; the error text of a failed one
-api() {
-  local out code cred="$user:$token"
-  cred=${cred//\\/\\\\}; cred=${cred//\"/\\\"}
-  out=$(printf 'user = "%s"\n' "$cred" | curl -sSL -g --max-time 20 -K - -H "Accept: ${ACCEPT:-application/json}" -w '\n%{http_code}' "$1") \
-    || die "cannot reach Bitbucket"
-  code=${out##*$'\n'}
-  case $code in
-    2??) printf '%s' "${out%$'\n'*}" ;;
-    401) die "Bitbucket rejected the credentials" ;;
-    403) die "the token lacks a scope (read:pipeline:bitbucket, read:user:bitbucket) or access" ;;
-    404) die "repository or pipeline not found" ;;
-    *)   die "Bitbucket answered $code" ;;
-  esac
-}
+load_settings() { bb_load_settings; user=$bb_user repo=$bb_repo; }
+api() { bb_api "$@"; }
 
 list() {
   local mode=${1:-mine} who='[]' me
@@ -65,10 +30,7 @@ list() {
       who=$(jq -c '[.account_id, .uuid] | map(select(. != null))' <<<"$me")
     fi
   fi
-  api "$API/repositories/$repo/pipelines/?sort=-created_on&pagelen=100" | jq -r --arg repo "$repo" --arg mode "$mode" --argjson who "$who" '
-    def ago: try ((now - (sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | fromdateiso8601)) as $s
-      | if $s < 90 then "just now" elif $s < 5400 then "\(($s / 60) | round)m ago"
-        elif $s < 129600 then "\(($s / 3600) | round)h ago" else "\(($s / 86400) | round)d ago" end) catch "";
+  api "$API/repositories/$repo/pipelines/?sort=-created_on&pagelen=100" | jq -r --arg repo "$repo" --arg mode "$mode" --argjson who "$who" "$(bb_ago_def)"'
     (.values // [])[]
     | select($mode == "all" or ((.creator.account_id // "") as $a | (.creator.uuid // "") as $u | ($who | index($a)) != null or ($who | index($u)) != null))
     # a pipeline waiting for someone to press the Run button of a manual step is IN_PROGRESS with stage PAUSED:
@@ -119,12 +81,7 @@ preview() {
 case ${1:-} in
   list)    case ${2:-mine} in mine|all) list "${2:-mine}" ;; *) echo "bitbucket-pipelines: unknown scope: $2" >&2; exit 2 ;; esac ;;
   preview) [[ $# -ge 2 ]] || usage; preview "$2" ;;
-  open)    [[ $# -ge 2 ]] || usage
-           if command -v xdg-open >/dev/null 2>&1; then nohup xdg-open "$2" >/dev/null 2>&1 &
-           elif command -v open >/dev/null 2>&1; then open "$2" >/dev/null 2>&1 &
-           else die "no xdg-open or open to start a browser"; fi ;;
-  copy)    [[ $# -ge 2 ]] || usage
-           printf %s "$2" | { wl-copy || xclip -selection clipboard || pbcopy; } >/dev/null 2>&1 \
-             || die "no clipboard tool (wl-copy, xclip, pbcopy)" ;;
+  open)    [[ $# -ge 2 ]] || usage; open_url "$2" ;;
+  copy)    [[ $# -ge 2 ]] || usage; copy_text "$2" ;;
   *) usage ;;
 esac

@@ -105,7 +105,11 @@
       "m": "prefix.tv:man-pages",
       "h": "prefix.tv:tldr",
       "c": "prefix.tv:zsh-history",
-      "e": "prefix.tv:dotenv"
+      "e": "prefix.tv:dotenv",
+      "a": "prefix.tv:herdr-agents",
+      "p": "prefix.tv:bitbucket-prs",
+      "j": "prefix.tv:jira-issues",
+      "b": "prefix.tv:bitbucket-pipelines"
     },
     "f": {
       "_name": "Find",

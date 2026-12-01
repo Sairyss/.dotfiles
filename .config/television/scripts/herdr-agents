@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Usage: herdr-agents list | preview <terminal> | focus <terminal>
+# Finds the coding agents running in the herdr desktop app (any space, tab or connected machine) by their title.
+# `list` prints one row per agent: terminal address, status (working, blocked, done, idle or empty), title,
+# "space / tab", directory (with ~), program (claude-code, ...), display label. The title is the one the agent
+# sets on its terminal (Claude Code: the session title), else the name given to the terminal, else the tab's.
+# `preview` prints the end of the terminal's screen; `focus` shows the agent's space and tab and focuses it.
+# The app only: the terminal UI has no such list. Needs herdr-app, hc and jq (HERDR_APP_BIN, HC_BIN override them).
+set -euo pipefail
+
+source "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/lib/herdr-run.sh"
+source "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/lib/align-rows.sh"
+
+prog=${HERDR_APP_BIN:-herdr-app}
+hc=${HC_BIN:-hc}
+
+# the app puts a status glyph or spinner before the title ("✳ Fix login", "⠋ - Fix login"): drop it
+clean() { sed -E 's/^[^[:alnum:]~\/([]+//; s/[[:space:]]+/ /g; s/ $//' <<<"$1"; }
+
+case ${1:-} in
+  list)
+    [[ $(herdr_target) == app ]] || { echo "herdr-agents: needs the herdr desktop app" >&2; exit 1; }
+    # empty fields are "-" in the pipe: read treats a tab as whitespace and would merge neighbouring empty ones
+    while IFS=$'\t' read -r term status name space tab agent; do
+      info=$("$hc" get "$term" --json 2>/dev/null | jq -r '[.title // "-", .foreground.cwd // .cwd // "-"] | map(if . == "" then "-" else gsub("[\\t\\n]+"; " ") end) | @tsv') || info=
+      IFS=$'\t' read -r title dir <<<"${info:--	-}" || true
+      [[ $name == - ]] && name=
+      [[ $title == - ]] && title=
+      [[ $dir == - ]] && dir=
+      [[ $status == - ]] && status=
+      title=$(clean "${name:-$title}")
+      # a shell-like title ("user@host:~/dir", a path) says nothing: use the tab's name, without its "N · "
+      if [[ -z $title || $title == "$term" || $title == *@* || $title == [~/]* ]]; then title=${tab#* · }; fi
+      printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$term" "$status" "$title" "$space / $tab" "${dir/#$HOME/\~}" "$agent"
+    done < <("$prog" ls | jq -r '
+      .spaces[] as $s | $s.tabs[] as $t | $t.terminals[] | select(.app != null)
+      | [.terminal, (.status // "-"), (.name // "-"), ($s.name // "-"), ($t.name // "-"), .app]
+      | map(if . == "" then "-" else gsub("[\\t\\n]+"; " ") end) | @tsv') |
+      align_rows 3 4 ;;
+  preview)
+    # (a screen has colours and many empty lines: show the last 60 lines of text)
+    "$hc" read "$2" 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 60 || true ;;
+  focus)
+    out=$("$prog" do pane.focus "$(jq -nc --arg t "$2" '{terminal: $t}')")
+    # herdr-app reports a refused command as {"error": ...} on stdout
+    if jq -e '.error' <<<"$out" >/dev/null 2>&1; then jq -r '.error' <<<"$out" >&2; exit 1; fi ;;
+  *) echo "usage: herdr-agents list | preview <terminal> | focus <terminal>" >&2; exit 2 ;;
+esac

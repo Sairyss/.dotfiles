@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# Usage: bitbucket-prs list [mine|all] | preview <pr-id> | open <url> | copy <text> | branch <pr-id>
+# The open pull requests of the repository, most recently updated first (the last 50). `mine`, the default, keeps
+# those you wrote, `all` shows everybody's. `list` prints tab-separated: id, url, status word (draft, changes,
+# approved or open), title, source branch, author (all mode only), age, approvals, a one-line label, the branch without "feature/".
+# `preview` shows the description, the reviewers and the changed files; `branch` copies the full source branch name
+# (looked up by id: a branch name is other people's text and must not be put in a shell command). Read-only.
+# Settings: ATLASSIAN_EMAIL (account email), BITBUCKET_REPO ("workspace/repo") and BITBUCKET_TOKEN (scopes:
+# read:pullrequest:bitbucket for the list, read:user:bitbucket to find out who you are for `mine`, and
+# read:repository:bitbucket). Each comes from the environment, else from `secret-get NAME` (see lib/atlassian.sh).
+# BITBUCKET_ACCOUNT_UUID (optional) skips the lookup of who you are.
+# Needs curl, jq, and xdg-open or open (open), wl-copy, xclip or pbcopy (copy). Shared code: lib/atlassian.sh.
+set -euo pipefail
+
+source "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/lib/atlassian.sh"
+
+usage() { echo "usage: bitbucket-prs list [mine|all] | preview <pr-id> | open <url> | copy <text> | branch <pr-id>" >&2; exit 2; }
+load() { bb_load_settings; }
+
+list() {
+  local mode=${1:-mine} q='' me
+  load
+  if [[ $mode == mine ]]; then
+    me=$(setting BITBUCKET_ACCOUNT_UUID)
+    [[ -n $me ]] || me=$(bb_api "$(bb_base)/user" | jq -r '.uuid // empty')
+    [[ -n $me ]] || die "cannot tell who you are (set BITBUCKET_ACCOUNT_UUID)"
+    q="&q=$(jq -rn --arg q "author.uuid=\"$me\"" '$q | @uri')"
+  fi
+  bb_api "$(bb_base)/repositories/$bb_repo/pullrequests?state=OPEN&sort=-updated_on&pagelen=50$q" |
+    jq -r --arg mode "$mode" "$(bb_ago_def)"'
+      (.values // [])[]
+      | ([(.participants // [])[] | select(.role == "REVIEWER")]) as $rev
+      | (if .draft then "draft"
+         elif any($rev[]; .state == "changes_requested") then "changes"
+         elif any($rev[]; .approved) then "approved" else "open" end) as $status
+      | ((.source.branch.name // "") | gsub("[\u0001-\u001f\u007f]+"; " ")) as $src
+      # shown without the "feature/" every branch of the team starts with (the copy action gets the full name)
+      | ($src | sub("^feature/"; "")) as $short
+      | ((.author.display_name // "") | gsub("[\u0001-\u001f\u007f]+"; " ")) as $who
+      | ([$rev[] | select(.approved)] | length) as $ok
+      | (if ($rev | length) > 0 then "\($ok)/\($rev | length)" else "" end) as $appr
+      | (.updated_on | ago) as $age
+      | [ (.id | tostring), .links.html.href, $status, (.title | gsub("[\u0001-\u001f\u007f]+"; " ")), $src,
+          (if $mode == "all" then $who else "" end), $age, $appr,
+          ([(.title | gsub("[\u0001-\u001f\u007f]+"; " ")), $short, (if $mode == "all" then $who else "" end)] | map(select(. != "")) | join("  ")),
+          $short ]
+      | @tsv'
+}
+
+preview() {
+  local id=$1 pr files
+  load
+  pr=$(bb_api "$(bb_base)/repositories/$bb_repo/pullrequests/$id")
+  jq -r 'def c: gsub("[\u0001-\u001f\u007f]"; " ");
+    "\u001b[1m#\(.id)  \(.title | c)\u001b[0m\n\(.source.branch.name | c) → \(.destination.branch.name | c)   \(.author.display_name // "" | c)   \(.state | ascii_downcase)\(if .draft then " (draft)" else "" end)   \(.comment_count // 0) comments\n"' <<<"$pr"
+  jq -r 'def c: gsub("[\u0001-\u001f\u007f]"; " ");
+    (.participants // [])[] | select(.role == "REVIEWER")
+    | (if .state == "changes_requested" then "\u001b[31m✘\u001b[0m" elif .approved then "\u001b[32m✔\u001b[0m" else "\u001b[2m○\u001b[0m" end)
+      + " \(.user.display_name // "?" | c)"' <<<"$pr"
+  # the description is text written by people: shown as it is, the first 40 lines
+  jq -r '(.description // "") | gsub("\r"; "")' <<<"$pr" | strip_ctl | head -n 40 | sed '1s/^/\n/'
+  files=$(bb_api "$(bb_base)/repositories/$bb_repo/pullrequests/$id/diffstat?pagelen=100" 2>/dev/null) || files=
+  if [[ -n $files ]]; then
+    printf '\n\033[1mchanged files\033[0m\n'
+    jq -r '(.values // [])[] | "\(.status[0:1] | ascii_upcase)  \(.new.path // .old.path)  \u001b[2m+\(.lines_added) -\(.lines_removed)\u001b[0m"' <<<"$files" | strip_ctl | head -n 60
+  fi
+}
+
+case ${1:-} in
+  list)    case ${2:-mine} in mine|all) list "${2:-mine}" ;; *) echo "bitbucket-prs: unknown scope: $2" >&2; exit 2 ;; esac ;;
+  preview) [[ $# -ge 2 ]] || usage; preview "$2" ;;
+  branch)  [[ $# -ge 2 && $2 =~ ^[0-9]+$ ]] || usage; load
+           copy_text "$(bb_api "$(bb_base)/repositories/$bb_repo/pullrequests/$2" | jq -r '.source.branch.name')" ;;
+  open)    [[ $# -ge 2 ]] || usage; open_url "$2" ;;
+  copy)    [[ $# -ge 2 ]] || usage; copy_text "$2" ;;
+  *) usage ;;
+esac

@@ -1,0 +1,63 @@
+[metadata]
+name = "jira-issues"
+description = "Jira issues: assigned to you and not done first (ctrl-s: everybody's recent ones), with the fields and description in the preview; enter opens one in the browser"
+requirements = ["curl", "jq"]
+# Used only by herdr-app's tv mod: always run on this computer, also when a terminal of another machine is focused
+# (the Jira token is only stored here)
+machine = "host"
+
+[source]
+# Output format: key<TAB>url<TAB>status category word<TAB>summary<TAB>status name<TAB>assignee (only in the list of all)<TAB>issue type<TAB>age<TAB>label
+# Two sources, ctrl-s (cycle_sources) switches: your open issues, then everybody's recently updated ones (the last
+# 100 each). Settings (site, account, token, project, days) are described at the top of the script.
+command = [
+  "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/jira-issues list mine",
+  "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/jira-issues list all",
+]
+display = "{split:\\t:8}"
+no_sort = true
+frecency = false
+# Used only by herdr-app's tv mod (see mods/README.md, "row decoration"): a bar in the colour of the status
+# category, the summary in bold and pills for the key, the status, the type, the assignee and the age
+color = "{split:\\t:2}"
+title = "{split:\\t:3}"
+title_max = 410
+states = [
+  { match = "^done", color = "green" },
+  { match = "^indeterminate", color = "amber" },
+  { match = "^new", color = "dim", shape = "hollow" },
+  { match = ".", color = "blue" },
+]
+badges = [
+  { text = "{split:\\t:0}", color = "blue" },
+  { text = "{split:\\t:4}", color = "{split:\\t:2}", max = 200 },
+  { text = "{split:\\t:6}", color = "dim", max = 160 },
+  { text = "{split:\\t:5}", color = "purple" },
+  { text = "{split:\\t:7}", color = "dim", icon = "clock" },
+]
+
+[preview]
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/jira-issues preview '{split:\\t:0}'"
+
+[ui.preview_panel]
+footer = "enter: open in browser  ^y: copy url  ^k: copy key  ^s: mine / all  ^r: reload"
+
+[keybindings]
+enter = "actions:open"
+ctrl-y = "actions:copy"
+ctrl-k = "actions:key"
+
+[actions.open]
+description = "Open the issue in the browser"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/jira-issues open '{split:\\t:1}'"
+mode = "execute"
+
+[actions.copy]
+description = "Copy the issue's URL to the clipboard"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/jira-issues copy '{split:\\t:1}'"
+mode = "execute"
+
+[actions.key]
+description = "Copy the issue's key to the clipboard"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/jira-issues copy '{split:\\t:0}'"
+mode = "execute"

@@ -9,7 +9,7 @@ machine = "host"
 [source]
 # Output format: build number<TAB>pipeline uuid<TAB>url<TAB>status<TAB>branch<TAB>pipeline name<TAB>starter (only in the list of all)<TAB>age<TAB>label
 # Two sources, ctrl-s (cycle_sources) switches: the pipelines you started, then everybody's (the last 100 each).
-# Settings (repository, account, token) are those of herdr-app's bitbucket-pipelines mod, see the script.
+# Settings (repository, account email, token) are described at the top of the script.
 command = [
   "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/bitbucket-pipelines list mine",
   "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/bitbucket-pipelines list all",
@@ -21,8 +21,8 @@ frecency = false
 # in the colour of the pipeline's result, pills for the result, the pipeline's name, who started it and its age
 color = "{split:\\t:3}"
 title = "{split:\\t:4}"
-# about 28 characters: a long branch name is cut and leaves room for the pills
-title_max = 215
+# about 30 characters: a long branch name is cut and leaves room for the pills
+title_max = 230
 # the status word is the result, or the state while it runs: first match wins
 states = [
   { match = "^success", color = "green" },

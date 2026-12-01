@@ -4,10 +4,9 @@
 // Everything comes from the environment (as the app sees it, else the desktop keyring, else your login shell),
 // so no account, repository or secret is in this repo. In the keyring, store each value with the attribute
 // Title set to the variable's name:
-//   BITBUCKET_USER   account name for API calls (Atlassian account email)
+//   ATLASSIAN_EMAIL  account name for API calls (Atlassian account email)
 //   BITBUCKET_TOKEN  an API token that may read pipelines (scopes read:pipeline:bitbucket and read:user:bitbucket).
 //                    Git's SSH keys can't be used: the REST API doesn't accept them.
-//   BITBUCKET_PIPELINES_TOKEN  optional, used instead of BITBUCKET_TOKEN, so another tool's token stays as it is.
 //   BITBUCKET_REPO   "workspace/repo", as in the repository's Bitbucket URL. No checkout is read, so the code
 //                    may live on another machine, container or VM.
 //   BITBUCKET_PIPELINE_USERS  optional, comma-separated account ids or uuids whose pipelines to show; default is
@@ -35,7 +34,7 @@ const API_TIMEOUT = 15000;
 const LOOKBACK = 100;
 // Sizes follow the usage panel (over9k-usage): a 28px header row inside 3px of top padding.
 const ROW = 46, PAD = 6, IDLE_H = PAD + HEAD;
-const NAMES = ["BITBUCKET_USER", "BITBUCKET_TOKEN", "BITBUCKET_PIPELINES_TOKEN", "BITBUCKET_REPO", "BITBUCKET_PIPELINE_USERS"];
+const NAMES = ["ATLASSIAN_EMAIL", "BITBUCKET_TOKEN", "BITBUCKET_REPO", "BITBUCKET_PIPELINE_USERS"];
 
 const within = (cx, promise, ms) => Promise.race([promise, cx.sleep(ms).then(() => { throw new Error("Bitbucket took too long"); })]);
 const reason = (e) => String(e?.message ?? e).slice(0, 120);
@@ -144,11 +143,10 @@ export default class BitbucketPipelines extends View {
 
   async config() {
     const e = await envValues();
-    const token = e.BITBUCKET_PIPELINES_TOKEN || e.BITBUCKET_TOKEN;
-    if (!e.BITBUCKET_USER || !token) throw setupError("set BITBUCKET_USER and BITBUCKET_TOKEN");
+    if (!e.ATLASSIAN_EMAIL || !e.BITBUCKET_TOKEN) throw setupError("set ATLASSIAN_EMAIL and BITBUCKET_TOKEN");
     const repo = repoOf(e);
     if (!repo) throw setupError("set BITBUCKET_REPO (workspace/repo)");
-    return { auth: basic(e.BITBUCKET_USER, token), repo, who: e.BITBUCKET_PIPELINE_USERS.split(",").map((s) => s.trim()).filter(Boolean) };
+    return { auth: basic(e.ATLASSIAN_EMAIL, e.BITBUCKET_TOKEN), repo, who: e.BITBUCKET_PIPELINE_USERS.split(",").map((s) => s.trim()).filter(Boolean) };
   }
 
   async fetch(cx, cfg) {

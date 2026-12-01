@@ -28,6 +28,8 @@ const app = (name, ...argv) => ["run", { name, argv }];
 // "window": a floating window (fast, but needs a click to focus);
 // "peek": Herdr's peek of a sub-terminal (takes the keyboard, a bit slower to appear).
 const POPUP_MODE = "dialog";
+// Size of those popups: the same as the tv popup (mods/tv/mod.json: width as a fraction of the window, height in px).
+const POPUP_SIZE = { width: 0.75, height: 880 };
 // true: new tabs, splits and popups start in the folder you were in; false: Herdr's own default
 // (the space's folder when no terminal is focused), for comparing.
 const KEEP_FOLDER = true;
@@ -303,8 +305,8 @@ export default class Prefix extends View {
           // Closed before the dialog opens: closing it afterwards hands the keyboard back to the pane behind.
           closeOverlay(overlay);
           openOverlay(POPUP_MODE === "window"
-            ? { kind: "window", key: `popup-${extra.name}`, width: 0.9, height: 0.9, layout: { type: "block", content: { terminal } } }
-            : { kind: "dialog", modal: true, width: 0.9, height: 0.9, layout: { type: "block", content: { terminal } } });
+            ? { kind: "window", key: `popup-${extra.name}`, ...POPUP_SIZE, layout: { type: "block", content: { terminal } } }
+            : { kind: "dialog", modal: true, ...POPUP_SIZE, layout: { type: "block", content: { terminal } } });
         } catch (err) {
           closeOverlay(overlay);
           notify({ title: `${extra.name} failed to start`, body: String(err), level: "error" });

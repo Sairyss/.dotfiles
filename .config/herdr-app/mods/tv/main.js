@@ -31,13 +31,14 @@
 // naming the focused terminal. For a channel whose secrets are only here, or one that reaches other machines
 // itself (herdr-zoxide lists them all). The default is "focused".
 //
+// alt-m, the icon next to Esc and the footer chip toggle full screen (see toggleMax).
 // Open it with mod.open:tv (a channel list) or openOverlay({ mod: "tv", kind: "dialog", props: { channel: "name" } })
 // to start in one channel. Actions run with HERDR_RUN_TARGET=app and HERDR_APP_RUN_FROM=<terminal that was focused>,
 // so `herdr-run` in a channel's scripts places the command like it does from a terminal. Not supported (yet):
 // multi-select, tv's remote-control/mode keys, `become`, actions that need a tty of their own.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { exec, hc, appHome, focused, theme, settings, props, closeOverlay, notify, shared, setShared, checking } from "herdr";
+import { exec, hc, appHome, focused, theme, settings, props, closeOverlay, openOverlay, run as runCommand, notify, shared, setShared, checking } from "herdr";
 import { alpha } from "./shared-ui.js";
 import { tone } from "./shared-theme.js";
 import { LineEditor, NONE, CHANGED } from "./shared-input.js";
@@ -288,6 +289,10 @@ function skin(t) {
 
 // ---- The mod ----
 const POPUP_H = 880, GAP = 10, ROW = 30, PREVIEW_FONT = 13, LINE = 17, MAX_ENTRIES = 100000, MAX_SHOWN = 2000, PREVIEW_LINES = 600;
+// alt-m: full screen and back (a channel that binds alt-m keeps it). The overlay can't be resized, so the
+// popup is closed and opened again at the other size, carrying the channel, source, filter and selection over
+// (shared "tv.carry"); the app reports no focused terminal then, so the one that was focused goes along.
+const MAX_KEYS = ["alt-m"];
 const NAV = { up: -1, down: 1, "ctrl-p": -1, "ctrl-n": 1, "ctrl-k": -1, "ctrl-j": 1, pageup: -10, pagedown: 10 };
 
 // Everything a channel runs (source, preview, actions) knows it runs for the app: its scripts then talk to the app's
@@ -349,8 +354,13 @@ export default class Tv extends View {
     // the prefix mod can't pass props to a mod.json popup: it leaves the channel in shared "tv.channel"
     this.opts.channel ??= shared("tv.channel") ?? undefined;
     if (shared("tv.channel")) setShared("tv.channel", null);
+    this.maximized = !!props()?.maximized;
+    // left by toggleMax() for the popup that replaces this one
+    this.carry = shared("tv.carry") ?? null;
+    if (this.carry) setShared("tv.carry", null);
+    if (this.carry?.channel) this.opts.channel = this.carry.channel;
     // taken before the dialog has the keyboard, so commands act on what was focused
-    this.was = focused() ?? {};
+    this.was = this.carry?.was ?? focused() ?? {};
     this.channels = null; // [{ name, def, missing, ... }] once loaded
     this.error = "";
     this.ch = null; // the open channel
@@ -384,8 +394,26 @@ export default class Tv extends View {
         if (c) this.openChannel(c, cx);
         else this.error = `No channel named ${this.opts.channel}`;
       }
+      // back in the channel list (or the channel is gone): at least the filter is the same
+      if (this.carry && !this.ch && this.carry.query) this.query = this.carry.query;
+      this.carry = null;
       cx.notify();
     });
+  }
+
+  // Closes this popup and opens it again full screen, or the usual size when it is full screen now.
+  toggleMax() {
+    setShared("tv.carry", {
+      channel: this.ch?.name ?? null,
+      srcIdx: this.srcIdx,
+      query: this.query,
+      sel: this.entries[this.view[this.sel]?.i]?.raw ?? null,
+      was: this.was,
+    });
+    const maximize = !this.maximized;
+    this.close();
+    if (maximize) openOverlay({ mod: "tv", kind: "dialog", modal: true, width: 1, height: 1, props: { maximized: true } });
+    else runCommand("mod.open", { name: "tv" }); // the size of mods/tv/mod.json
   }
 
   close() {
@@ -440,6 +468,13 @@ export default class Tv extends View {
     this.cache.clear();
     this.preview = { key: null, lines: null, busy: false };
     this.ed.reset();
+    // coming from toggleMax(): the source, filter and selection it left (the entry is picked again once they load)
+    const k = this.carry?.channel === c.name ? this.carry : null;
+    if (k) {
+      this.srcIdx = Math.min(k.srcIdx ?? 0, Math.max(0, sourcesOf(c.def).length - 1));
+      if (k.query) this.query = k.query;
+      this.restoreRaw = k.sel;
+    }
     this.toTop();
     this.handle.focus();
     bump(CHANNELS, c.name);
@@ -533,6 +568,10 @@ export default class Tv extends View {
         });
       this.refilter(!keepSel);
       if (prevSel != null) this.sel = Math.max(0, this.view.findIndex((v) => v.i === prevSel));
+      if (this.restoreRaw != null) {
+        this.sel = Math.max(0, this.view.findIndex((v) => this.entries[v.i].raw === this.restoreRaw));
+        this.restoreRaw = null;
+      }
       cx.notify();
       this.schedulePreview(cx);
     });
@@ -728,6 +767,7 @@ export default class Tv extends View {
     const stop = () => (cx.stop_propagation(), cx.notify());
     if (k === "escape") return this.close(), cx.stop_propagation();
     if (this.ch && k !== "enter" && this.bindings()[k]) return this.act(this.bindings()[k], cx), cx.stop_propagation();
+    if (MAX_KEYS.includes(k)) return this.toggleMax(), cx.stop_propagation();
     if (k in NAV) return this.move(NAV[k], cx), cx.stop_propagation();
     if (k === "ctrl-t" && this.ch) return this.back(cx), cx.stop_propagation();
     if (k === "ctrl-s" && this.ch && sourcesOf(this.ch.def).length > 1) {
@@ -939,6 +979,7 @@ export default class Tv extends View {
       if (sourcesOf(this.ch.def).length > 1) chips.push(this.chip(t, "source", "^s", "Next source", (cx) => (this.switchSource((this.srcIdx + 1) % sourcesOf(this.ch.def).length, cx), cx.notify())));
       chips.push(this.chip(t, "channels", "^t", "Back to the channel list", (cx) => this.back(cx)));
     }
+    chips.push(this.chip(t, this.maximized ? "restore size" : "full screen", "⌥m", "Full screen, and back to the usual size (the filter and selection stay)", () => this.toggleMax()));
     return v_flex().flex_none().gap(2)
       .child(h_flex().gap(4).flex_wrap().children(chips))
       .child(div().px(4).h(14).text_size(11).text_color(t.dim).truncate().child(this.hint));
@@ -969,12 +1010,14 @@ export default class Tv extends View {
       ? h_flex().gap(10).flex_1().min_h(0).child(this.channelList(t, rows)).child(this.channelPane(t, rows))
       : (portrait ? v_flex() : h_flex()).gap(GAP).flex_1().min_h(0).child(this.entryList(t, this.split(hasPreview, portrait).list)).when(hasPreview, (d) => d.child(this.previewPane(t, this.split(true, portrait).preview, portrait)));
 
-    return v_flex().id("tv").track_focus(this.handle).w_full().h(POPUP_H).bg(t.popover).text_size(13).px(18).pt(18).pb(8).gap(10)
+    return v_flex().id("tv").track_focus(this.handle).w_full().when(this.maximized, (d) => d.h_full()).when(!this.maximized, (d) => d.h(POPUP_H)).bg(t.popover).text_size(13).px(18).pt(18).pb(8).gap(10)
       .on_key_down((e, cx) => this.key(e, cx))
       .child(h_flex().flex_none().gap(10).items_center().child(crumbs).child(tabs ?? div())
         // a fixed slot, so the spinner replacing the count doesn't move the source tabs next to it
         .child(h_flex().flex_none().min_w(84).justify_end().whitespace_nowrap().gap(6).items_center().text_size(11).text_color(t.dim)
           .children(this.loading && (!this.liveCommand() || !this.entries.length) ? [this.spinner(t, 12), div().child("loading…")] : [div().child(count)]))
+        .child(div().id("tv-max").flex_none().p(4).rounded(5).cursor_pointer().hover((s) => s.bg(t.hover)).on_click(() => this.toggleMax())
+          .child(svg(this.maximized ? "mods/tv/minimize.svg" : "mods/tv/maximize.svg").size(14).text_color(t.dim)))
         .child(div().id("tv-esc").flex_none().px(6).py(2).rounded(5).text_size(11).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(() => this.close()).child("Esc")))
       .child(h_flex().flex_none().h(36).px(10).gap(8).items_center().rounded(9).border_1().border_color(t.accent).bg(t.background)
         .child(svg("mods/workspace-chrome/search.svg").size(15).text_color(t.dim))
