@@ -1,102 +1,20 @@
 #!/usr/bin/env bash
-# Usage: fff-files list | search <query> | preview <file> [git status] | open <file>
-#        | stage <file> <git status> | copy <file> | paste <file> | agent <file>
+# Usage: fff-files list | search <query>
 # Files of the current project (git root of the current directory, else the directory itself) ranked by fff
 # (github.com/dmtrKovalenko/fff) through scripts/fff-search. Prints: absolute path, TAB, path relative to the
-# project, TAB, git status, TAB, file name, TAB, directory
-# (the tv mod colours and lays out rows with them). `list` is every file, for television, which then filters and sorts with its own matcher;
-# `search` is fff's own ranking of a query (herdr-app's tv mod calls it on every keystroke, see the channel's
-# live_command). `open` hands the file to herdr-run --edit like project-files.
-# `preview`: a file changed in git (its status is the 3rd column) shows its diff against HEAD, a new one as all
-# added, through $FFF_PREVIEW_PAGER (default: the flags lazygit uses for delta, see lazygit/config.yml, plus bat's theme; plain
-# `git diff` colours without delta); any other file is shown by bat.
-# `stage` toggles staging (git add, or unstage when the status says it is staged). `copy` puts the path on the
-# clipboard. `paste` types the path into the terminal that was focused before the picker opened ($HERDR_APP_RUN_FROM,
-# set by herdr-app's tv mod), `agent` types "@path" into the agent running in the same tab, else the same space:
-# both like a person pasting, no Enter, so the text waits in the prompt (herdr-app's mods/review/paste.py; a path
-# under the target's folder is made relative to it, else it stays absolute).
-# Needs python3 and libfff_c (see fff-search), git, bat (preview, falls back to head), herdr-run (open); delta is
-# optional.
+# project, TAB, git status, TAB, file name, TAB, directory (the row format of scripts/file-rows; the tv mod
+# colours and lays out rows with it). `list` is every file, for television, which then filters and sorts with its
+# own matcher; `search` is fff's own ranking of a query (herdr-app's tv mod calls it on every keystroke, see the
+# channel's live_command). What the channel's keys do with a file is scripts/file-actions.
+# Needs python3 and libfff_c (see fff-search).
 set -euo pipefail
 cfg=${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}
-source "$cfg/scripts/lib/herdr-run.sh"
-source "$cfg/scripts/lib/clipboard.sh"
 
 root() { git rev-parse --show-toplevel 2>/dev/null || pwd; }
 find_files() { python3 -I "$cfg/scripts/fff-search" "$@"; }
 
-# the diff of a changed file ($1) with git status $2, through the pager; fails (prints nothing) when not a diff
-diff_preview() {
-  local file=$1 status=$2 dir
-  dir=$(dirname -- "$file")
-  # delta reads only $BAT_THEME, not bat's config file, and the app runs this without the shell's environment:
-  # take the theme from the same place as bat (the environment, else `--theme` in bat's config file)
-  local theme=${BAT_THEME:-} cfgfile
-  if [[ -z $theme ]] && command -v bat >/dev/null 2>&1; then
-    cfgfile=$(bat --config-file 2>/dev/null || true)
-    [[ -f $cfgfile ]] && theme=$(sed -n 's/^--theme[= ]*"\{0,1\}\([^"]*\)"\{0,1\}[[:space:]]*$/\1/p' "$cfgfile" | tail -1 | sed 's/[[:space:]]*$//')
-  fi
-  local pager=${FFF_PREVIEW_PAGER:-delta --dark --paging=never --line-numbers --hunk-header-style=omit}
-  command -v "${pager%% *}" >/dev/null 2>&1 || pager=cat
-  # through the environment, not a flag: a theme name may have spaces (the pager string is split into words)
-  [[ -z $theme ]] || export BAT_THEME=$theme
-  case $status in
-    ''|clean|ignored) return 1 ;;
-    untracked|staged_new|*new*) git -C "$dir" diff --no-index --color=always -- /dev/null "$file" | $pager || true ;;
-    *) git -C "$dir" diff HEAD --color=always -- "$file" | $pager || true ;;
-  esac
-}
-
-# the folder a terminal runs in (hc get), empty when unknown
-terminal_dir() { "${HC_BIN:-hc}" get "$1" --json 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print((d.get("foreground") or {}).get("cwd") or d.get("cwd") or "")' 2>/dev/null || true; }
-
-# paste_into TERMINAL FILE KIND [PREFIX]: the path (relative to the terminal's folder when below it) plus a space.
-# KIND shell: quoted for a shell prompt; agent: in double quotes when it has spaces or quotes, after PREFIX.
-paste_into() {
-  local term=$1 file=$2 kind=$3 prefix=${4:-} dir text tmp
-  local paste=${HERDR_APP_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr-app}/mods/review/paste.py
-  [[ -f $paste ]] || { echo "fff-files: needs herdr-app's mods/review/paste.py" >&2; return 1; }
-  dir=$(terminal_dir "$term")
-  text=$file; [[ -z $dir || $file != "$dir"/* ]] || text=${file#"$dir"/}
-  # a name with spaces or quotes must stay one word: shell-quoted for a terminal, in double quotes for an agent
-  if [[ $kind == shell ]]; then text=$(printf '%q' "$text")
-  elif [[ $text == *[[:space:]\"]* ]]; then text=\"${text//\"/\\\"}\"; fi
-  tmp=$(mktemp); printf '%s%s ' "$prefix" "$text" >"$tmp"   # paste.py deletes the file
-  python3 -I "$paste" "$term" "$tmp" "${HC_BIN:-hc}" || { rm -f "$tmp"; echo "fff-files: could not paste into $term (another machine?)" >&2; return 1; }
-}
-
-# the agent terminal and its app name (tab-separated): the first agent of the tab of terminal $1, else of its
-# space, else of the active space. Needs herdr-app and jq. Terminals on other machines are left out.
-agent_of() {
-  "${HERDR_APP_BIN:-herdr-app}" ls | jq -r --arg me "${1:-}" '
-    [.spaces[] | select(.machine == null) | . as $s | .tabs[] | . as $t | .terminals[]
-     | {term: .terminal, app: .app, tab: $t.id, space: $s.id, active: ($s.active and $t.active)}] as $all
-    | ($all | map(select(.term == $me)) | first) as $w
-    | [ ($all | map(select(.app != null and $w != null and .tab == $w.tab)))[],
-        ($all | map(select(.app != null and $w != null and .space == $w.space)))[],
-        ($all | map(select(.app != null and .active)))[] ]
-    | first | select(. != null) | "\(.term)\t\(.app)"'
-}
-
 case ${1:-} in
   list)    find_files --limit 100000 "$(root)" ;;
   search)  find_files --limit "${FFF_LIMIT:-200}" "$(root)" "${2:-}" ;;
-  preview) if out=$(diff_preview "$2" "${3:-}" 2>/dev/null) && [[ -n $out ]]; then printf '%s\n' "$out"
-           elif command -v bat >/dev/null 2>&1; then bat --color=always --style=numbers --line-range=:200 -- "$2"
-           else head -n 200 -- "$2"; fi ;;
-  open)    exec "$(herdr_run_bin)" --edit "$2" ;;
-  stage)   case ${3:-} in
-             # a repo without commits has no HEAD to restore from: drop the file from the index instead
-             staged*|*staged*) git -C "$(dirname -- "$2")" restore --staged -- "$2" 2>/dev/null \
-                                 || git -C "$(dirname -- "$2")" rm --cached -q -- "$2" ;;
-             *) git -C "$(dirname -- "$2")" add -- "$2" ;;
-           esac ;;
-  copy)    copy_text "$2" ;;
-  paste)   [[ -n ${HERDR_APP_RUN_FROM:-} ]] || { echo "fff-files: no terminal was focused before the picker (herdr-app only)" >&2; exit 1; }
-           paste_into "$HERDR_APP_RUN_FROM" "$2" shell ;;
-  agent)   IFS=$'\t' read -r term app < <(agent_of "${HERDR_APP_RUN_FROM:-}") || true
-           [[ -n ${term:-} ]] || { echo "fff-files: no agent in this tab or space" >&2; exit 1; }
-           # claude code reads @path as a file reference; other agents get the plain path
-           paste_into "$term" "$2" agent "$([[ ${app:-} == claude* ]] && printf @ || true)" ;;
-  *) echo "usage: fff-files list | search <query> | preview <file> [git status] | open <file> | stage <file> <git status> | copy <file> | paste <file> | agent <file>" >&2; exit 2 ;;
+  *) echo "usage: fff-files list | search <query>" >&2; exit 2 ;;
 esac

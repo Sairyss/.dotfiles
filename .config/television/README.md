@@ -35,9 +35,19 @@ mixes with them.
   are Markdown (`[preview] format = "markdown"`).
 - `scripts/lib/atlassian.sh`: settings, API calls and helpers of the Bitbucket
   and Jira channels.
+- `scripts/file-rows`: turns a list of files, hits or directories into rows
+  with git status, name and folder, which the tv mod colours by that status.
+  Channels that list files pipe their output through it.
+- `scripts/file-actions`: what the keys of those channels do with a file or
+  directory (open, preview, stage, copy path, copy name, paste into the last
+  terminal, hand to an agent), so every file channel behaves the same.
 - `scripts/edit-file`: opens a file (at a line) in neovim through
   `herdr-run --edit` inside herdr, else in `$EDITOR`. For "edit" actions.
-- `scripts/bat-line`: a file preview with one line highlighted.
+- `scripts/bat-line`: a file preview with one line highlighted, and what a
+  search matched in it marked.
+- `scripts/text-search` and `scripts/lib/text-query.sh`: the ripgrep search of
+  a text-search channel and its query language (pattern, `ext:`, `path:`,
+  `type:`, `-w`/`-F`/`-i`/`-s`).
 - `scripts/dir-preview`: the preview of a directory (top-level directories as a
   tree, like yazi's). Channels pass the depth as a second argument.
 

@@ -33,39 +33,49 @@ badges = [{ text = "{split:\\t:2}", color = "{split:\\t:2}" }]
 live_command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/fff-files search '{}'"
 
 [preview]
-command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/fff-files preview '{split:\\t:0}' '{split:\\t:2}'"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-actions preview '{split:\\t:0}' '{split:\\t:2}'"
+
+[ui]
+# used only by herdr-app's tv mod: the hint under the filter (the query goes to fff, not to the mod's fuzzy filter)
+filter_help = "fuzzy file name or path, ranked by fff: changed and recently opened files first"
 
 [ui.preview_panel]
-footer = "enter: open in nvim  ^s: stage/unstage  ^y: copy path  ^o: paste in last terminal  ^l: paste to agent"
+footer = "enter: open in nvim  ^s: stage/unstage  ^y: copy path  ⌥y: copy name  ^o: paste in terminal  ^l: paste to agent"
 
 [keybindings]
 enter = "actions:edit"
 ctrl-s = "actions:stage"
 ctrl-y = "actions:copy"
+alt-y = "actions:name"
 ctrl-o = "actions:paste"
 ctrl-l = "actions:agent"
 
 [actions.edit]
-description = "Open the selected file in neovim through herdr-run --edit: in the nvim whose directory contains it (any workspace, you are taken there), else in an nvim of this workspace, else in a new tab running nvim in the file's git root"
-command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/fff-files open '{split:\\t:0}'"
+description = "Open the file in neovim through herdr-run --edit inside herdr (the nvim whose directory contains it, any workspace, you are taken there; else an nvim of this workspace; else a new tab in the file's git root), else in $EDITOR (falls back to vim)"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-actions open '{split:\\t:0}'"
 mode = "execute"
 
 [actions.stage]
 description = "Stage the file (git add), or unstage it when it is staged; the list is reloaded"
-command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/fff-files stage '{split:\\t:0}' '{split:\\t:2}'"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-actions stage '{split:\\t:0}' '{split:\\t:2}'"
 mode = "fork"
 
 [actions.copy]
 description = "Copy the file's absolute path to the clipboard"
-command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/fff-files copy '{split:\\t:0}'"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-actions copy '{split:\\t:0}'"
+mode = "execute"
+
+[actions.name]
+description = "Copy the file's name (without its folder) to the clipboard"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-actions copy-name '{split:\\t:0}'"
 mode = "execute"
 
 [actions.paste]
 description = "Type the file's path into the terminal that was focused before this picker (relative to its folder when below it); no Enter. Needs herdr-app's tv mod"
-command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/fff-files paste '{split:\\t:0}'"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-actions paste '{split:\\t:0}'"
 mode = "execute"
 
 [actions.agent]
 description = "Type @path (the plain path for agents other than claude code) into the agent running in this tab, else this space; no Enter, so you can finish the prompt. Needs herdr-app's tv mod"
-command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/fff-files agent '{split:\\t:0}'"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-actions agent '{split:\\t:0}'"
 mode = "execute"

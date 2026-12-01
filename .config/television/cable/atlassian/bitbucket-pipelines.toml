@@ -41,6 +41,8 @@ badges = [
 
 [preview]
 command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/bitbucket-pipelines preview '{split:\\t:1}'"
+# used only by herdr-app's tv mod: no preview made ahead for the next row (each one is an API call)
+prefetch = false
 
 [ui.preview_panel]
 footer = "enter: open in browser  ^y: copy url  ^s: mine / all  ^r: reload"

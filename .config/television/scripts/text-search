@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Usage: text-search <query>
+# Lines of the current folder matching <query>, as file:line:text, hidden files included (but not .git). The
+# query is a pattern (a ripgrep regex, smart case: a capital makes it case sensitive) and options for the files
+# and the match (ext:js  !path:test  type:py  -w ...), see lib/text-query.sh. For a channel's `live_command`
+# (the herdr-app tv mod asks it on every keystroke); an empty pattern lists nothing (it would match every
+# line), and so does a regex that is not valid yet while typing.
+# Files come in the order of fff (scripts/fff-search without a query): changed in git first, then what you
+# opened or changed lately (its frecency database is the neovim plugin's), then the rest in rg's order; the lines
+# of a file stay together. That needs every match before the first line is shown, so a pattern matching a huge
+# tree is slower than without: TEXT_SEARCH_RANK=0 turns it off (rg then stops after 5000 lines). A missing fff
+# library leaves the files unranked (in rg's order) but still waits for the matches. Only the first 20000 matches (TEXT_SEARCH_RANK_LINES) are
+# ranked, which keeps a pattern like "function" fast; add words to narrow such a search. The order of fff is kept for a minute, per project, in
+# ${XDG_CACHE_HOME:-~/.cache}/television.
+# Needs rg and awk; python3 and libfff_c for the ranking.
+set -euo pipefail
+cfg=${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}
+source "$cfg/scripts/lib/text-query.sh"
+
+# The files of the project, best first, as absolute paths (a file name in $1 receives them).
+rank_files() {
+  local root dir f
+  # physical, as rank_hits builds its paths (git's root has its symlinks resolved already)
+  root=$(git rev-parse --show-toplevel 2>/dev/null || pwd -P)
+  dir=${XDG_CACHE_HOME:-$HOME/.cache}/television
+  f=$dir/rank-$(printf '%s' "$root" | cksum | cut -d' ' -f1)
+  mkdir -p "$dir"
+  # one refresh at a time (a search runs on every keystroke): the others use the old order meanwhile, or none
+  # the first time. A lock left by a killed run is taken over after a minute.
+  find "$f.lock" -maxdepth 0 -mmin +1 -exec rmdir {} \; 2>/dev/null || true
+  if [[ -z $(find "$f" -mmin -1 2>/dev/null) ]] && mkdir "$f.lock" 2>/dev/null; then
+    { python3 -I "$cfg/scripts/fff-search" --limit 500000 "$root" 2>/dev/null | cut -f1 > "$f.$$"; } || true
+    mv -f "$f.$$" "$f"
+    rmdir "$f.lock"
+  fi
+  if [[ -f $f ]]; then printf '%s' "$f"; else printf /dev/null; fi
+}
+
+# stdin file:line:text -> the same, the files in the order of rank file $1 (unknown files last, in input order)
+rank_hits() {
+  # the physical folder: fff names files from the git root, which has its symlinks resolved
+  awk -v rf="$1" -v pwd="$(pwd -P)" '
+    FILENAME == rf { r[$0] = FNR; next }
+    {
+      p = $0; sub(/:[0-9]+:.*/, "", p); sub(/^\.\//, "", p)
+      if (substr(p, 1, 1) != "/") p = pwd "/" p
+      printf "%d\t%s\n", (p in r) ? r[p] : 1000000000, $0
+    }' "$1" - | sort -s -t "$(printf '\t')" -n -k1,1 | cut -f2-
+}
+
+text_query_parse "${1:-}"
+[[ -n $TQ_PATTERN ]] || exit 0
+# stdin from /dev/null: without a path rg reads stdin when that is no terminal (the herdr app's picker).
+# head keeps a pattern like "e" from flooding the list; the closed pipe ends rg early.
+{ rg --no-heading --line-number --smart-case --hidden --glob '!.git' --color=never \
+    --max-columns 1000 --max-count 200 ${TQ_FLAGS[@]+"${TQ_FLAGS[@]}"} ${TQ_TYPES[@]+"${TQ_TYPES[@]}"} -e "$TQ_PATTERN" < /dev/null 2>/dev/null || true; } |
+  text_query_filter "$TQ_FILTERS" |
+  if [[ ${TEXT_SEARCH_RANK:-1} == 0 ]]; then cat; else head -n "${TEXT_SEARCH_RANK_LINES:-20000}" | rank_hits "$(rank_files)"; fi | head -n 5000 || true
+# (|| true: a stage cut off by a closed pipe, SIGPIPE, would otherwise make the exit status 141)

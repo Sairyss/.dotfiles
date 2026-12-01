@@ -1,0 +1,68 @@
+[metadata]
+name = "dirs"
+description = "Every directory below the current one, hidden ones too (ctrl-s: also those .gitignore skips), with a git status colour for the changed ones; go there, copy or paste a path, or hand it to an agent"
+requirements = ["fd", "git"]
+
+[source]
+command = [
+  { name = "Directories", run = "fd -t d --hidden --exclude .git --color never . | ${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-rows --dirs" },
+  { name = "With ignored", run = "fd -t d --hidden --no-ignore --exclude .git --color never . | ${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-rows --dirs" },
+]
+display = "{split:\\t:1}"
+# Used only by herdr-app's tv mod (see mods/README.md, "row decoration"): a bar, the name and a pill in the colour
+# of the git status (scripts/file-rows), and the rest dimmed after the name, like the fff-files channel
+color = "{split:\\t:2}"
+title = "{split:\\t:3}"
+detail = "{split:\\t:4}"
+states = [
+  { match = "^(clean)?$", color = "none" },
+  { match = "ignored", color = "dim", shape = "dots" },
+  { match = "^staged_new", color = "green", shape = "hollow" },
+  { match = "^staged_deleted", color = "green", shape = "under" },
+  { match = "^staged", color = "green" },
+  { match = "delet", color = "red", shape = "under" },
+  { match = "renam", color = "purple" },
+  { match = "untracked", color = "cyan", shape = "dots" },
+  { match = "new", color = "green", shape = "hollow" },
+  { match = ".", color = "amber" },
+]
+badges = [{ text = "{split:\\t:2}", color = "{split:\\t:2}" }]
+
+[preview]
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/dir-preview '{split:\\t:0}' 3"
+
+[ui.preview_panel]
+footer = "^s: with / without ignored  enter: go to  ^y: copy path  ⌥y: copy name  ^o: paste in terminal  ^l: paste to agent"
+
+[keybindings]
+shortcut = "f2"
+enter = "actions:edit"
+ctrl-y = "actions:copy"
+alt-y = "actions:name"
+ctrl-o = "actions:paste"
+ctrl-l = "actions:agent"
+
+[actions.edit]
+description = "Go to the directory: the herdr workspace open there, else a new one (herdr-run --work-dir)"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-actions open '{split:\\t:0}'"
+mode = "execute"
+
+[actions.copy]
+description = "Copy the directory's absolute path to the clipboard"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-actions copy '{split:\\t:0}'"
+mode = "execute"
+
+[actions.name]
+description = "Copy the directory's name (without its folder) to the clipboard"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-actions copy-name '{split:\\t:0}'"
+mode = "execute"
+
+[actions.paste]
+description = "Type the directory's path into the terminal that was focused before this picker (relative to its folder when below it); no Enter. Needs herdr-app's tv mod"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-actions paste '{split:\\t:0}'"
+mode = "execute"
+
+[actions.agent]
+description = "Type @path (the plain path for agents other than claude code) into the agent running in this tab, else this space; no Enter, so you can finish the prompt. Needs herdr-app's tv mod"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-actions agent '{split:\\t:0}'"
+mode = "execute"

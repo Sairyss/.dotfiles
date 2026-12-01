@@ -92,20 +92,48 @@ What it reads from a channel: `source.command` (one command, a list, or
 `{ name, run }` entries; `ctrl-s` or the tabs switch between them),
 `source.display`, `source.output`, `source.no_sort`, `source.entry_delimiter`,
 `preview.command` (ANSI colours are kept; for a channel without `format` it
-gets `TV_PREVIEW_COLS`, the columns the preview pane holds, to wrap text at), `preview.format`,
-`ui.layout`,
+gets `TV_PREVIEW_COLS`, the columns the preview pane holds, to wrap text at),
+`preview.format`, `preview.query = true` (the command gets `TV_PREVIEW_QUERY`,
+the filter text, and runs again when the filter changes: `bat-line` marks its
+ripgrep matches), `preview.group` (a template: rows with the same value, such
+as the matches of one file, keep the preview on screen, undimmed, until the
+next one is drawn, so stepping through them doesn't flash),
+`preview.prefetch = false` (the next row's preview is otherwise made ahead,
+in the direction you move, so stepping shows it at once; turn it off for a
+preview that costs an API call), `ui.layout`,
+`ui.filter_help` (the hint line under the filter),
 `ui.preview_panel.size` and `.header`, `[keybindings]` and `[actions.*]` with
 `mode = "execute"` (closes, then runs) or `"fork"` (runs, then reloads the
 list). The footer lists the channel's keys as chips; hover one for the
 action's description. Templates are `{}` and `{split:SEP:N}` (`N`, `-N`,
-`N..M`, with `|trim`, `|upper`, `|lower`, `|strip_ansi`). The filter takes
-fzf's terms: `'exact`, `^prefix`, `suffix$`, `!not`.
+`N..M`, with `|trim`, `|upper`, `|lower`, `|strip_ansi`).
+
+The filter speaks fzf's extended search, plus regex, in every channel
+without a `live_command` (with one, the query goes to that command and the
+filter's words only mark the rows). Words must all match; a capital makes a
+word case sensitive.
+
+| Word | Matches |
+| --- | --- |
+| `foo` | the letters in order (fuzzy) |
+| `'foo` | the text `foo` (exact) |
+| `'foo'` | `foo` as a whole word |
+| `^foo` / `foo$` / `^foo$` | starts with / ends with / is exactly |
+| `/a.b+/` | a JavaScript regex |
+| `!foo` | does not contain `foo`; also `!^foo`, `!foo$`, `!'foo'`, `!/re/` |
+| `a \| b` | `a` or `b` (an OR group; the others are AND) |
+| `a\ b` | a space inside a word |
+
+A channel with `live_command` may have its command's own language: a search
+channel can pass the words to ripgrep, as a regex plus `ext:js`, `path:src`,
+`type:py`, `!` forms and `-w -F -i -s` (see `scripts/lib/text-query.sh`).
 
 `source.live_command` (not a tv key, tv ignores it) makes the channel ask a
 command on every keystroke, with `{}` as the query, and keep its order instead
-of filtering the list with the mod's matcher. The first list is that command
-with an empty query; the plain `source.command` is only for tv. Some channels
-use it for a ranking their own tool does, e.g. files ranked by
+of filtering the list with the mod's matcher (`source.live_highlight = false`
+stops it marking the rows with the filter's words). The first list is that
+command with an empty query; the plain `source.command` is only for tv. Some
+channels use it for a ranking their own tool does, e.g. files ranked by
 [fff](https://github.com/dmtrKovalenko/fff) through its C library
 (`~/.config/television/scripts/fff-search`, which needs `libfff_c.so`: set
 `$FFF_LIB`, or it finds the neovim plugin's build or one in
@@ -164,7 +192,7 @@ for the shell).
 Sources, previews and actions that run on this computer get
 `HERDR_RUN_TARGET=app` and `HERDR_APP_RUN_FROM` set to the terminal that was
 focused (on another machine, through `hc exec --on`, they get neither: that
-machine's own herdr places commands, and `fff-files paste` and `agent` can't
+machine's own herdr places commands, and `file-actions paste` and `agent` can't
 work there). So `herdr-run` in a
 channel's script places the command the way it does from a terminal, and a
 script can ask `herdr_target` (`lib/herdr-run.sh`) whether it runs for the app

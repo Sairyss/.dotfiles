@@ -4,16 +4,67 @@
 # preview shows exactly the line a search found. bat's own --highlight-line is too faint in dark themes (and only
 # an underline in the ansi theme), so the colour is added here. Override: BAT_LINE_BG (r;g;b, default a soft
 # blue). The colours are bat's own theme (--theme in ~/.config/bat/config). Needs bat and awk.
+# TV_PREVIEW_QUERY (the filter text; the tv mod sets it for a channel with `[preview] query = true`) is read with
+# the query language of lib/text-query.sh (pattern, -w, -F, ...; the file options are ignored here): what the
+# pattern matches in the line gets a stronger background, BAT_WORD_BG (default the blue of neovim's search
+# highlight in tokyonight moon), so the preview shows what the search matched, not just the line. Needs rg.
 set -euo pipefail
+source "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/lib/text-query.sh"
 
 file=${1:?usage: bat-line <file> <line>}
 line=${2:-0}
 bg=${BAT_LINE_BG:-62;74;105}
+wbg=${BAT_WORD_BG:-62;104;215}
+text_query_parse "${TV_PREVIEW_QUERY:-}"
+
+# what the pattern matches in the line, one match per line (empty: nothing to mark, or not a valid regex)
+matches=
+if [[ -n $TQ_PATTERN && $line =~ ^[0-9]+$ && $line -gt 0 ]]; then
+  matches=$(sed -n "${line}{p;q;}" -- "$file" | rg --only-matching --no-line-number --no-filename --smart-case --color=never ${TQ_FLAGS[@]+"${TQ_FLAGS[@]}"} -e "$TQ_PATTERN" 2>/dev/null || true)
+fi
 
 # bat resets the colours after every token, which would end our background: put it back after each reset, and
 # pad past the end of the line (the preview clips what doesn't fit).
-bat --style=numbers --color=always -- "$file" |
-  awk -v n="$line" -v bg="$bg" '
-    BEGIN { e = sprintf("%c", 27); set = e "[48;2;" bg "m"; rst = e "[0m"; re = e "\\[0m"; pad = sprintf("%300s", "") }
-    NR == n { gsub(re, rst set); print set $0 set pad rst; next }
+# the file down to a screenful past the line: a huge file isn't read to its end for a line near the top
+range=
+[[ $line =~ ^[0-9]+$ && $line -gt 0 ]] && range=--line-range=:$((line + 400))
+bat --style=numbers --color=always ${range:+"$range"} -- "$file" |
+  TQ_MATCHES=$matches awk -v n="$line" -v bg="$bg" -v wbg="$wbg" '
+    BEGIN {
+      e = sprintf("%c", 27); set = e "[48;2;" bg "m"; wset = e "[48;2;" wbg "m"; rst = e "[0m"
+      re = e "\\[0m"; esc = e "\\[[0-9;]*m"; pad = sprintf("%300s", ""); nw = split(ENVIRON["TQ_MATCHES"], words, "\n")
+    }
+    # the line cut into colour codes and text, the matches searched in the text (after the line number gutter)
+    function mark(s,   rest, plain, nt, i, w, from, p, k, cur, out, ch, h, bar, skip) {
+      rest = s; plain = ""; nt = 0
+      while (rest != "") {
+        if (match(rest, esc) == 1) { tok[++nt] = substr(rest, 1, RLENGTH); isc[nt] = 1; rest = substr(rest, RLENGTH + 1) }
+        else {
+          p = match(rest, esc); k = p ? p - 1 : length(rest)
+          tok[++nt] = substr(rest, 1, k); isc[nt] = 0; plain = plain tok[nt]; rest = substr(rest, k + 1)
+        }
+      }
+      # the gutter: "  12 " (--style=numbers), or "  12 │ " with a grid; a match must not land on the number
+      skip = match(plain, /^ *[0-9]+ (│ )?/) ? RLENGTH : 0
+      delete hl; from = skip + 1
+      # the matches, in the order rg found them: each is looked for after the previous one
+      for (i = 1; i <= nw; i++) {
+        w = words[i]; k = length(w)
+        if (k && (p = index(substr(plain, from), w))) {
+          for (h = 0; h < k; h++) hl[from + p - 1 + h] = 1
+          from += p - 1 + k
+        }
+      }
+      out = set; cur = 0; k = 0
+      for (i = 1; i <= nt; i++) {
+        if (isc[i]) { out = out tok[i]; if (tok[i] ~ /\[0?m$/) out = out (cur ? wset : set); continue }
+        for (p = 1; p <= length(tok[i]); p++) {
+          ch = substr(tok[i], p, 1); k++; h = hl[k] ? 1 : 0
+          if (h != cur) { out = out (h ? wset : set); cur = h }
+          out = out ch
+        }
+      }
+      return out set pad rst
+    }
+    NR == n { if (nw) { print mark($0); next } gsub(re, rst set); print set $0 set pad rst; next }
     { print }'

@@ -7,7 +7,11 @@
 // A channel may add `[source] live_command` (tv ignores it): a command that does the ranking itself. It is run
 // on every keystroke with {} = the query (also for the first list, with an empty query: the plain source
 // command is for tv alone) and its output order is kept: the filter only highlights. Meant for a ranking the
-// channel's own tool does (the fff-files channel: fff's).
+// channel's own tool does (the fff-files channel: fff's). `live_highlight = false` stops the rows being marked
+// with the filter's terms, for a command whose query language is its own (the text channel: ripgrep's).
+//
+// Without a live_command the filter itself speaks fzf's language (see "The filter language" below); `[ui] filter_help`
+// (tv ignores it) replaces the line of hints always shown under the input.
 //
 // Row decoration, all optional `[source]` keys that tv ignores (templates as in `display`):
 //   color  a status word: a bar in front of the row and the text take the colour and shape that `states` gives it
@@ -35,7 +39,15 @@
 // prints. The command is run with TV_PREVIEW_FORMAT=<format> and its output is drawn by the app's own view for that
 // format (TEXT_FORMATS: Markdown in a TextView, selectable, links open, no wrapping to work out) instead of being parsed
 // as ANSI text. Without the variable the same command prints text for a terminal. A new format is one entry there.
+// `[preview] group = "{split:\t:0}"` (tv ignores it): rows with the same group value have the same kind of preview
+// (the matches of one file, each showing the file with its own line marked). Going from one to the next keeps the
+// preview on screen, undimmed, until the new one is drawn, so stepping through the matches of a file doesn't flash.
+// A channel with `[preview] query = true` has its preview command run with TV_PREVIEW_QUERY=<the filter text>
+// and the preview is made again when the filter changes: for a preview that marks what matched (scripts/bat-line
+// shows what the filter, as a ripgrep regex, matches in the line). Others never see it.
 // A preview command of a channel without `format` gets TV_PREVIEW_COLS: the columns the preview pane holds, to wrap text at.
+// The preview of the next row (in the direction you move) is made ahead, so stepping shows it at once:
+// `[preview] prefetch = false` (tv ignores it) turns that off, for a preview that costs an API call.
 // alt-m, the icon next to Esc and the footer chip toggle full screen (see toggleMax).
 // Open it with mod.open:tv (a channel list) or openOverlay({ mod: "tv", kind: "dialog", props: { channel: "name" } })
 // to start in one channel. Actions run here get HERDR_RUN_TARGET=app and HERDR_APP_RUN_FROM=<terminal that was focused>
@@ -57,7 +69,7 @@ import { fieldLine } from "./shared-textbox.js";
 // ({split:\t:1|trim}, {strip_ansi|split:\\::1}). Anything else in braces (shell's ${VAR:-x}, awk programs, ...) is left alone.
 // ---------------------------------------------------------------------------------------------------------------
 const ANSI_RE = /\x1b\[[0-9;:?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
-const stripAnsi = (s) => s.replace(ANSI_RE, "");
+const stripAnsi = (s) => (s.includes("\x1b") ? s.replace(ANSI_RE, "") : s);
 
 const OPS = {
   trim: (s) => s.trim(),
@@ -71,55 +83,124 @@ const OP_SPLIT = new RegExp(`\\|(?=(?:${Object.keys(OPS).join("|")})(?:\\||$)|sp
 // "\\:" is a colon (the separator is written between colons), "\\t" a tab
 const unescapeSep = (s) => s.replace(/\\(t|n|r|\\|:)/g, (_m, c) => ({ t: "\t", n: "\n", r: "\r", "\\": "\\", ":": ":" })[c]);
 
-function pick(parts, idx, sep) {
+// the index part of a split (N, -N, N..M, N.., ..M) read once: the regex match
+const IDX_RE = /^(-?\d+)?(\.\.)?(-?\d+)?$/;
+function pick(parts, m, sep) {
+  if (!m) return "";
   const n = parts.length;
   const at = (i) => (i < 0 ? n + i : i);
-  const m = /^(-?\d+)?(\.\.)?(-?\d+)?$/.exec(idx);
-  if (!m) return "";
   if (!m[2]) return m[1] === undefined ? "" : (parts[at(Number(m[1]))] ?? "");
   const a = m[1] === undefined ? 0 : at(Number(m[1]));
   const b = m[3] === undefined ? n : at(Number(m[3]));
   return parts.slice(a, b).join(sep);
 }
 
-/** Expands the templates of `tpl` for `entry`. Single quotes in the value are escaped for a '...' context, which is
- *  how every channel quotes its fields. */
-function expand(tpl, entry, { quote = true } = {}) {
-  return tpl.replace(/\{([^{}]*)\}/g, (whole, inner, offset, str) => {
-    if (str[offset - 1] === "$") return whole;
+// A template read once (a channel's templates are expanded for every row, 20k of them): its literal pieces and,
+// for each {...}, the chain of stages; a piece that is not a template (`${VAR}`, an unknown stage) stays text.
+const tplCache = new Map();
+function compileTemplate(tpl) {
+  let parts = tplCache.get(tpl);
+  if (parts) return parts;
+  parts = [];
+  let last = 0;
+  for (const m of tpl.matchAll(/\{([^{}]*)\}/g)) {
+    parts.push(tpl.slice(last, m.index));
+    last = m.index + m[0].length;
+    if (tpl[m.index - 1] === "$") { parts.push(m[0]); continue; }
     // a chain of stages, each an operation or a split, in any order: {strip_ansi|split:\\::1|trim}
-    const [head, ...more] = inner.split(OP_SPLIT);
-    let value = entry;
+    const [head, ...more] = m[1].split(OP_SPLIT);
+    const stages = [];
+    let bad = false;
     for (const stage of head === "" ? more : [head, ...more]) {
       if (stage.startsWith("split:")) {
-        const rest = stage.slice(6);
-        const cut = rest.lastIndexOf(":");
-        if (cut < 0) return whole;
-        const sep = unescapeSep(rest.slice(0, cut));
-        value = pick(value.split(sep), rest.slice(cut + 1), sep);
-      } else if (OPS[stage]) value = OPS[stage](value);
-      else return whole;
+        const rest = stage.slice(6), cut = rest.lastIndexOf(":");
+        if (cut < 0) { bad = true; break; }
+        stages.push({ sep: unescapeSep(rest.slice(0, cut)), idx: IDX_RE.exec(rest.slice(cut + 1)) });
+      } else if (OPS[stage]) stages.push({ op: OPS[stage] });
+      else { bad = true; break; }
     }
-    return quote ? value.replaceAll("'", "'\\''") : value;
-  });
+    parts.push(bad ? m[0] : stages);
+  }
+  parts.push(tpl.slice(last));
+  tplCache.set(tpl, parts);
+  return parts;
+}
+
+/** `s` as one single-quoted shell word. */
+const shq = (s) => `'${s.replace(/'/g, `'\\''`)}'`;
+
+/** Expands the templates of `tpl` for `entry`. Single quotes in the value are escaped for a '...' context, which is
+ *  how every channel quotes its fields. `memo` (a Map the caller keeps for one entry) shares the split of the entry
+ *  between its templates: a row's title, detail and colour all cut the same line at the same tab. */
+function expand(tpl, entry, { quote = true, memo = null } = {}) {
+  let out = "";
+  for (const p of compileTemplate(tpl)) {
+    if (typeof p === "string") { out += p; continue; }
+    let value = entry, first = true;
+    for (const st of p) {
+      if (st.op) value = st.op(value);
+      else {
+        let parts = first && memo ? memo.get(st.sep) : undefined;
+        if (!parts) {
+          parts = value.split(st.sep);
+          if (first && memo) memo.set(st.sep, parts);
+        }
+        value = pick(parts, st.idx, st.sep);
+      }
+      first = false;
+    }
+    out += quote ? value.replaceAll("'", "'\\''") : value;
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Fuzzy matching, fzf-like: space separated terms that must all match; `'exact`, `^prefix`, `suffix$`, `!negated`;
-// smart case (a capital makes the term case sensitive). Returns the score and the matched character positions.
+// The filter language, fzf's extended search plus a regex term. Terms are separated by spaces and must all match
+// (AND); `a | b` makes a group of which one must match (OR). Smart case: a capital makes a term case sensitive.
+//   foo        fuzzy: the letters in order, not next to each other      'foo     exact substring
+//   ^foo       starts with     foo$       ends with     ^foo$  the whole text      'foo'  a whole word
+//   /a.b+/     a regular expression (JavaScript; case from the same smart case rule)
+//   !foo       does not contain foo; the same for the other forms: !^foo  !foo$  !'foo'  !/re/
+//   a\ b       a space inside a term
+// matchQuery returns the score and the matched character positions (for highlighting), or null.
 // ---------------------------------------------------------------------------------------------------------------
-function parseQuery(q) {
-  const terms = [];
-  for (let raw of q.split(/\s+/)) {
-    if (!raw) continue;
-    let kind = "fuzzy";
-    if (raw.startsWith("!") && raw.length > 1) (kind = "neg"), (raw = raw.slice(1));
-    else if (raw.startsWith("'") && raw.length > 1) (kind = "exact"), (raw = raw.slice(1));
-    else if (raw.startsWith("^") && raw.length > 1) (kind = "prefix"), (raw = raw.slice(1));
-    else if (raw.endsWith("$") && raw.length > 1) (kind = "suffix"), (raw = raw.slice(0, -1));
-    terms.push({ kind, s: raw, cs: raw !== raw.toLowerCase() });
+const FILTER_HELP = "foo fuzzy   'foo exact   ^foo start   foo$ end   !foo not   a | b or   /regex/";
+
+function parseTerm(raw) {
+  let neg = false, kind = "fuzzy";
+  if (raw.length > 1 && raw[0] === "!") (neg = true), (raw = raw.slice(1));
+  let re = null;
+  if (raw.length > 2 && raw[0] === "/" && raw.endsWith("/")) {
+    kind = "regex";
+    raw = raw.slice(1, -1);
+    try { re = new RegExp(raw, raw !== raw.toLowerCase() ? "g" : "gi"); } catch { return null; } // half typed: ignored
+  } else if (raw.length > 2 && raw[0] === "'" && raw.endsWith("'")) (kind = "word"), (raw = raw.slice(1, -1));
+  else if (raw.length > 1 && raw[0] === "'") (kind = "exact"), (raw = raw.slice(1));
+  else {
+    const pre = raw.length > 1 && raw[0] === "^", suf = raw.length > 1 && raw.endsWith("$");
+    if (pre && suf && raw.length > 2) (kind = "equal"), (raw = raw.slice(1, -1));
+    else if (pre) (kind = "prefix"), (raw = raw.slice(1));
+    else if (suf) (kind = "suffix"), (raw = raw.slice(0, -1));
+    else if (neg) kind = "exact"; // `!foo` has always been a plain substring
   }
-  return terms;
+  if (!raw) return null;
+  return { kind, neg, s: raw, cs: raw !== raw.toLowerCase(), re };
+}
+
+/** The query as AND-ed groups of OR-ed terms: [[term, term], [term]]. */
+function parseQuery(q) {
+  const groups = [];
+  let or = false;
+  for (const w of q.split(/(?<!\\)\s+/)) {
+    if (!w) continue;
+    if (w === "|") { or = groups.length > 0; continue; }
+    const t = parseTerm(w.replace(/\\ /g, " "));
+    if (!t) continue;
+    if (or && groups.length) groups[groups.length - 1].push(t);
+    else groups.push([t]);
+    or = false;
+  }
+  return groups;
 }
 
 const SEP = new Set(["/", "_", "-", ".", " ", ":", "\\", "[", "(", "\t"]);
@@ -147,28 +228,48 @@ function fuzzy(term, text, lower) {
   return { score, pos };
 }
 
-function matchQuery(terms, text) {
-  const lower = text.toLowerCase();
+const isWordCh = (c) => c !== undefined && /[\p{L}\p{N}_]/u.test(c);
+
+/** One term against `text`: { score, pos } (pos: the matched characters) or null. A negated term never has pos. */
+function matchTerm(t, text, lower) {
+  let m = null;
+  if (t.kind === "fuzzy") m = fuzzy(t, text, lower);
+  else if (t.kind === "regex") {
+    t.re.lastIndex = 0;
+    const pos = [];
+    for (let r; (r = t.re.exec(text)) && pos.length < 400; ) {
+      if (r[0] === "") { t.re.lastIndex++; continue; }
+      for (let i = 0; i < r[0].length; i++) pos.push(r.index + i);
+    }
+    if (pos.length) m = { score: 20 * pos.length + 10, pos };
+  } else {
+    const hay = t.cs ? text : lower, needle = t.cs ? t.s : t.s.toLowerCase();
+    let at = -1;
+    if (t.kind === "prefix") at = hay.startsWith(needle) ? 0 : -1;
+    else if (t.kind === "suffix") at = hay.endsWith(needle) ? hay.length - needle.length : -1;
+    else if (t.kind === "equal") at = hay === needle ? 0 : -1;
+    else if (t.kind === "word") {
+      for (let i = hay.indexOf(needle); i >= 0; i = hay.indexOf(needle, i + 1))
+        if (!isWordCh(hay[i - 1]) && !isWordCh(hay[i + needle.length])) { at = i; break; }
+    } else at = hay.indexOf(needle);
+    if (at >= 0) m = { score: 20 * needle.length + (at === 0 ? 10 : 0), pos: Array.from({ length: needle.length }, (_, i) => at + i) };
+  }
+  if (t.neg) return m ? null : { score: 0, pos: [] };
+  return m;
+}
+
+function matchQuery(groups, text, lower = text.toLowerCase()) {
   let score = 0;
   const pos = [];
-  for (const t of terms) {
-    const hay = t.cs ? text : lower;
-    const needle = t.cs ? t.s : t.s.toLowerCase();
-    if (t.kind === "neg") {
-      if (hay.includes(needle)) return null;
-      continue;
+  for (const g of groups) {
+    let best = null;
+    for (const t of g) {
+      const m = matchTerm(t, text, lower);
+      if (m && (!best || m.score > best.score)) best = m;
     }
-    if (t.kind === "fuzzy") {
-      const m = fuzzy(t, text, lower);
-      if (!m) return null;
-      score += m.score;
-      pos.push(...m.pos);
-      continue;
-    }
-    const at = t.kind === "prefix" ? (hay.startsWith(needle) ? 0 : -1) : t.kind === "suffix" ? (hay.endsWith(needle) ? hay.length - needle.length : -1) : hay.indexOf(needle);
-    if (at < 0) return null;
-    score += 20 * needle.length + (at === 0 ? 10 : 0);
-    for (let i = 0; i < needle.length; i++) pos.push(at + i);
+    if (!best) return null;
+    score += best.score;
+    pos.push(...best.pos);
   }
   return { score, pos };
 }
@@ -279,9 +380,55 @@ const frecBonus = (f) => Math.min(60, Math.log2(1 + f) * 16);
 // terminals and sidebars. Everything is read from theme(), so it follows any theme. ----
 const skin = popupTheme; // lib/theme.js
 
+// One row of a channel's list. What the filter needs (`raw`, `text`, `lower`) is there at once; what only the row's
+// drawing needs (the status colour, the title and detail parts, the badges: see `[source]` "row decoration") is worked
+// out the first time it is read, so a list of 20k rows costs the few dozen that are on screen, not all of them.
+class Entry {
+  constructor(raw, text, src) {
+    this.raw = raw;
+    this.text = text;
+    this.src = src;
+    this.dec = null;
+    this.low = null;
+  }
+  get lower() { return (this.low ??= this.text.toLowerCase()); }
+  get d() { return (this.dec ??= decorate(this.raw, this.text, this.src)); }
+  get status() { return this.d.status; }
+  get badges() { return this.d.badges; }
+  get title() { return this.d.title; }
+  get detail() { return this.d.detail; }
+  get tAt() { return this.d.tAt; }
+  get dAt() { return this.d.dAt; }
+}
+
+function decorate(clean, text, src) {
+  const memo = new Map(); // the row split once, for all its templates
+  const field = (tpl) => (tpl ? stripAnsi(expand(tpl, clean, { quote: false, memo })).replace(/\s+/g, " ").trim() : "");
+  const title = field(src.title), detail = field(src.detail);
+  // where the two parts sit in `text`, to move match positions onto them: the detail first, then the
+  // title at its first occurrence outside the detail (a name often reappears inside a path)
+  const dAt = detail ? text.indexOf(detail) : -1;
+  let tAt = -1;
+  for (let i = title ? text.indexOf(title) : -1; i >= 0; i = text.indexOf(title, i + 1)) {
+    if (dAt < 0 || i >= dAt + detail.length || i + title.length <= dAt) {
+      tAt = i;
+      break;
+    }
+  }
+  const badges = (Array.isArray(src.badges) ? src.badges : [])
+    .map((b) => ({ text: field(b.text).replace(/_/g, " "), color: field(b.color), icon: b.icon ?? "", max: Number(b.max) || 0 }))
+    .filter((b) => b.text);
+  return { status: field(src.color).toLowerCase(), badges, title, detail, tAt, dAt };
+}
+
 // ---- The mod ----
 const SCROLL_GUTTER = 10; // px kept free at the right of a list for its scrollbar thumb (4px wide, 2px from the edge)
 const POPUP_H = 880, GAP = 10, ROW = 30, PREVIEW_FONT = 13, LINE = 17, MAX_ENTRIES = 100000, MAX_SHOWN = 2000, PREVIEW_LINES = 600;
+// preview timing (ms): moves closer than PREVIEW_HOLD are a held key (wait for it to stop); a preview not there
+// after PREVIEW_DIM dims the old one, so a slow command shows that it is working
+const PREVIEW_HOLD = 60, PREVIEW_DIM = 150;
+// false: no channel makes the next row's preview ahead (see prefetch()), whatever its `[preview] prefetch`
+const PREFETCH = true;
 // alt-m: full screen and back (a channel that binds alt-m keeps it). The overlay can't be resized, so the
 // popup is closed and opened again at the other size, carrying the channel, source, filter and selection over
 // (shared "tv.carry"); the app reports no focused terminal then, so the one that was focused goes along.
@@ -562,7 +709,6 @@ export default class Tv extends View {
       if (r.code !== 0 && !r.stdout) this.error = r.stderr.trim().split("\n").slice(-12).join("\n") || `The source exited with ${r.code}`;
       const display = this.ch.def.source?.display;
       const src2 = this.ch.def.source ?? {};
-      const color = src2.color;
       this.entries = r.stdout
         .split(delim)
         .map((l) => l.replace(/\r$/, ""))
@@ -570,20 +716,8 @@ export default class Tv extends View {
         .slice(0, MAX_ENTRIES)
         .map((raw) => {
           const clean = stripAnsi(raw);
-          const field = (tpl) => (tpl ? stripAnsi(expand(tpl, clean, { quote: false })).replace(/\s+/g, " ").trim() : "");
           const text = (display ? stripAnsi(expand(display, clean, { quote: false })) : clean).replace(/\t/g, "    ");
-          const title = field(src2.title), detail = field(src2.detail);
-          // where the two parts sit in `text`, to move match positions onto them: the detail first, then the
-          // title at its first occurrence outside the detail (a name often reappears inside a path)
-          const dAt = detail ? text.indexOf(detail) : -1;
-          let tAt = -1;
-          for (let i = title ? text.indexOf(title) : -1; i >= 0; i = text.indexOf(title, i + 1)) {
-            if (dAt < 0 || i >= dAt + detail.length || i + title.length <= dAt) {
-              tAt = i;
-              break;
-            }
-          }
-          return { raw: clean, status: field(color).toLowerCase(), badges: (Array.isArray(src2.badges) ? src2.badges : []).map((b) => ({ text: field(b.text).replace(/_/g, " "), color: field(b.color), icon: b.icon ?? "", max: Number(b.max) || 0 })).filter((b) => b.text), text, title, detail, tAt, dAt };
+          return new Entry(clean, text, src2);
         });
       this.refilter(!keepSel);
       if (prevSel != null) this.sel = Math.max(0, this.view.findIndex((v) => v.i === prevSel));
@@ -606,7 +740,9 @@ export default class Tv extends View {
     const terms = parseQuery(this.query);
     if (this.liveCommand()) {
       // the command ranked and filtered already: keep its order, highlight what the query matches
-      this.view = this.entries.slice(0, MAX_SHOWN * 50).map((e, i) => ({ i, pos: terms.length ? matchQuery(terms, e.text)?.pos ?? null : null }));
+      // (`live_highlight = false`: the command has its own query language, which the filter's terms don't describe)
+      const mark = terms.length && this.ch.def.source?.live_highlight !== false;
+      this.view = this.entries.slice(0, MAX_SHOWN * 50).map((e, i) => ({ i, pos: mark ? matchQuery(terms, e.text, e.lower)?.pos ?? null : null }));
       if (resetSel) (this.sel = 0), this.toTop();
       else this.sel = Math.min(this.sel, Math.max(0, this.view.length - 1));
       return;
@@ -621,7 +757,7 @@ export default class Tv extends View {
     } else {
       const hits = [];
       for (let i = 0; i < this.entries.length; i++) {
-        const m = matchQuery(terms, this.entries[i].text);
+        const m = matchQuery(terms, this.entries[i].text, this.entries[i].lower);
         if (m) hits.push({ i, pos: m.pos, score: m.score + frecBonus(hot(i)) });
       }
       if (!noSort) hits.sort((a, b) => b.score - a.score || a.i - b.i);
@@ -642,6 +778,7 @@ export default class Tv extends View {
     const n = this.ch ? this.view.length : this.channelRows().length;
     if (!n) return;
     this.sel = Math.max(0, Math.min(n - 1, this.sel + by));
+    this.dir = Math.sign(by) || this.dir; // which neighbour prefetch() makes ahead
     // keep the selected row in view
     if (this.sel * ROW < this.scrollPx) this.scrollPx = this.sel * ROW;
     else if ((this.sel + 1) * ROW > this.scrollPx + this.listPx) this.scrollPx = (this.sel + 1) * ROW - this.listPx;
@@ -655,48 +792,111 @@ export default class Tv extends View {
   }
 
   // ------------------------------------------------------------------------------------------------ preview
-  schedulePreview(cx) {
-    if (this.closed) return;
+  // What previewing `entry` takes: its cache key, its group and `run()`, which asks the command and caches what it
+  // shows. Null when the channel has no preview or there is no entry.
+  previewJob(entry) {
     // With `[preview] format = "markdown"` (tv ignores it) `command` is asked for that format (TEXT_FORMATS draws it
     // here); else it prints ANSI text. A format that is not known is ANSI.
     const pv = this.ch?.def.preview;
-    const format = Object.hasOwn(TEXT_FORMATS, pv?.format) ? pv.format : null;
     const cmd = pv?.command;
-    const entry = this.current();
-    const mine = ++this.ptoken;
-    if (!cmd || !entry) {
-      this.preview = { key: null, lines: null, busy: false };
-      return;
-    }
+    if (!cmd || !entry) return null;
+    const format = Object.hasOwn(TEXT_FORMATS, pv?.format) ? pv.format : null;
     const cols = format ? 0 : this.previewCols();
-    const key = `${this.srcIdx}\u0000${cols}\u0000${entry.raw}`;
-    if (this.cache.has(key)) {
-      this.preview = { key, ...this.cache.get(key), busy: false };
-      this.previewTo(entry);
-      cx.notify();
-      return;
-    }
-    this.preview = { ...this.preview, busy: true };
-    cx.spawn(async (cx) => {
-      await cx.sleep(80); // holding an arrow key skips the entries in between
-      if (mine !== this.ptoken) return;
+    const words = pv?.query === true ? this.query : "";
+    // the channel is part of the key: a run still going when another channel opens (a prefetch) caches its result
+    // after the switch, and a file path is often a row of several channels with different preview commands
+    const key = `${this.ch.name}\u0000${this.srcIdx}\u0000${cols}\u0000${words}\u0000${entry.raw}`;
+    // the lines kept: the first PREVIEW_LINES, or more when the preview has to reach a line further down
+    const want = pv?.offset ? Number(expand(pv.offset, entry.raw, { quote: false })) || 0 : 0;
+    const cap = Math.min(20000, Math.max(PREVIEW_LINES, want + 400));
+    // `[preview] group`: rows with the same value show the same thing (the matches of one file)
+    const group = pv?.group ? expand(pv.group, entry.raw, { quote: false }) : null;
+    const line = `${format ? `export TV_PREVIEW_FORMAT=${format}; ` : ""}${cols ? `export TV_PREVIEW_COLS=${cols}; ` : ""}${words ? `export TV_PREVIEW_QUERY=${shq(words)}; ` : ""}${expand(Array.isArray(cmd) ? cmd[0] : cmd, entry.raw)}`;
+    // a preview already being made (by prefetch) is waited for, not asked again
+    const inflight = (this.inflight ??= new Map());
+    const run = () => {
+      // made meanwhile (a prefetch that finished while a held key was waited for): not asked again
+      if (this.cache.has(key)) return Promise.resolve(this.cache.get(key));
+      let p = inflight.get(key);
+      if (!p) inflight.set(key, (p = ask().finally(() => inflight.delete(key))));
+      return p;
+    };
+    const ask = async () => {
       let r;
       try {
-        r = await sh(`${format ? `export TV_PREVIEW_FORMAT=${format}; ` : ""}${cols ? `export TV_PREVIEW_COLS=${cols}; ` : ""}${expand(Array.isArray(cmd) ? cmd[0] : cmd, entry.raw)}`, this.cwd(), 15000, this.was, this.hostOnly());
+        r = await sh(line, this.cwd(), 15000, this.was, this.hostOnly());
       } catch (err) {
         r = { code: 1, stdout: "", stderr: String(err) };
       }
-      if (mine !== this.ptoken) return;
       // a failed command shows its error as a code block
       const shown = format
         ? { lines: [], format, text: r.stdout.trim() ? r.stdout : TEXT_FORMATS[format].failed((r.stderr || `exited with ${r.code}`).trim()), seq: ++this.fmtSeq }
-        : { lines: parseAnsi(r.stdout || r.stderr, PREVIEW_LINES), format: null, text: null };
+        : { lines: parseAnsi(r.stdout || r.stderr, cap), format: null, text: null };
       if (this.cache.size > 200) this.cache.clear();
       // a failed command (a network or login error) is shown, but asked again next time
       if (r.code === 0 || r.stdout.trim()) this.cache.set(key, shown);
-      this.preview = { key, ...shown, busy: false };
-      this.previewTo(entry);
+      return shown;
+    };
+    return { key, group, run };
+  }
+
+  // Shows the preview of the selected row. The old preview stays on screen, undimmed, while the new one is made:
+  // most commands answer within a few dozen ms, before a change would be seen, so dimming at once only made it
+  // flash. It is dimmed when the command takes longer (PREVIEW_DIM ms). Only while an arrow key is held (moves
+  // closer than PREVIEW_HOLD ms) does it wait for the moves to stop, so the rows in between aren't all run.
+  schedulePreview(cx) {
+    if (this.closed) return;
+    const entry = this.current();
+    const mine = ++this.ptoken;
+    const job = this.previewJob(entry);
+    if (!job) {
+      this.preview = { key: null, lines: null, busy: false };
+      return;
+    }
+    // within one group, the text only scrolls as far as needed (previewTo)
+    const same = job.group !== null && this.preview.group === job.group && this.preview.lines !== null;
+    const now = Date.now(), held = now - (this.pvAt ?? 0) < PREVIEW_HOLD;
+    this.pvAt = now;
+    if (this.cache.has(job.key)) {
+      this.preview = { key: job.key, ...this.cache.get(job.key), busy: false, group: job.group };
+      this.previewTo(entry, same);
       cx.notify();
+      this.prefetch(cx);
+      return;
+    }
+    cx.spawn(async (cx) => {
+      if (held) {
+        await cx.sleep(PREVIEW_HOLD);
+        if (mine !== this.ptoken) return;
+      }
+      cx.spawn(async (cx) => {
+        await cx.sleep(PREVIEW_DIM);
+        if (mine === this.ptoken && this.preview.key !== job.key) (this.preview = { ...this.preview, busy: true }), cx.notify();
+      });
+      const shown = await job.run();
+      if (mine !== this.ptoken) return;
+      this.preview = { key: job.key, ...shown, busy: false, group: job.group };
+      this.previewTo(entry, same);
+      cx.notify();
+      this.prefetch(cx);
+    });
+  }
+
+  // The preview of the row the next key press most likely shows (the next one in the direction you last moved) is
+  // made ahead, into the cache, so stepping through a list shows each one at once. One at a time, only once the
+  // current preview is there. `[preview] prefetch = false` turns it off (a preview that costs an API call).
+  prefetch(cx) {
+    if (!PREFETCH || this.closed || this.prefetching || this.ch?.def.preview?.prefetch === false) return;
+    const v = this.view[this.sel + (this.dir < 0 ? -1 : 1)];
+    const job = v ? this.previewJob(this.entries[v.i]) : null;
+    if (!job || this.cache.has(job.key)) return;
+    this.prefetching = true;
+    cx.spawn(async () => {
+      try {
+        await job.run();
+      } finally {
+        this.prefetching = false;
+      }
     });
   }
 
@@ -710,10 +910,18 @@ export default class Tv extends View {
     return Math.max(30, Math.floor((w - 30) / 8));
   }
 
-  // scrolls the preview to the line of preview.offset (a template giving a 1-based line), else to the top
-  previewTo(entry) {
+  // scrolls the preview to the line of preview.offset (a template giving a 1-based line), else to the top. With
+  // `keep` (the same group as the preview before) the text only moves when the line is not comfortably in view,
+  // and then just far enough: stepping through the matches of a file doesn't make the whole text jump.
+  previewTo(entry, keep = false) {
     const tpl = this.ch.def.preview?.offset;
     const line = tpl ? Number(expand(tpl, entry.raw, { quote: false })) : 0;
+    if (keep && line > 0 && this.previewH) {
+      const top = Math.floor(this.previewPx / LINE) + 1, rows = Math.floor(this.previewH / LINE);
+      if (line < top + 3) this.previewPx = Math.max(0, (line - 4) * LINE);
+      else if (line > top + rows - 5) this.previewPx = Math.max(0, (line + 4 - rows) * LINE);
+      return;
+    }
     this.previewPx = line > 3 ? (line - 4) * LINE : 0;
   }
 
@@ -985,6 +1193,7 @@ export default class Tv extends View {
     const HEAD = 32;
     // the panel has a 1px border all round; the header is a fixed height so the lines below it can be exact
     const bodyH = Math.max(0, height - 2 - (header ? HEAD : 0));
+    this.previewH = bodyH; // for previewTo
     const format = this.preview.format ?? null;
     const body = format !== null
       ? TEXT_FORMATS[format].draw(this, t, this.preview.text, bodyH)
@@ -1067,17 +1276,21 @@ export default class Tv extends View {
         .child(div().id("tv-max").flex_none().p(4).rounded(5).cursor_pointer().hover((s) => s.bg(t.hover)).on_click(() => this.toggleMax())
           .child(svg(this.maximized ? "mods/tv/minimize.svg" : "mods/tv/maximize.svg").size(14).text_color(t.dim)))
         .child(div().id("tv-esc").flex_none().px(6).py(2).rounded(5).text_size(11).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(() => this.dismiss()).child("Esc")))
+      // the filter, its hint and the list close together (a smaller gap than between the other rows)
+      .child(v_flex().flex_1().min_h(0).gap(4)
       .child(h_flex().flex_none().h(36).px(10).gap(8).items_center().rounded(9).border_1().border_color(t.accent).bg(t.background)
         .child(svg("mods/workspace-chrome/search.svg").size(15).text_color(t.dim))
         .child(h_flex().flex_1().min_w(0).h_full().items_center().overflow_hidden().whitespace_nowrap().text_size(12.8)
           .children(fieldLine(t, this.ed, { placeholder: "Type to filter…" }))))
+      // always visible, under the input: what the filter understands (`[ui] filter_help` of a channel replaces it)
+      .child(h_flex().flex_none().h(16).px(10).items_start().overflow_hidden().whitespace_nowrap().text_size(11).text_color(t.dim).child(this.ch?.def.ui?.filter_help ?? FILTER_HELP))
       .child(div().id("tv-body").flex_1().min_h(0).w_full()
         .on_size_change((size, cx) => {
           const h = Math.round(size.height / settings().zoom), w = Math.round(size.width / settings().zoom);
           this.bodyW = w;
           if (h !== this.bodyH) (this.bodyH = h), cx.notify();
         })
-        .child(body.size_full()))
+        .child(body.size_full())))
       .child(this.footer(t));
   }
 }

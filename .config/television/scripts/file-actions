@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# Usage: file-actions open <path> [line] | preview <path> [git status] | stage <path> <git status> | copy <path>
+#        | copy-name <path> | paste <path> | agent <path>
+# What a channel's actions do with a file or directory it lists, so every file channel behaves the same. `open`
+# hands a file to scripts/edit-file (herdr-run --edit: the nvim of its workspace, else a new tab; else $EDITOR;
+# at <line> when given) and a directory to herdr-run --work-dir (you are taken to the workspace there). `preview`: a file changed in git (its status is the 2nd argument, the word file-rows prints)
+# shows its diff against HEAD, a new one as all added,
+# through $FFF_PREVIEW_PAGER (default: the flags lazygit uses for delta, see lazygit/config.yml, plus bat's theme;
+# plain `git diff` colours without delta); any other file is shown by bat, a directory by dir-preview.
+# `stage` toggles staging (git add, or unstage when the status says it is staged). `copy` puts the path on the
+# clipboard, `copy-name` the name only. `paste` types the path into the terminal that was focused before the
+# picker opened ($HERDR_APP_RUN_FROM, set by herdr-app's tv mod), `agent` types "@path" into the agent running in
+# the same tab, else the same space: both like a person pasting, no Enter, so the text waits in the prompt
+# (herdr-app's mods/review/paste.py; a path under the target's folder is made relative to it, else it stays
+# absolute).
+# Needs git, bat (preview, falls back to head), herdr-run (open), python3 and jq (paste, agent); delta is optional.
+set -euo pipefail
+cfg=${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}
+source "$cfg/scripts/lib/herdr-run.sh"
+source "$cfg/scripts/lib/clipboard.sh"
+
+# the nearest existing folder of $1: git runs there (a deleted file's folder may be gone too)
+git_dir() {
+  local d
+  d=$(dirname -- "$1")
+  while [[ ! -d $d ]]; do d=$(dirname -- "$d"); done
+  printf '%s' "$d"
+}
+
+# the diff of a changed file ($1) with git status $2, through the pager; fails (prints nothing) when not a diff
+diff_preview() {
+  local file=$1 status=$2 dir
+  dir=$(git_dir "$file")
+  # delta reads only $BAT_THEME, not bat's config file, and the app runs this without the shell's environment:
+  # take the theme from the same place as bat (the environment, else `--theme` in bat's config file)
+  local theme=${BAT_THEME:-} cfgfile
+  if [[ -z $theme ]] && command -v bat >/dev/null 2>&1; then
+    cfgfile=$(bat --config-file 2>/dev/null || true)
+    [[ -f $cfgfile ]] && theme=$(sed -n 's/^--theme[= ]*"\{0,1\}\([^"]*\)"\{0,1\}[[:space:]]*$/\1/p' "$cfgfile" | tail -1 | sed 's/[[:space:]]*$//')
+  fi
+  local pager=${FFF_PREVIEW_PAGER:-delta --dark --paging=never --line-numbers --hunk-header-style=omit}
+  command -v "${pager%% *}" >/dev/null 2>&1 || pager=cat
+  # through the environment, not a flag: a theme name may have spaces (the pager string is split into words)
+  [[ -z $theme ]] || export BAT_THEME=$theme
+  case $status in
+    ''|clean|ignored) return 1 ;;
+    untracked|staged_new|*new*) git -C "$dir" diff --no-index --color=always -- /dev/null "$file" | $pager || true ;;
+    *) git -C "$dir" diff HEAD --color=always -- "$file" | $pager || true ;;
+  esac
+}
+
+# the folder a terminal runs in (hc get), empty when unknown
+terminal_dir() { "${HC_BIN:-hc}" get "$1" --json 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print((d.get("foreground") or {}).get("cwd") or d.get("cwd") or "")' 2>/dev/null || true; }
+
+# paste_into TERMINAL FILE KIND [PREFIX]: the path (relative to the terminal's folder when below it) plus a space.
+# KIND shell: quoted for a shell prompt; agent: in double quotes when it has spaces or quotes, after PREFIX.
+paste_into() {
+  local term=$1 file=$2 kind=$3 prefix=${4:-} dir text tmp
+  local paste=${HERDR_APP_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr-app}/mods/review/paste.py
+  [[ -f $paste ]] || { echo "file-actions: needs herdr-app's mods/review/paste.py" >&2; return 1; }
+  dir=$(terminal_dir "$term")
+  text=$file; [[ -z $dir || $file != "$dir"/* ]] || text=${file#"$dir"/}
+  # a name with spaces or quotes must stay one word: shell-quoted for a terminal, in double quotes for an agent
+  if [[ $kind == shell ]]; then text=$(printf '%q' "$text")
+  elif [[ $text == *[[:space:]\"]* ]]; then text=\"${text//\"/\\\"}\"; fi
+  tmp=$(mktemp); printf '%s%s ' "$prefix" "$text" >"$tmp"   # paste.py deletes the file
+  python3 -I "$paste" "$term" "$tmp" "${HC_BIN:-hc}" || { rm -f "$tmp"; echo "file-actions: could not paste into $term (another machine?)" >&2; return 1; }
+}
+
+# the agent terminal and its app name (tab-separated): the first agent of the tab of terminal $1, else of its
+# space, else of the active space. Needs herdr-app and jq. Terminals on other machines are left out.
+agent_of() {
+  "${HERDR_APP_BIN:-herdr-app}" ls | jq -r --arg me "${1:-}" '
+    [.spaces[] | select(.machine == null) | . as $s | .tabs[] | . as $t | .terminals[]
+     | {term: .terminal, app: .app, tab: $t.id, space: $s.id, active: ($s.active and $t.active)}] as $all
+    | ($all | map(select(.term == $me)) | first) as $w
+    | [ ($all | map(select(.app != null and $w != null and .tab == $w.tab)))[],
+        ($all | map(select(.app != null and $w != null and .space == $w.space)))[],
+        ($all | map(select(.app != null and .active)))[] ]
+    | first | select(. != null) | "\(.term)\t\(.app)"'
+}
+
+case ${1:-} in
+  open)    if [[ -d ${2:?usage: file-actions open <path> [line]} ]]; then exec "$(herdr_run_bin)" --work-dir "$2"
+           else exec "$cfg/scripts/edit-file" "$2" "${3:-}"; fi ;;
+  preview) if [[ -d ${2:?} ]]; then exec "$cfg/scripts/dir-preview" "$2" 2
+           elif out=$(diff_preview "$2" "${3:-}" 2>/dev/null) && [[ -n $out ]]; then printf '%s\n' "$out"
+           elif command -v bat >/dev/null 2>&1; then bat --color=always --style=numbers --line-range=:200 -- "$2"
+           else head -n 200 -- "$2"; fi ;;
+  stage)   case ${3:-} in
+             # a repo without commits has no HEAD to restore from: drop the file from the index instead
+             # (a rename is only ever reported for the index: it is staged)
+             staged*|*staged*|renamed) git -C "$(git_dir "$2")" restore --staged -- "$2" 2>/dev/null \
+                                 || git -C "$(git_dir "$2")" rm --cached -q -- "$2" ;;
+             *) git -C "$(git_dir "$2")" add -- "$2" ;;
+           esac ;;
+  copy)    copy_text "${2:?}" ;;
+  copy-name) copy_text "$(basename -- "${2:?}")" ;;
+  paste)   [[ -n ${HERDR_APP_RUN_FROM:-} ]] || { echo "file-actions: no terminal was focused before the picker (herdr-app only)" >&2; exit 1; }
+           paste_into "$HERDR_APP_RUN_FROM" "${2:?}" shell ;;
+  agent)   IFS=$'\t' read -r term app < <(agent_of "${HERDR_APP_RUN_FROM:-}") || true
+           [[ -n ${term:-} ]] || { echo "file-actions: no agent in this tab or space" >&2; exit 1; }
+           # claude code reads @path as a file reference; other agents get the plain path
+           paste_into "$term" "${2:?}" agent "$([[ ${app:-} == claude* ]] && printf @ || true)" ;;
+  *) echo "usage: file-actions open <path> [line] | preview <path> [git status] | stage <path> <git status> | copy <path> | copy-name <path> | paste <path> | agent <path>" >&2; exit 2 ;;
+esac

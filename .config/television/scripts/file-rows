@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# Usage: file-rows [--hits] [--dirs] [--no-status] [--root DIR]
+# Turns a list of files (stdin, one path per line, relative to DIR (default: the current directory) or absolute)
+# into the rows the file channels show, with git's status of each file, so the tv mod can colour them like
+# fff-files does. Tab-separated, one row per input line:
+#   absolute path, path relative to DIR, git status, file name, directory (relative; empty at DIR itself)
+# and with --hits (input is rg's `path:line:text`) two more: line number, text of the line. The status is
+# fff's word: modified, untracked, staged, staged_new, staged_deleted, deleted, renamed or conflict; empty for a
+# clean (or ignored) file. --dirs lists directories: a directory is "modified" when a file below it changed.
+# The status comes from the git repository of DIR; outside one every status is empty. --no-status skips asking
+# git (the status column stays, empty): for a long list where the colours aren't worth the wait. What a row's keys do:
+# scripts/file-actions. A channel decorates its rows like this (see the tv mod's "row decoration"):
+#   display = "{split:\t:1}"   color = "{split:\t:2}"   title = "{split:\t:3}"   detail = "{split:\t:4}"
+# Needs git and awk (POSIX).
+set -euo pipefail
+
+hits=0 dirs=0 status=1 root=$PWD
+while (($#)); do
+  case $1 in
+    --hits) hits=1 ;;
+    --dirs) dirs=1 ;;
+    --no-status) status=0 ;;
+    --root) root=${2:?--root needs a directory}; shift ;;
+    *) echo "usage: file-rows [--hits] [--dirs] [--no-status] [--root DIR]" >&2; exit 2 ;;
+  esac
+  shift
+done
+# git names files from the physical root; an absolute path given under the root as it was named (a symlinked
+# ~/Downloads) is moved onto the physical one, else it would get no status and no relative path
+lroot=$(cd -- "$root" && pwd)
+root=$(cd -P -- "$root" && pwd -P)
+top=
+if ((status)); then top=$(git -C "$root" rev-parse --show-toplevel 2>/dev/null || true); fi
+
+# git's changes as "XY path" lines (renames put the old path on a line of its own: the awk skips it)
+changes() {
+  # --no-optional-locks: run on every keystroke of a search, it must not take index.lock from a git command
+  # the user runs meanwhile
+  [[ -z $top ]] || git --no-optional-locks -C "$top" -c core.quotePath=false status --porcelain=v1 -z --untracked-files=all 2>/dev/null | tr '\0' '\n'
+  # an end marker: with no changes (or no repository) the awk must still tell its two inputs apart
+  printf '\001\n'
+}
+
+awk -v top="$top" -v root="$root" -v lroot="$lroot" -v hits="$hits" -v dirs="$dirs" '
+  function word(xy,   x, y) {
+    x = substr(xy, 1, 1); y = substr(xy, 2, 1)
+    if (xy == "??") return "untracked"
+    if (xy == "!!") return ""
+    if (xy ~ /^(DD|AU|UD|UA|DU|AA|UU)$/) return "conflict"
+    if (y == "M" || y == "T") return "modified"
+    if (y == "D") return "deleted"
+    if (x == "A") return "staged_new"
+    if (x == "D") return "staged_deleted"
+    if (x == "R" || x == "C") return "renamed"
+    if (x == "M" || x == "T") return "staged"
+    return ""
+  }
+  # an absolute path without "." and ".." parts (recent-files hands over ../name): git reports plain paths
+  function norm(p,   n, a, i, k, out) {
+    n = split(p, a, "/"); k = 0
+    for (i = 1; i <= n; i++) {
+      if (a[i] == "" || a[i] == ".") continue
+      if (a[i] == "..") { if (k > 0) k--; continue }
+      out[++k] = a[i]
+    }
+    p = ""
+    for (i = 1; i <= k; i++) p = p "/" out[i]
+    return p == "" ? "/" : p
+  }
+  !ready {
+    if ($0 == "\001") { ready = 1; next }
+    if (skip) { skip = 0; next }
+    if (length($0) < 4) next
+    xy = substr($0, 1, 2); p = top "/" substr($0, 4)
+    if (substr(xy, 1, 1) ~ /[RC]/) skip = 1
+    w = word(xy)
+    if (w == "") next
+    st[p] = w
+    # every directory above a changed file has changes below it (up to the repository root, not above it)
+    for (d = p; (i = match(d, /\/[^\/]*$/)) > length(top); ) { d = substr(d, 1, i - 1); if (!(d in below)) below[d] = (w == "untracked" ? "untracked" : "modified"); else if (w != "untracked") below[d] = "modified" }
+    next
+  }
+  {
+    line = ""; text = ""; p = $0
+    if (hits && match($0, /:[0-9]+:/)) { p = substr($0, 1, RSTART - 1); line = substr($0, RSTART + 1, RLENGTH - 2); text = substr($0, RSTART + RLENGTH) }
+    sub(/^\.\//, "", p); sub(/\/+$/, "", p)
+    # without "." and ".." parts, so ../dir/name below the root reads as dir/name
+    abs = norm((substr(p, 1, 1) == "/") ? p : root "/" p)
+    if (lroot != root && index(abs, lroot "/") == 1) abs = root substr(abs, length(lroot) + 1)
+    # (a file outside the root keeps the path it was given: ../name reads better than an absolute one)
+    rel = (index(abs, root "/") == 1) ? substr(abs, length(root) + 2) : p
+    if (abs == root) rel = "."
+    name = rel; dir = ""
+    if (match(rel, /\/[^\/]*$/)) { name = substr(rel, RSTART + 1); dir = substr(rel, 1, RSTART - 1) }
+    s = dirs ? below[abs] : st[abs]
+    printf "%s\t%s\t%s\t%s\t%s", abs, rel, s, name, dir
+    # a tab in the line would split it into more fields than the channel reads
+    if (hits) { gsub(/\t/, "    ", text); printf "\t%s\t%s", line, text }
+    printf "\n"
+  }' <(changes) -

@@ -43,6 +43,8 @@ command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/sc
 # the output itself (selectable text, links that open). tv does not know the key and gets the same command rendered
 # for the terminal
 format = "markdown"
+# used only by herdr-app's tv mod: no preview made ahead for the next row (each one is an API call)
+prefetch = false
 
 [ui.preview_panel]
 footer = "enter: open in browser  ^y: copy url  ^b: copy branch  ^s: mine / all  ^r: reload"

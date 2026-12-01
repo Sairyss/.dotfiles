@@ -1,28 +1,74 @@
 [metadata]
 name = "project-files"
-description = "Open a file of the top zoxide projects (ctrl-s: only the current git project) in the nvim of its herdr workspace"
-requirements = ["fd", "bat", "zoxide", "herdr"]
+description = "Open a file of the top zoxide projects (ctrl-s: only the current git project) in the nvim of its herdr workspace; with git status in the list of the current project, copy or paste a path, or hand it to an agent"
+requirements = ["fd", "bat", "zoxide", "herdr", "git"]
 
 [source]
-# Output format: absolute path<TAB>label (prefixed with its project when several projects are listed)
-# Two sources, ctrl-s (cycle_sources) switches: all top zoxide projects, then the current project only
+# Output format: see scripts/project-files. Two sources, ctrl-s (cycle_sources) switches: all top zoxide projects, then the current project only
 command = [
   "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/project-files list global",
   "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/project-files list project",
 ]
-display = "{split:\\t:1}"
+display = "{split:\\t:2}"
+# Used only by herdr-app's tv mod (see mods/README.md, "row decoration"): a bar, the name and a pill in the colour
+# of the git status (scripts/file-rows), and the rest dimmed after the name, like the fff-files channel
+color = "{split:\\t:1}"
+title = "{split:\\t:3}"
+detail = "{split:\\t:4}"
+states = [
+  { match = "^(clean)?$", color = "none" },
+  { match = "ignored", color = "dim", shape = "dots" },
+  { match = "^staged_new", color = "green", shape = "hollow" },
+  { match = "^staged_deleted", color = "green", shape = "under" },
+  { match = "^staged", color = "green" },
+  { match = "delet", color = "red", shape = "under" },
+  { match = "renam", color = "purple" },
+  { match = "untracked", color = "cyan", shape = "dots" },
+  { match = "new", color = "green", shape = "hollow" },
+  { match = ".", color = "amber" },
+]
+badges = [{ text = "{split:\\t:1}", color = "{split:\\t:1}" }]
 
 [preview]
-command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/project-files preview '{split:\\t:0}'"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-actions preview '{split:\\t:0}' '{split:\\t:1}'"
 
 [ui.preview_panel]
-# tv's status bar can't list a channel's own keys, so they are shown here
-footer = "enter: open in nvim  ^s: all projects / current project"
+footer = "^s: all projects / current project  enter: open in nvim  ⌥s: stage/unstage  ^y: copy path  ⌥y: copy name  ^o: paste in terminal  ^l: paste to agent"
 
 [keybindings]
 enter = "actions:edit"
+alt-s = "actions:stage"
+ctrl-y = "actions:copy"
+alt-y = "actions:name"
+ctrl-o = "actions:paste"
+ctrl-l = "actions:agent"
 
 [actions.edit]
-description = "Open the selected file in neovim through herdr-run --edit: in the nvim whose directory contains it (any workspace, you are taken there), else in an nvim of this workspace, else in a new tab running nvim in the file's git root"
-command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/project-files open '{split:\\t:0}'"
+description = "Open the file: in neovim through herdr-run --edit inside herdr, else in $EDITOR (falls back to vim)"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-actions open '{split:\\t:0}'"
+mode = "execute"
+
+[actions.stage]
+description = "Stage the file (git add), or unstage it when it is staged; the list is reloaded"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-actions stage '{split:\\t:0}' '{split:\\t:1}'"
+mode = "fork"
+
+[actions.copy]
+description = "Copy the file's absolute path to the clipboard"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-actions copy '{split:\\t:0}'"
+mode = "execute"
+
+[actions.name]
+description = "Copy the file's name (without its folder) to the clipboard"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-actions copy-name '{split:\\t:0}'"
+mode = "execute"
+
+[actions.paste]
+description = "Type the file's path into the terminal that was focused before this picker (relative to its folder when below it); no Enter. Needs herdr-app's tv mod"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-actions paste '{split:\\t:0}'"
+mode = "execute"
+
+[actions.agent]
+description = "Type @path (the plain path for agents other than claude code) into the agent running in this tab, else this space; no Enter, so you can finish the prompt. Needs herdr-app's tv mod"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-actions agent '{split:\\t:0}'"
 mode = "execute"
