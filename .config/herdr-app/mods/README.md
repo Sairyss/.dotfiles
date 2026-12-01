@@ -306,9 +306,9 @@ Commands that run longer than 5 seconds show in the sidebar below the agents
 then done or failed with their duration, until you look at that terminal. Click
 a row to go to its terminal, right-click it to dismiss it.
 
-Nothing is watched by the mod. Two things publish a job as labels on its
+Nothing is watched by the mod. These publish a job as labels on its
 terminal (`hc label`: `job`, `job.cmd`, `job.start`, `job.end`, `job.state`,
-`job.until`):
+`job.until`, `job.src`, who ran it, and `job.cwd`, the folder it started in):
 
 - `zsh/jobs.zsh` for what you type. Source it from your zshrc (it does nothing
   outside the app). `.zsh/config.sh` sources it. Settings are environment
@@ -317,6 +317,18 @@ terminal (`hc label`: `job`, `job.cmd`, `job.start`, `job.end`, `job.state`,
 - the tabs `herdr-app-run` opens, which also show the time left of a
   `--linger`.
   `HERDR_APP_JOBS_THRESHOLD` applies to them too.
+- `claude/jobs.mjs`, a Claude Code hook for the Bash commands Claude runs
+  (see below).
+  `HERDR_APP_JOBS_THRESHOLD` applies to it too.
+
+### Tracking Claude's commands
+
+The hook sets the same labels plus `job.src=claude`, which makes the mod list
+a job of an agent's terminal. How to hook it into Claude Code (the
+settings are not in this repo, so once per machine) is in the main README,
+"Claude Code hooks". It runs only for a Claude started inside the app.
+Background commands are skipped, and with parallel commands the latest slow
+one is shown.
 
 On a connected machine the jobs show too, from labels that machine's own `hc`
 sets: it needs `hc` and `zsh/jobs.zsh` (sourced by `.zsh/config.sh`) there. A
@@ -325,14 +337,154 @@ tab that `herdr-app-run` opens on it runs the wrapper there. Typing
 window and `herdr-app` live on this computer.
 
 Agents (any terminal whose program reports a status) are never jobs, however
-they were started.
+they were started, unless a job is the agent's own command (`job.src=claude`,
+see above).
 
 Timers move in steps of 5 seconds from the job's own start (5s, 10s, 15s, ...).
 
-Differences from the TUI: no desktop notification of its own (the app's agent
-notifications don't cover jobs), and a job that finishes in the terminal you
-are looking at is dropped at once. With no job the block is a slim line, not
-hidden: a mod copy only starts once its block is shown.
+A finished job that nobody looked at is dropped after 300 seconds
+(`DISPOSE_AFTER` in `lib/jobs.js`). One of Claude's commands shows while it
+runs and for 10 seconds after (`AGENT_LINGER`); then it is hidden, and its exit
+status and output are in the history. When a job you typed or started with
+`herdr-run` finishes or fails, the app shows a notification (not for Claude's
+commands, and not when you are looking at that terminal); clicking it goes to
+the terminal. Which sources are announced is the `notify` flag of the `SRC`
+table in `lib/jobs.js`. The notification is posted by this mod, so it needs
+the panel to be shown.
+
+Differences from the TUI: no desktop notification (the app's own only), and a
+job that finishes in the terminal you are looking at is dropped at once. With
+no job the block is a slim line, not hidden: a mod copy only starts once its
+block is shown.
+
+The whole command is kept in the `job.cmd` label (up to 4000 characters, new
+lines included); the rows cut it for display.
+
+### Jobs popup (`mods/jobs-popup/`)
+
+`ctrl-g o` (`prefix.jobs` in `keys.json`, `mod.open:jobs-popup` also works)
+opens a popup with every job and all that is known about it: the full command,
+who ran it (zsh, herdr-run or Claude), where (space, tab, terminal, folder),
+when it started and ended, and for a running one the process behind it. It
+lists the same jobs as the sidebar (`lib/jobs.js`).
+
+Output: a compact card shows the last line of the job's output, and the card's
+exit status (`job.exit`, set by zsh and herdr-run, parsed from the result for
+Claude); `space` shows the last 15 lines. For what you typed or ran with
+`herdr-run` it is read from the terminal (`hc read`: found by the line that
+echoes the command, without the prompt that follows; a guess, as a prompt of
+several lines leaves its first lines in, and a cleared terminal has no start).
+It is read while the job runs, once when it is over, and again while its card is
+open; only the history keeps a short tail (below). Claude's terminal shows
+Claude, so its hook (`claude/jobs.mjs`) puts the last 1500 characters of the
+command's output in `job.tail` (control characters and terminal escapes
+removed). The terminal of an agent job is never read, even when its tail is
+empty.
+
+Two views, `h` switches (not `tab`: the app uses it to move the keyboard
+focus, which takes it out of the popup): the jobs, and the history. A card is
+compact (state, name, who ran it, timer, buttons; the command and details cut
+to one line each); `space`, its chevron or a click on the card opens it to show
+the whole command and every detail. The command and the output are blocks you
+can select with the pointer (a click inside one is for selecting, it does not
+close the card) that scroll on their own when they are long (the list around
+them waits), each with a Copy button.
+
+Keys (`mod:jobs-popup` in `keys.json`): `j`/`k` move, `x` sends SIGTERM,
+`shift-x` SIGKILL, `y` copies the command and `shift-y` the output to the
+clipboard, `r` runs a finished job's command again (it is typed into the
+job's own terminal, which goes on screen; not for Claude's commands, nor while
+a herdr-run tab counts down to closing), `enter` goes to the terminal, `d`
+dismisses a finished job, `shift-d` dismisses it and closes the tab it ran in
+(only for what you ran in a terminal, not Claude's commands; a tab with other
+panes only loses that pane, and the last tab of a space is never closed),
+`q` or Esc closes. Each card has the same as buttons.
+
+Restart and `shift-d` only act when the terminal is back at its shell prompt
+(`bin/herdr-app-jobs idle`): a job's labels stay until you look at it, and
+the terminal may be running nvim or an agent by then. The selection follows
+the job, not its position, as the list re-sorts when a job changes state.
+A "running" job whose process is gone (a killed wrapper, a Claude that ended)
+gets a Dismiss button.
+
+History: the commands of finished jobs, whoever ran them (typed, `herdr-run`
+or Claude), newest first, a command once per folder, at most 30 shown. `f`
+shows only what one source ran (zsh, run, claude, then all again). `r` (or Run
+again) starts it in a new tab in the folder it ran in, like
+`herdr-run --job`.
+
+It is a file of its own, `jobs-history.json` in `$XDG_RUNTIME_DIR/herdr-app`
+(a RAM disk, private to the user; without it, a private folder in `$TMPDIR`),
+never in the app's folder, which can end up in the repo. So it is gone after a
+reboot, and it costs the SSD nothing. The last 60 runs are kept. The sidebar
+mod writes it when a job has finished that is not in it yet (a few times an
+hour), so it is only filled while the panel is shown; the popup reads it. A
+write is guarded by the text that was read, so two writers cannot overwrite
+each other. An earlier version kept the history in the app's shared state
+(`shared.json`): the sidebar mod moves those entries into the file once and
+empties the key.
+
+An entry keeps the exit status and the end of the output (at most 10 lines and
+1000 characters, read when the job finished), which can hold anything the
+command printed. A command that looks like it carries a secret (password,
+token, key, authorization, `.env`, `printenv`, key files, ...) is not kept, and
+the Claude hook publishes no tail for it: a guess (`looksSecret` in
+`lib/jobs.js`), not a guarantee. The live labels (`job.cmd` with the whole
+command, and for Claude's commands `job.tail`) are the app's terminal state,
+which `hc get` shows; whether the app saves labels to disk is not known. The
+history file is private (mode 700 folder) but not encrypted, and it keeps the
+output of any command that does not look secret (`cat config` too).
+
+The signal goes to the job's process and everything it started
+(`bin/herdr-app-jobs signal`; needs `hc`, python3, awk and Linux procps' ps).
+The process is the terminal's foreground one: what you typed. For a herdr-run
+tab only the command is signalled, not its wrapper (`wrapper` in `SRC`), which
+then writes the final labels itself. For Claude's own command it is a child of
+Claude (Claude itself is never signalled; `comm` in `SRC` is its program name),
+found by the time the job started, so with parallel commands it may be another
+one than the label shows. Before sending, the script checks that the terminal
+still shows that job (its start label, the process the popup saw, and that
+the process's program is named in the job's command), so an old popup cannot
+signal what you ran next, nvim for one. A process that leads its own group
+takes the rest of its group with it (a pipeline). Jobs of
+a connected machine can be seen but not signalled.
+
+A job that nothing runs for any more (a herdr-run wrapper that was killed
+with SIGKILL, a Claude that ended mid-command, a label that arrived late) would
+stay "running". Two things prevent it. A "running" label that arrives after the
+final one is ignored: the final labels carry `job.end`, and a job that has one
+is read as finished (`listJobs`). And the sidebar mod asks the terminal every
+10 seconds (`bin/herdr-app-jobs idle`) and clears the labels of a running job
+whose terminal was at its shell prompt twice in a row. A popup card of a
+running job whose process is gone also gets a Dismiss button.
+
+### Long text in a mod: scroll it, and scroll only one thing
+
+A command, a log or any text of unknown length must not just make its card or
+popup taller: it does not fit then. Put it in a block with a height limit that
+scrolls inside. Learned in `block()` of `mods/jobs-popup/main.js`, the working
+example:
+
+- Show the text as `TextView.markdown(id, fence).raw_html(false)
+  .selectable(true)`, in a code fence longer than any run of backticks in it
+  (`fenced()`), so it is literal and can be selected with the pointer.
+- Do not use `.scrollable(true)` on a `TextView` that sits in another scroll
+  area (a list of cards). It does not keep the mouse wheel to itself: the
+  block scrolls and the list around it scrolls too (the double scroll).
+- Instead the `TextView` goes into a plain scroll area (`overflow_y_scrollbar()`
+  with `track_scroll(handle)`), and a parent element guards the wheel:
+  `on_scroll_wheel` calls `cx.stop_propagation()` when the block has something
+  to scroll (`handle.content_size().height > handle.viewport_size().height`).
+  A block with nothing to scroll lets the wheel through to the list. Do not
+  decide that from a guess at the number of lines: one long line wraps.
+- The scroll area needs a definite height. Estimate it from the text's lines
+  (counting the wrapped ones, from the list's width measured with
+  `on_size_change`, in px divided by `settings().zoom`) and cap it.
+- `ScrollHandle.new()` cannot run while rendering ("This view could not be
+  re-rendered"). Create the handles in `init()` or in an event (here: when the
+  card is opened) and only read them in `render()`.
+- A click inside the block is for selecting: stop it (`on_click` with
+  `cx.stop_propagation()`), or it reaches the card around it.
 
 ## Slack unread (`mods/slack-unread/`)
 

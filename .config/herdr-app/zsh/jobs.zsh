@@ -5,10 +5,16 @@
 #     source "${HERDR_APP_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr-app}/zsh/jobs.zsh"
 #
 # Labels it sets on $HC_TERMINAL_ID (the same ones herdr-app-run's tabs set):
-#   job        program name (first real word of the line)       job.cmd    the line, cut at 120 characters
+#   job        program name (first real word of the line)       job.cmd    the whole line (up to 4000 characters,
+#                                                               new lines kept: the popup can run it again)
 #   job.start  epoch seconds when it started                    job.end    epoch seconds when it ended
 #   job.state  working | done | failed (non-zero, except Ctrl-C)
-# The mod removes them when you look at the terminal; a new command in it replaces them.
+#   job.exit   its exit status, once it is over
+#   job.cwd    the folder it started in (the terminal's folder may change while it runs)
+#   job.src    shell (who ran it: the mod shows it as a tag)
+# The mod removes them when you look at the terminal; a new command in it replaces them. The "working" label sets no
+# job.end on purpose: lib/jobs.js reads a job that has one as finished, so a "working" label that arrives late (a watcher
+# that was labelling just as the command ended) cannot bring it back.
 #
 # Settings (environment, set before sourcing): HERDR_APP_JOBS_THRESHOLD seconds before a command counts as a
 # job (5); HERDR_APP_JOBS_IGNORE programs that never do (interactive ones); HC_BIN the hc program.
@@ -25,7 +31,7 @@ typeset -gi _hj_threshold=${HERDR_APP_JOBS_THRESHOLD:-5}
 # default list: keep in step with JOBS_IGNORE in bin/herdr-app-run
 typeset -ga _hj_ignore=(${=HERDR_APP_JOBS_IGNORE:-nvim vim vi emacs nano less more man ssh mosh tmux screen zellij htop top btop lazygit lazydocker tig fzf yazi ranger broot k9s herdr claude zsh bash sh fish dash su python python3 node psql mysql sqlite3})
 typeset -ga _hj_wrappers=(sudo doas command builtin exec nohup time nice env caffeinate)
-typeset -g _hj_cmd= _hj_label= _hj_flag=${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/herdr-app-job-$$
+typeset -g _hj_cmd= _hj_label= _hj_cwd= _hj_flag=${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/herdr-app-job-$$
 typeset -gF _hj_start=0
 typeset -gi _hj_watcher=0 _hj_marked=0
 
@@ -44,7 +50,7 @@ _hj_program() {
   REPLY=${REPLY[1,32]}
 }
 
-_hj_clear() { _hj_label_set job= job.cmd= job.start= job.end= job.state= job.until=; _hj_marked=0 }
+_hj_clear() { _hj_label_set job= job.cmd= job.start= job.end= job.state= job.until= job.src= job.cwd= job.exit= job.tail=; _hj_marked=0 }
 
 _hj_preexec() {
   _hj_cmd= _hj_watcher=0
@@ -53,11 +59,11 @@ _hj_preexec() {
   (( _hj_marked )) && _hj_clear
   _hj_program "$1"
   [[ ${_hj_ignore[(Ie)$REPLY]} -eq 0 ]] || return 0
-  _hj_label=$REPLY _hj_cmd=${${1[1,120]}//$'\n'/ } _hj_start=$EPOCHREALTIME
+  _hj_label=$REPLY _hj_cmd=${1[1,4000]} _hj_cwd=$PWD _hj_start=$EPOCHREALTIME
   local start=${_hj_start%.*}
   # after the threshold, in the background; precmd kills it for commands that end sooner
   # (the flag file is there once the command is over: a watcher that wakes up late sets nothing)
-  { sleep $_hj_threshold; [[ -e $_hj_flag ]] || _hj_label_set job=$_hj_label "job.cmd=$_hj_cmd" job.start=$start job.state=working } &!
+  { sleep $_hj_threshold; [[ -e $_hj_flag ]] || _hj_label_set job=$_hj_label "job.cmd=$_hj_cmd" job.start=$start job.state=working job.src=shell "job.cwd=$_hj_cwd" } &!
   _hj_watcher=$!
 }
 
@@ -73,7 +79,7 @@ _hj_precmd() {
   elif (( EPOCHREALTIME - _hj_start >= _hj_threshold )); then
     local state=done
     (( rc != 0 && rc != 130 )) && state=failed
-    _hj_label_set job=$_hj_label "job.cmd=$_hj_cmd" job.start=${_hj_start%.*} job.state=$state job.end=${EPOCHSECONDS}
+    _hj_label_set job=$_hj_label "job.cmd=$_hj_cmd" job.start=${_hj_start%.*} job.state=$state job.end=${EPOCHSECONDS} job.exit=$rc job.src=shell "job.cwd=$_hj_cwd"
     _hj_marked=1
   fi
   _hj_cmd=

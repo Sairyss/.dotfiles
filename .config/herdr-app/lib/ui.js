@@ -6,10 +6,8 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { settings, props, closeOverlay } from "herdr";
-import { PANEL_HEAD, ROW_RADIUS, panelTheme as theme } from "./shared-theme.js";
-
-// A theme color (#rrggbb) at some opacity, for a tint behind a row.
-export const alpha = (c, a) => (/^#[0-9a-f]{6}/i.test(c ?? "") ? c.slice(0, 7) + Math.round(a * 255).toString(16).padStart(2, "0") : c);
+import { PANEL_HEAD, ROW_RADIUS, panelTheme as theme, alpha } from "./shared-theme.js";
+export { alpha }; // kept here too: mods import it from the ui pieces
 
 // A key as a small cap. `onSolid`: on a primary button, where the colours come from the button.
 export function keycap(t, label, { onSolid = false } = {}) {

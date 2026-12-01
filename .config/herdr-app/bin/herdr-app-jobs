@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+# Usage: herdr-app-jobs target TERMINAL [--agent NAME] [--wrapper] [--start EPOCH]
+#        herdr-app-jobs signal SIGNAL TERMINAL [--agent NAME] [--wrapper] [--start EPOCH] [--pid PID]
+#        herdr-app-jobs idle TERMINAL
+# The process behind a job of the jobs popup (mods/jobs-popup), a signal for it, and a check before typing into a
+# terminal or clearing a job.
+#   target  print "PID<TAB>PGID<TAB>COMMAND" of the process that runs the job, exit 1 if there is none
+#   signal  send SIGNAL (TERM, KILL, INT, ...) to it and everything it started: its process tree and, when it leads
+#           one, its process group (the other members of a pipeline). Exit 1 when nothing could be signalled.
+#           It first checks that the terminal still shows the job: its job.state is working and, with --start (the
+#           job's start label), its job.start is that; with --pid (what `target` printed) the process is that one;
+#           and the process is part of the job's command (its program name is in the job.cmd label). A job that
+#           ended, followed by a new command or a program like nvim, is therefore not signalled by a stale popup.
+#   idle    exit 0 if the terminal is at its shell prompt (its foreground process is the shell itself), else 1:
+#           the check before typing a command into a terminal, closing its tab, or dropping a job nothing runs.
+# The job is the terminal's foreground process: what you typed in a shell. Two kinds differ:
+#   --wrapper  the foreground process is a wrapper that runs the command (a herdr-run tab) and writes the job's final
+#              labels itself: only its children are signalled, so it sees the command end and labels it done or
+#              failed (a killed wrapper leaves the job "working"). A command that is the wrapper's own builtin has no
+#              child: then the wrapper is the target.
+#   --agent NAME  the command is run by an agent (Claude): NAME is the agent's program name. The agent is somewhere in
+#              the foreground's tree and is never signalled; the job is its oldest child that started after --start
+#              (epoch seconds, the job's start label). Our hooks are children of the agent too, but they are over
+#              before the job has run for a moment.
+# `target` and `signal` are only for terminals of this computer (a connected machine's pids are not ours); `idle`
+# also works for a connected machine's terminal, as both pids it compares are that machine's.
+# Needs: bash, hc, python3 (to read hc's JSON), awk, kill and Linux procps' ps (--ppid, --sort, etimes). hc: $HC_BIN,
+# else PATH, else ~/.local/bin.
+set -euo pipefail
+
+export PATH="$PATH:$HOME/.local/bin"
+hc_bin="${HC_BIN:-hc}"
+
+usage() { sed -n 2,4p "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+die() { echo "herdr-app-jobs: $*" >&2; exit 1; }
+
+cmd="${1:-}"; [[ "$cmd" == target || "$cmd" == signal || "$cmd" == idle ]] || usage
+shift
+sig=
+if [[ "$cmd" == signal ]]; then sig="${1:-}"; shift || true; [[ "$sig" =~ ^[A-Z0-9]+$ ]] || usage; fi
+term="${1:-}"; shift || true
+[[ -n "$term" ]] || usage
+agent= wrapper=0 start=0 want_pid=
+while (($#)); do
+  case "$1" in
+    --wrapper) wrapper=1; shift; continue ;;
+    --agent | --start | --pid) ;;
+    *) usage ;;
+  esac
+  [[ $# -ge 2 ]] || { echo "herdr-app-jobs: $1 needs a value" >&2; usage; }
+  case "$1" in
+    --agent) agent="$2" ;;
+    --start) start="$2" ;;
+    --pid) want_pid="$2" ;;
+  esac
+  shift 2
+done
+[[ "$start" =~ ^[0-9]+$ && "$want_pid" =~ ^[0-9]*$ ]] || usage
+if [[ "$cmd" != idle && "$term" == */* ]]; then die "terminal of another machine: $term"; fi
+
+# the terminal's own (shell) pid, its foreground process's, and the job labels it carries, from `hc get` (one line,
+# tab-separated; the command's new lines and tabs are spaces)
+info=$("$hc_bin" get "$term" 2>&1) || die "hc get $term failed: ${info:0:200}"
+IFS=$'\t' read -r shell_pid fg_pid job_state job_start job_cmd < <(printf '%s' "$info" | python3 -c '
+import json, sys
+t = json.load(sys.stdin)
+l = t.get("labels") or {}
+clean = lambda s: " ".join(str(s).split())
+print("\t".join([str(t.get("pid") or 0), str((t.get("foreground") or {}).get("pid") or 0), l.get("job.state") or "-", l.get("job.start") or "0", clean(l.get("job.cmd") or "")]))') ||
+  die "could not read the terminal $term"
+((fg_pid > 1)) || die "no foreground process"
+
+if [[ "$cmd" == idle ]]; then [[ "$fg_pid" == "$shell_pid" ]]; exit; fi
+
+if [[ "$cmd" == signal ]]; then
+  # still the same run? (a label is a whole number of seconds)
+  [[ "$job_state" == working ]] || die "the terminal no longer shows a running job"
+  ((start == 0 || ${job_start%.*} == start)) || die "the terminal shows another job now"
+fi
+
+# the processes to signal, as a list of roots
+roots=
+if [[ -n "$agent" ]]; then
+  now=$(date +%s)
+  age=$((now - start + 3))
+  agents=$(ps -e -o pid=,ppid=,comm= | awk -v root="$fg_pid" -v name="$agent" '
+    { kids[$2] = kids[$2] " " $1; comm[$1] = $3 }
+    function walk(p,  n, a, i) { if (comm[p] == name) print p; n = split(kids[p], a, " "); for (i = 1; i <= n; i++) walk(a[i]) }
+    END { walk(root) }')
+  for a in $agents; do
+    while read -r pid etimes _; do
+      if ((etimes <= age)); then roots="$pid"; break 2; fi
+    done < <(ps -o pid=,etimes= --ppid "$a" --sort=-etimes)
+  done
+elif ((wrapper)); then
+  roots=$(ps -o pid= --ppid "$fg_pid" | tr -s ' \n' ' ')
+  [[ -n "${roots// /}" ]] || roots="$fg_pid" # a builtin of the wrapper itself
+else
+  # an idle shell has no job: signalling it would close the terminal
+  [[ "$fg_pid" != "$shell_pid" ]] && roots="$fg_pid"
+fi
+roots=${roots# }; roots=${roots% }
+[[ -n "$roots" ]] || die "no process found for the job"
+target=${roots%% *}
+[[ -z "$want_pid" || "$want_pid" == "$target" ]] || die "the job's process is not $want_pid any more"
+
+# is it still the job's own process? Its program must be named in the job's command ("make" in "cd x && make -j4"); not
+# for an agent's child (a shell the agent started) nor a wrapper's own builtin
+if [[ -z "$agent" ]] && ! { ((wrapper)) && [[ "$target" == "$fg_pid" ]]; }; then
+  comm=$(ps -o comm= -p "$target" | tr -d ' ')
+  [[ -n "$comm" && "$job_cmd" == *"$comm"* ]] || die "the process ($comm) is not part of the job's command"
+fi
+
+pgid=$(ps -o pgid= -p "$target" | tr -d ' ')
+args=$(ps -o args= -p "$target")
+if [[ "$cmd" == target ]]; then printf '%s\t%s\t%s\n' "$target" "$pgid" "$args"; exit 0; fi
+
+# each root and everything below it, leaves first so a parent does not respawn or reap them early; a root that leads
+# its own group (a shell's job does) takes the rest of the group too: the other members of a pipeline
+tree=$(ps -e -o pid=,ppid=,pgid= | awk -v roots="$roots" '
+  { kids[$2] = kids[$2] " " $1; grp[$1] = $3 }
+  function walk(p,  n, a, i) { n = split(kids[p], a, " "); for (i = 1; i <= n; i++) walk(a[i]); if (!(p in seen)) { seen[p] = 1; print p } }
+  END {
+    n = split(roots, r, " ")
+    for (i = 1; i <= n; i++) {
+      walk(r[i])
+      if (grp[r[i]] == r[i]) for (p in grp) if (grp[p] == r[i]) walk(p)
+    }
+  }')
+sent=0
+for pid in $tree; do
+  if kill -s "$sig" "$pid" 2>/dev/null; then sent=$((sent + 1)); fi
+done
+((sent > 0)) || die "could not send SIG$sig (not allowed?)"

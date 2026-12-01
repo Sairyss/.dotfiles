@@ -44,3 +44,34 @@ export function panelTheme() {
   if (!isDark(t)) return t;
   return { ...t, foreground: TEXT_TOKEN.startsWith("#") ? TEXT_TOKEN : t[TEXT_TOKEN] ?? t.foreground };
 }
+
+// A theme color (#rrggbb) at some opacity, for a tint behind a row or a badge.
+export const alpha = (c, a) => (/^#[0-9a-f]{6}/i.test(c ?? "") ? c.slice(0, 7) + Math.round(a * 255).toString(16).padStart(2, "0") : c);
+
+// The look of a popup (tv, jobs): the theme's tokens re-mapped so that the dialog is the content area's surface, wells
+// (a filter field, a card) are the darker sidebar one, and text is the terminal's own colors. A popup mod uses
+// `const t = popupTheme()`: t.popover is the dialog, t.background a well, t.selected the chosen row, t.raised a chip.
+export function popupTheme(t = theme()) {
+  return {
+    ...t,
+    popover: t.background, // the dialog: the same surface as the content area
+    background: t.chrome, // wells: the filter field, the preview, a card, darker like the sidebar
+    foreground: t.ansi15, // the terminal's text color
+    muted: t.ansi7,
+    dim: alpha(t.ansi7, 0.55),
+    border: alpha(t.ansi7, 0.16),
+    hover: alpha(t.ansi4, 0.1),
+    raised: alpha(t.ansi4, 0.14),
+    selected: t.selection, // the chosen row
+    match: t.ansi3, // matched characters
+  };
+}
+
+// The focus style of the chosen row or card in a popup (tv's lists, the jobs popup): a faint tint of the selection
+// colour and a soft accent border, so the row stays readable and is not a block of solid blue. Use with popupTheme():
+//   row.border_1().border_color(focusBorder(t, on)).when(on, (r) => r.bg(focusBg(t)))
+// Every row has the border, transparent when not chosen, so the text does not move when the choice does.
+const FOCUS_BG_ALPHA = 0.4, FOCUS_BORDER_ALPHA = 0.6;
+export const focusBg = (t) => alpha(t.selected, FOCUS_BG_ALPHA);
+// `rest`: the border of a row that is not chosen (default: none, transparent).
+export const focusBorder = (t, on, rest = null) => (on ? alpha(t.accent, FOCUS_BORDER_ALPHA) : rest ?? "#00000000");

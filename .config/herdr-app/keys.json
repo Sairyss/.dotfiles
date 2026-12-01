@@ -125,7 +125,26 @@
       "g": "prefix.lazygit"
     },
     "/": "prefix.tv:text",
-    "d": "prefix.tv:herdr-zoxide"
+    "d": "prefix.tv:herdr-zoxide",
+    "o": "prefix.jobs"
+  },
+  "mod:jobs-popup": {
+    "j": "jobs-popup.down",
+    "down": "jobs-popup.down",
+    "k": "jobs-popup.up",
+    "up": "jobs-popup.up",
+    "x": "jobs-popup.term",
+    "shift-x": "jobs-popup.kill",
+    "h": "jobs-popup.view",
+    "f": "jobs-popup.filter",
+    "space": "jobs-popup.expand",
+    "r": "jobs-popup.restart",
+    "y": "jobs-popup.copy",
+    "shift-y": "jobs-popup.copy-output",
+    "enter": "jobs-popup.go",
+    "d": "jobs-popup.dismiss",
+    "shift-d": "jobs-popup.discard",
+    "q": "jobs-popup.close"
   },
   "mod:tv": {
     "ctrl-g": "terminal"

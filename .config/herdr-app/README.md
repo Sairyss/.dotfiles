@@ -28,6 +28,8 @@ layouts, state, sockets, `.d.ts` files). That state is not tracked;
 | `mods/nvim/` | Open neovims (all tabs, machines) in the right panel |
 | `mods/jobs/` | Long-running commands in the sidebar, below the agents |
 | `zsh/jobs.zsh` | zsh hook that publishes slow commands for `mods/jobs/` |
+| `claude/jobs.mjs` | Claude Code hook that publishes Claude's slow Bash commands for `mods/jobs/` |
+| `mods/jobs-popup/`, `bin/herdr-app-jobs` | `prefix o`: every job with its details, and buttons to stop a running one |
 | `mods/slack-unread/` | New Slack messages in the right panel, read-only |
 | `mods/over9k-prompts/` | Timeline panel, ✕ hides it, `alt-t` shows it (herdr-over9k fork) |
 | `mods/bitbucket-pipelines/` | Your last 3 Bitbucket pipelines in the right panel |
@@ -97,6 +99,54 @@ one from its source into `~/.config/herdr-app/mods/<name>/`.
 our `statusLine` (`~/.claude/statusline-command.sh`) in
 `~/.claude/settings.json`. To undo it, run `setup.sh status off` in the mod's
 directory.
+
+## Claude Code hooks
+
+`claude/jobs.mjs` makes the slow Bash commands Claude runs show in the jobs
+panel (`mods/jobs/`). `~/.claude/settings.json` is not in this repo, so set it
+up by hand on each machine:
+
+1. Needs node and `hc` (the app's CLI) on the machine.
+2. Open `~/.claude/settings.json` (or run `/hooks` in Claude) and add the
+   `hooks` below. If you already have `PreToolUse`, `PostToolUse` or
+   `PostToolUseFailure`, add the entry to that list instead of replacing it.
+3. Start a new Claude session in an app terminal: a running session does not
+   see new hooks. Check with a command that takes more than 5 seconds, such as
+   `sleep 8`.
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [{ "type": "command", "timeout": 5, "command": "[ -n \"$HC_TERMINAL_ID\" ] && [ -z \"$HERDR_PANE_ID$HERDR_SOCKET_PATH\" ] && node \"${HERDR_APP_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr-app}/claude/jobs.mjs\" pre || true" }]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [{ "type": "command", "timeout": 5, "command": "[ -n \"$HC_TERMINAL_ID\" ] && [ -z \"$HERDR_PANE_ID$HERDR_SOCKET_PATH\" ] && node \"${HERDR_APP_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr-app}/claude/jobs.mjs\" post || true" }]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "Bash",
+        "hooks": [{ "type": "command", "timeout": 5, "command": "[ -n \"$HC_TERMINAL_ID\" ] && [ -z \"$HERDR_PANE_ID$HERDR_SOCKET_PATH\" ] && node \"${HERDR_APP_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr-app}/claude/jobs.mjs\" post || true" }]
+      }
+    ]
+  }
+}
+```
+
+The shell test at the start of each command runs the hook only for a Claude
+started inside the app: in a plain terminal or the herdr TUI nothing happens,
+not even node starts. Settings and limits: `mods/README.md`, "Jobs panel".
+
+Optional: a `SessionEnd` entry with the same command and `end` instead of `pre`
+removes the job labels when Claude ends mid-command. Without it the sidebar
+mod clears them itself after about 20 seconds, once the terminal is back at its
+shell prompt.
 
 ## Keys
 

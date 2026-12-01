@@ -84,6 +84,8 @@ const ACTIONS = {
   "space-rename": ["space.rename", (f) => ({ id: f.space })],
   "sidebar-toggle": ["layout.toggle", { id: "sidebar" }],
   picker: ["mod.open", { name: "picker" }],
+  // every job with its details, and buttons to stop a running one (mods/jobs-popup)
+  jobs: ["mod.open", { name: "jobs-popup" }],
   settings: ["app.settings"],
   help: ["app.help"],
   // programs (were herdr-run / tv popups in the TUI config)

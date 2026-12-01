@@ -1,45 +1,25 @@
 // jobs: long-running commands in the sidebar, below the agents (the app's version of the TUI plugin's jobs).
-// Nothing is watched here: zsh (zsh/jobs.zsh) and herdr-app-run's tabs publish a command that runs longer than a
-// threshold as labels on its terminal (`hc label`), and this lists the terminals that carry them:
-//   job (program) · job.cmd · job.start and job.end (epoch seconds) · job.state (working | done | failed)
-//   job.until (epoch seconds when a linger closes the tab)
-// A terminal whose program reports a status is an agent and never a job.
-// A done or failed job stays until you look at its terminal (it is dropped as soon as that terminal is focused) or
-// you right-click its row. Click a row to go to its terminal.
+// Nothing is watched here: what publishes a job, the labels and the tag table (SRC) are in lib/jobs.js.
+// A done or failed job stays until you look at its terminal (it is dropped as soon as that terminal is focused), you
+// right-click its row, or DISPOSE_AFTER seconds have passed. Claude's commands show while they run and for a few
+// seconds after (AGENT_LINGER); then they are hidden, and their labels removed once they are in the history. This mod is also what announces a job that finished (a
+// notification of the app, for the sources that say so in SRC), and what records it in the history of the popup (a file in the runtime folder, see lib/jobs.js). Click a row to go to its terminal. The popup with all the details is mods/jobs-popup.
 // Props (on the layout block): block, the block's id, so it grows and shrinks with its list.
 import { panelHeader } from "./shared-ui.js";
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { props, terminals, focused, hc, run, shared, setShared, window as appWindow } from "herdr";
+import { props, focused, hc, run, shared, setShared, notify, checking, window as appWindow } from "herdr";
 import { panelTheme as theme } from "./shared-theme.js";
-import { qualify, dur, nowSec as now } from "./shared-util.js";
+import { nowSec as now, dur } from "./shared-util.js";
 import { PANEL_HEAD as HEAD } from "./shared-theme.js";
+import { listJobs as jobs, jobClock, jobKey, SRC, JOB_KEYS as KEYS, JobTracker, initHistory, recordHistory, historySettled, terminalIdle } from "./shared-jobs.js";
 
-// Timers move in steps of this many seconds, counted from the job's own start, so they read 5s, 10s, 15s...
-const STEP = 5;
-const ROW = 42, PAD = 6, MAX_H = 260, IDLE_H = HEAD;
+// How often a "running" job is checked for being one that nothing runs for any more, and how many idle answers in a row
+// clear it: a transient idle moment between two commands of a line must not.
+const IDLE_CHECK_EVERY = 10, IDLE_CLEARS_AFTER = 2;
+const ROW = 26, PAD = 6, MAX_H = 260, IDLE_H = HEAD; // ROW: one line per job
 // Header row: panelHeader in lib/ui.js (the same in every sidebar mod).
 const header = panelHeader;
-
-const KEYS = ["job", "job.cmd", "job.start", "job.end", "job.state", "job.until"];
-const RANK = { working: 0, failed: 1, done: 2 };
-
-
-
-// First sight of a job that has no start label, so its timer advances.
-const jobSeen = {};
-function jobs() {
-  const out = [];
-  for (const t of terminals()) {
-    const l = t.labels ?? {};
-    if (!l.job || t.state !== "live") continue;
-    if (t.reported || t.status) continue; // an agent (claude, codex, ...) is in the agents panel, not a job
-    const state = RANK[l["job.state"]] !== undefined ? l["job.state"] : "working";
-    out.push({ address: t.address, name: l.job, cmd: l["job.cmd"] ?? "", state, start: Number(l["job.start"]) || (jobSeen[t.address] ??= now()),
-      end: Number(l["job.end"]) || null, until: Number(l["job.until"]) || null, space: qualify(t.address, l["herdr.space"]), tab: qualify(t.address, l["herdr.tab"]) });
-  }
-  return out.sort((a, b) => RANK[a.state] - RANK[b.state] || a.start - b.start);
-}
 
 export default class Jobs extends View {
   init(p, cx) {
@@ -48,6 +28,10 @@ export default class Jobs extends View {
     this.open = shared("jobs.open") !== false; // list shown or only the header; remembered
     this.sig = null; // not "": the first tick must size the block even when there is nothing to list
     this.clearing = new Set();
+    this.tracker = new JobTracker();
+    this.idle = {}; // job key -> { at, n, busy }: the idle checks of a running job
+    // the history: read now, and written to its file when a job has finished (lib/jobs.js)
+    if (!checking()) initHistory().catch(() => {});
     // Cheap: a tick only redraws when something shown changed (a state, or a timer reaching its next step).
     cx.timer.every(1000, (cx) => this.tick(cx));
     this.tick(cx);
@@ -60,17 +44,61 @@ export default class Jobs extends View {
   }
 
   tick(cx) {
-    const list = jobs();
+    const all = jobs({ all: true });
+    for (const j of all) if (j.expired) this.clear(j.address);
+    const alive = all.filter((j) => !j.expired);
+    const list = alive.filter((j) => !j.hidden); // what is shown: not a finished command of an agent
     // looking at a finished job's terminal is what dismisses it
-    // (only when the window is on screen: a job finishing in the pane you last used isn't seen yet otherwise)
+    // (only when the window is on screen: a job finishing in the pane you last used isn't seen yet otherwise).
+    // An agent's own command (Claude's) is hidden AGENT_LINGER seconds after it ends and then removed once it is in
+    // the history, which keeps its output and exit status: its terminal shows the agent, not what the command
+    // printed, so looking at it says nothing.
     const here = appWindow()?.visible !== false ? focused()?.terminal : null;
-    for (const j of list) if (j.state !== "working" && j.address === here) this.clear(j.address);
+    for (const j of alive) {
+      if (j.state === "working") continue;
+      if (SRC[j.src]?.agent ? j.hidden && historySettled(j) : j.address === here) this.clear(j.address);
+    }
+    // told once, and not about a job whose terminal you are looking at
+    for (const j of this.tracker.update(alive)) if (SRC[j.src]?.notify && j.address !== here) this.announce(j);
+    recordHistory(alive);
+    this.dropStale(alive);
     const sig = list.map((j) => `${j.address}:${j.state}:${j.cmd}:${this.clock(j)}`).join("|");
     if (sig !== this.sig) {
       this.sig = sig;
       this.sync(list);
       cx.notify();
     }
+  }
+
+  // A "running" job that nothing runs for any more (a killed herdr-run wrapper, a Claude that ended, a label that came
+  // late) would be listed for ever: its terminal is asked now and then, and its labels are cleared once it has been at
+  // its shell prompt twice in a row.
+  dropStale(alive) {
+    const keys = new Set();
+    for (const j of alive) {
+      if (j.state !== "working" || j.address.includes("/")) continue;
+      const k = jobKey(j);
+      keys.add(k);
+      const rec = (this.idle[k] ??= { at: 0, n: 0, busy: false });
+      if (rec.busy || now() - rec.at < IDLE_CHECK_EVERY || now() - j.start < IDLE_CHECK_EVERY) continue;
+      rec.busy = true;
+      rec.at = now();
+      terminalIdle(j.address)
+        .then((idle) => { rec.n = idle === true ? rec.n + 1 : 0; if (rec.n >= IDLE_CLEARS_AFTER) this.clear(j.address); })
+        .finally(() => { rec.busy = false; });
+    }
+    for (const k of Object.keys(this.idle)) if (!keys.has(k)) delete this.idle[k];
+  }
+
+  // A notification of the app; clicking it goes to the terminal.
+  announce(j) {
+    const failed = j.state === "failed";
+    notify({
+      title: `${j.name} ${failed ? "failed" : "finished"}`,
+      body: `${j.line.slice(0, 140)} · ${dur((j.end ?? now()) - j.start)}`,
+      level: failed ? "error" : "success", timeout: failed ? 8000 : 5000,
+      action: { name: "pane.focus", args: { terminal: j.address } },
+    });
   }
 
   // Done where the state changes, not in render(), which may not call commands. Nothing to show is a slim line, not
@@ -100,12 +128,7 @@ export default class Jobs extends View {
     return div().size(7).mx(3).flex_none().rounded(4).bg(j.state === "failed" ? t.blocked : (t.done ?? t.accent));
   }
 
-  // working: the time so far; done/failed: how long it took; a linger: the time left before the tab closes
-  clock(j) {
-    if (j.state === "working") return `🕐${dur(Math.floor((now() - j.start) / STEP) * STEP)}`;
-    if (j.until && j.until > now()) return `⏳${dur(Math.ceil((j.until - now()) / STEP) * STEP)}`;
-    return `${j.state === "failed" ? "✗" : "✓"} ${dur((j.end ?? now()) - j.start)}`;
-  }
+  clock(j) { return jobClock(j); }
 
   render() {
     const t = theme();
@@ -115,16 +138,17 @@ export default class Jobs extends View {
       return frame(h_flex()).px(16).items_center().text_size(11.5).text_color(t.dim).child("Jobs: nothing running");
     }
     const running = list.filter((j) => j.state === "working").length;
-    const row = (j) => h_flex().id(`job-${j.address}`).px(8).py(5).gap(8).flex_none().items_center().rounded(8).cursor_pointer()
+    const row = (j) => h_flex().id(`job-${j.address}`).px(8).py(3).gap(8).flex_none().items_center().rounded(8).cursor_pointer()
       .hover((s) => s.bg(t.hover))
       // a running job can't be dismissed: its shell sets the labels again when it ends
       .tooltip(`${j.cmd}\nClick: go to it${j.state === "working" ? "" : " · Right-click: dismiss"}`)
       .on_click(() => this.go(j))
       .on_mouse_down("right", () => { if (j.state !== "working") this.clear(j.address); })
       .child(this.icon(j, t))
-      .child(v_flex().flex_1().min_w(0)
-        .child(div().truncate().text_size(13).font_medium().text_color(t.foreground).child(j.name))
-        .child(div().truncate().text_size(11.5).text_color(t.dim).child(j.cmd)))
+      // one line: name, who ran it, then the command in what is left of the width
+      .child(div().flex_none().max_w(120).truncate().text_size(13).font_medium().text_color(t.foreground).child(j.name))
+      .when(j.src, (el) => el.child(div().flex_none().px(5).rounded(4).bg(t.hover).text_size(10).text_color(t.dim).child(SRC[j.src]?.tag ?? j.src)))
+      .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(j.line))
       .child(div().flex_none().text_size(11).text_color(j.state === "failed" ? t.blocked : t.dim).child(this.clock(j)));
     return frame(v_flex()).pt(3).text_size(13)
       .child(header(t, "jobs-head", this.open, (_e, cx) => this.toggle(cx), "Jobs", div().text_size(11).text_color(t.dim).child(running ? `${running} running` : String(list.length))))

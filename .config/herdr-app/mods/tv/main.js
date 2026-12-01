@@ -45,7 +45,7 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, TextView } from "gpui-base";
 import { exec, hc, appHome, focused, theme, settings, props, closeOverlay, openOverlay, run as runCommand, notify, shared, setShared, checking } from "herdr";
 import { alpha } from "./shared-ui.js";
-import { tone } from "./shared-theme.js";
+import { tone, popupTheme, focusBg, focusBorder } from "./shared-theme.js";
 import { LineEditor, NONE, CHANGED } from "./shared-input.js";
 import { fieldLine } from "./shared-textbox.js";
 
@@ -276,23 +276,10 @@ const frecBonus = (f) => Math.min(60, Math.log2(1 + f) * 16);
 // ---- Look: the app's neutral popup greys are swapped for the colors of the terminal palette (the theme's
 // background, chrome, selection, accent and ansi colors), so the dialog sits in the same blue-tinted family as the
 // terminals and sidebars. Everything is read from theme(), so it follows any theme. ----
-function skin(t) {
-  return {
-    ...t,
-    popover: t.background, // the dialog: the same surface as the content area
-    background: t.chrome, // wells: the filter field and the preview, darker like the sidebar
-    foreground: t.ansi15, // the terminal's text color
-    muted: t.ansi7,
-    dim: alpha(t.ansi7, 0.55),
-    border: alpha(t.ansi7, 0.16),
-    hover: alpha(t.ansi4, 0.1),
-    raised: alpha(t.ansi4, 0.14),
-    selected: t.selection, // the chosen row
-    match: t.ansi3, // matched characters
-  };
-}
+const skin = popupTheme; // lib/theme.js
 
 // ---- The mod ----
+const SCROLL_GUTTER = 10; // px kept free at the right of a list for its scrollbar thumb (4px wide, 2px from the edge)
 const POPUP_H = 880, GAP = 10, ROW = 30, PREVIEW_FONT = 13, LINE = 17, MAX_ENTRIES = 100000, MAX_SHOWN = 2000, PREVIEW_LINES = 600;
 // alt-m: full screen and back (a channel that binds alt-m keeps it). The overlay can't be resized, so the
 // popup is closed and opened again at the other size, carrying the channel, source, filter and selection over
@@ -915,7 +902,8 @@ export default class Tv extends View {
         this[key] = Math.max(0, Math.min(this[key] - e.delta.y, maxPx));
         cx.notify();
       })
-      .child(v_flex().absolute().left(0).right(0).top(first * rowH - px).children(rows))
+      // the rows stop short of the thumb (SCROLL_GUTTER), so a chosen row's tint and border never run under it
+      .child(v_flex().absolute().left(0).right(SCROLL_GUTTER).top(first * rowH - px).children(rows))
       .when(thumb > 0, (d) => d.child(div().absolute().right(2).top(((height - thumb) * px) / maxPx).w(4).h(thumb).rounded(2).bg(t.border)));
   }
 
@@ -925,7 +913,7 @@ export default class Tv extends View {
     return v_flex().flex_1().min_w(0).h(this.bodyH).child(this.windowed(t, "tv-channels", "scrollPx", rows.length, this.bodyH, ROW, (i) => {
       const r = rows[i], on = i === this.sel;
       return h_flex().id(`tvc-${r.c.name}`).h(ROW).flex_none().px(10).gap(10).items_center().rounded(7).overflow_hidden().cursor_pointer()
-        .when(on, (e) => e.bg(t.selected)).hover((s) => s.bg(t.hover))
+        .border_1().border_color(focusBorder(t, on)).when(on, (e) => e.bg(focusBg(t))).hover((s) => s.bg(t.hover))
         .on_click((_e, cx) => (this.sel = i, this.openChannel(r.c, cx)))
         .child(h_flex().flex_none().w(170).overflow_hidden().text_size(13).text_color(r.c.missing.length ? t.dim : t.foreground).children(this.segs(t, r.c.name, r.pos)))
         .child(h_flex().flex_1().min_w(0).h(ROW).items_center().overflow_hidden().child(div().flex_none().whitespace_nowrap().text_size(11.5).text_color(t.dim).child(String(r.c.desc).replace(/\s+/g, " ").slice(0, 160))))
@@ -969,7 +957,7 @@ export default class Tv extends View {
       .when(n > 0, (e) => e.child(this.windowed(t, "tv-entries", "scrollPx", n, height, ROW, (i) => {
         const v = this.view[i], on = i === this.sel;
         return h_flex().id(`tve-${v.i}`).h(ROW).flex_none().px(10).gap(8).items_center().rounded(7).cursor_pointer().text_size(13).text_color(t.foreground).when(!!mono, (d) => d.font_family(mono))
-          .when(on, (d) => d.bg(t.selected)).hover((s) => s.bg(t.hover))
+          .border_1().border_color(focusBorder(t, on)).when(on, (d) => d.bg(focusBg(t))).hover((s) => s.bg(t.hover))
           .on_click((_e, cx) => (this.sel = i, this.press("enter", cx), cx.notify(), this.schedulePreview(cx)))
           .child(this.rowBody(t, this.entries[v.i], v.pos, on));
       })));

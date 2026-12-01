@@ -195,14 +195,14 @@ export PATH="$PATH:$HOME/.local/bin"
 lbl() { hc label "$HC_TERMINAL_ID" "$@" >/dev/null 2>&1; }
 # interactive programs are never jobs (same list as zsh/jobs.zsh): no labels at all for them
 case " $ignore " in *" $name "*) lbl() { :; } ;; esac
-clearjob() { lbl job= job.cmd= job.start= job.end= job.state= job.until=; }
+clearjob() { lbl job= job.cmd= job.start= job.end= job.state= job.until= job.src= job.cwd= job.exit= job.tail=; }
 bye() { hc kill "$HC_TERMINAL_ID" >/dev/null 2>&1; exit 0; }
-c=$(printf %s "${cmd:0:120}" | tr "\n" " ")
+c=${cmd:0:4000} # all of it (the jobs popup can run it again); the sidebar cuts it for display
 # a file that exists once the command is over: a watcher that wakes up late sees it and sets nothing
 flag="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/herdr-app-job-$$"
 rm -f "$flag"
-start=$(date +%s)
-{ sleep "$thr"; [ -e "$flag" ] || lbl "job=$name" "job.cmd=$c" "job.start=$start" job.state=working; } &
+start=$(date +%s) wd=$PWD
+{ sleep "$thr"; [ -e "$flag" ] || lbl "job=$name" "job.cmd=$c" "job.start=$start" job.state=working job.src=run "job.cwd=$wd"; } &
 watcher=$!
 # the shell around this wrapper stays open: a killed wrapper must not leave a "working" job behind
 fin=
@@ -216,7 +216,7 @@ trap - INT
 state=done; { [ "$rc" -eq 0 ] || [ "$rc" -eq 130 ]; } || state=failed
 now=$(date +%s)
 [ -n "$keep$secs" ] && [ $((now - start)) -ge "$thr" ] &&
-  lbl "job=$name" "job.cmd=$c" "job.start=$start" "job.state=$state" "job.end=$now" ${secs:+"job.until=$((now + secs))"}
+  lbl "job=$name" "job.cmd=$c" "job.start=$start" "job.state=$state" "job.end=$now" "job.exit=$rc" job.src=run "job.cwd=$wd" ${secs:+"job.until=$((now + secs))"}
 fin=1
 [ -z "$keep" ] || exit "$rc"
 [ -n "$secs" ] || bye
