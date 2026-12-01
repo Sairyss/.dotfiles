@@ -1,1 +1,4 @@
 __pycache__/
+# Claude Code: only shared skills and agents belong in the repo
+.claude/settings.local.json
+.claude/worktrees/

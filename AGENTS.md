@@ -1,7 +1,8 @@
 # AGENTS.md
 
 Guidelines for working on these dotfiles. They apply to every config, script
-and channel in the repo.
+and channel in the repo. Some folders add their own rules in an `AGENTS.md` of
+their own (television: `.config/television/AGENTS.md`).
 
 ## Public repository: keep private data out
 
@@ -44,7 +45,8 @@ special case for the one in front of you.
   a second command or subcommand per consumer.
 - Unknown or missing values fall back to the old behaviour, so the plain tool
   (`tv`, a terminal) keeps working. A new case is one more entry in a table,
-  not a new key.
+  not a new key. A speed-up may be on by default; anything that costs network
+  calls or has side effects is off until the consumer asks for it.
 - Shared logic goes in a library; document the contract (key, variable,
   default) where it is defined and in the README of the consumer.
 - Before adding a one-off key, flag or subcommand, ask whether a second channel
@@ -59,7 +61,7 @@ special case for the one in front of you.
   at the top of the file. Libraries only define functions. Current ones are in
   `.config/television/scripts/lib/`.
 - Keep the same density of comments as the surrounding code: explain why, not
-  what.
+  what. Comments in scripts and code wrap at about 120 columns.
 
 ## Secrets
 
@@ -84,25 +86,18 @@ program must be a real executable, not an alias or function (use `command
 program` or its full path). For one you start often, wrap it in a shell
 function that calls `secret-get -x`.
 
-## Television channels (`.config/television/cable/custom`)
+## Television channels
 
-- Our own channels live in `cable/custom`, apart from the defaults that
-  `tv update-channels` downloads into `cable`. tv reads `cable` recursively, and
-  when two channels have the same name the one in `custom` is used.
-- An action only runs when a key is bound to it: add
-  `[keybindings] enter = "actions:<name>"`.
-- Pass fields between source, preview and actions with tab-separated entries
-  and `{split:\t:N}`. Don't set `output` when an action needs other fields of
-  the entry.
-- Use TOML literal strings (`'''...'''`) for commands that contain quotes or
-  backslashes.
-- Give every action a description that says what it really does, and check
-  them after copying a channel.
-- Keep channels generic where a pattern repeats. For example, "the current
-  project, else the top zoxide directories" is `scope_dirs` in
-  `lib/scope-dirs.sh`; reuse it instead of copying it.
-- Don't write a list of specific channels in docs. They change; say "some
-  channels".
+The rules for channels and their scripts are in
+`.config/television/AGENTS.md`.
+
+## Performance
+
+- Measure before optimising: time the command itself, then what the UI adds
+  around it (sleeps, debounces, redraws). A slow-feeling picker is often its
+  own delays, not the command.
+- A command run on every keystroke or row must stay cheap. A cache it
+  rebuilds needs a lock, so concurrent runs don't all rebuild it at once.
 
 ## Running commands in herdr
 
@@ -121,12 +116,17 @@ function that calls `secret-get -x`.
 ## Verifying changes
 
 - Test script pieces from the shell with real data before wiring them in.
+  Run them with `bash -c`, not in the interactive zsh, whose aliases (such as
+  `cat` for `bat`) change the output. Point `XDG_CACHE_HOME` at a temp folder
+  so tests don't fill the real cache.
 - Use `herdr-run --dry-run` to check what would happen. Don't open workspaces
   or tabs in the user's live session just to test.
 - After a rename or move, a syntax check (`bash -n`) and a grep for old
   names are enough. Don't re-run everything.
 - Say what was and wasn't run, e.g. that a channel loads in `tv` but was not
   used in the popup.
+- For a review, use the `review` skill (`.claude/skills/review/`): a
+  read-only reviewer agent reports, and the main agent decides what to fix.
 
 ## Docs
 
