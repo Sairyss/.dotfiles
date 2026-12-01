@@ -13,18 +13,13 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { spaces, machines, panes, terminals, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout } from "herdr";
+import { isNarrow, collapsiblePanel } from "./shared-sidebar.js";
+import { qualify, baseName as base } from "./shared-util.js";
+import { PANEL_HEAD as HEAD } from "./shared-theme.js";
 
-function find(node, id) {
-  if (node?.id === id) return node;
-  for (const child of node?.children ?? []) {
-    const found = find(child, id);
-    if (found) return found;
-  }
-  return null;
-}
 
 // The sidebar's rail goes by its width, not a flag: dragging its edge narrows it too.
-const narrow = () => (find(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
+const narrow = () => isNarrow("sidebar");
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 // `ps`: panes(), read once by the caller (each read copies every pane).
@@ -47,7 +42,6 @@ const BRANCH_MAX = 56;
 const REPO_MAX = 64;
 const railCell = (el) => h_flex().flex_none().justify_center().child(el);
 const where = (s, ps) => JSON.stringify([s.machine ?? null, place(s, ps)]);
-const base = (path) => path.replace(/\/+$/, "").split("/").pop();
 // A repo's name from its git folder: the folder holding .git, a bare repo's own
 // name, or the folder holding a hidden bare repo (<project>/.bare).
 const repoName = (common) => {
@@ -70,10 +64,6 @@ async function both(...runs) {
   if (failed) throw failed.reason;
   return done.map((d) => d.value);
 }
-
-// What a stored color name looks like on an avatar (the same in every mod
-// that draws space avatars): one strong color per hue, light and dark alike.
-const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
 
 // Keep the whole leading emoji in the avatar (same rule in spaces and picker).
 // Newer pictographs such as 🖥 may be drawn as emoji without VS16. A trailing
@@ -126,10 +116,6 @@ function programIcon(p, size, color) {
 // text; any other pane falls back to its program's name (as a tab does).
 const paneLabel = (p) => p.name || liveTitle(p) || (p.program?.agent ? "" : p.terminal ? (p.program?.name ?? "Terminal") : (p.mod ?? p.title));
 
-// A connected machine's labels omit the machine: its terminal is "machine/t1" but its space is
-// labelled "sp...", while the app's id for it is "machine/sp..." (same rule as the jobs mod).
-const qualify = (address, id) => (id && address.includes("/") && !id.includes("/") ? `${address.split("/")[0]}/${id}` : id);
-
 // Spaces and tabs with a running job: terminals the jobs mod lists as working (labels set by
 // zsh/jobs.zsh and herdr-app-run). An agent's terminal is never a job.
 function runningJobs() {
@@ -147,12 +133,7 @@ const spinner = (t) => svg("mods/workspace-chrome/spinner.svg").size(11).mx(1).f
 
 // The panel folds to its header, like the nvim and jobs panels: the block shrinks to the header's height and
 // grows back to its layout weight. Kept in shared("spaces.open") so it survives a restart.
-const HEAD = 28;
-const isOpen = () => shared("spaces.open") !== false;
-function setOpen(open) {
-  setShared("spaces.open", open);
-  run("layout.resize", open ? { id: "spaces", weight: 3 } : { id: "spaces", px: HEAD });
-}
+const { isOpen, setOpen } = collapsiblePanel("spaces", "spaces", 3);
 
 export default class Spaces extends View {
   init(_props, cx) {
@@ -686,7 +667,7 @@ export default class Spaces extends View {
     const counts = g ? this.gitCounts(g, t) : null;
     const tail = g ? this.gitTail(g, tree, w.name, t, (w.tabs ?? []).length < 2) : null;
     const hasFixed = Boolean(counts) || this.listable(w) || w.status === "working" || this.jobs.spaceIds.has(w.id);
-    const fill = color.startsWith("#") ? color : (MARK[color] ?? t[color]);
+    const fill = color.startsWith("#") ? color : t[color];
     return v_flex()
       .relative()
       .id(`space-${w.id}`)
@@ -803,7 +784,7 @@ export default class Spaces extends View {
       if (this.activeAt >= 0) this.scroll.scroll_to_item(this.activeAt);
     }
     const open = collapsed || isOpen();
-    return v_flex().size_full().min_h(0).bg(t.chrome).text_size(13)
+    return v_flex().size_full().min_h(0).bg(t.chrome).border_t(1).border_color(t.border).text_size(13)
       // Header in the look of the nvim, jobs and pipelines panels: name toggles, the button keeps its click, chevron on the right.
       .child(h_flex().id("space-head").h(HEAD).mx(collapsed ? 0 : 10).px(collapsed ? 0 : 4).gap(6).items_center().rounded(6).flex_none().hover(x => x.bg(t.hover))
         .when(collapsed, el => el.justify_center())

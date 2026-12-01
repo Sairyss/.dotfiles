@@ -8,7 +8,7 @@
 // toggle, keyboard navigation. Needs: git, find, stat (GNU or BSD) on the machine of the folder.
 // Keys (list focused): j/k or arrows, ctrl-u/ctrl-d half a page, PgUp/PgDn, Home/End, l/h open or close a folder, Enter or double-click
 // opens a file in nvim (a folder toggles), Space toggles a folder, y copies the relative path, Y the absolute
-// one, . dotfiles, / filter, Esc clears.
+// one, . dotfiles, / filter, Esc clears, ? shows this list in a popup.
 // Claude: `a` (or the @ button) types "@path " into the agent of the shown tab and gives it the keyboard.
 // With the hook (bridge.mjs, registered in ~/.claude/settings.json) the files Claude reads light up purple, writes
 // orange, commits green, and the tree opens to them (follow); an @path in a prompt selects that file.
@@ -22,12 +22,17 @@
 // Claude (a) is not affected.
 // Props (on the layout block): none.
 import { View, div, svg, image } from "gpui-kit";
+import { Keymap } from "./shared-keys.js";
+import { alpha, helpDialog } from "./shared-ui.js";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list, VirtualListScrollHandle } from "gpui-base";
-import { spaces, panes, agents, terminals, focused, exec, readTextFile, watchFolder, theme, settings, appHome, notify, run, home, shared } from "herdr";
+import { spaces, panes, agents, terminals, focused, exec, nextCommand, readTextFile, watchFolder, theme, settings, appHome, notify, run, home, shared, props, openOverlay, closeOverlay } from "herdr";
+import { appRun } from "./shared-run.js";
+import { dirOf, baseName as baseOf } from "./shared-util.js";
+import { PANEL_HEAD as HEAD, tone } from "./shared-theme.js";
 
 const NAME = "file-tree";
 const ICON = (name) => `mods/${NAME}/${name}.svg`;
-const ROW = 26, HEAD = 30;
+const ROW = 22, INDENT = 13;
 const PER_FOLDER = 2000, FIND_LIMIT = 200;
 const PRUNE = [".git", "node_modules", "target", ".venv", "__pycache__", "dist", ".next"];
 const RANK = { "?": 1, A: 2, C: 2, R: 3, T: 3, M: 3, D: 4, U: 5 };
@@ -35,8 +40,6 @@ const RANK = { "?": 1, A: 2, C: 2, R: 3, T: 3, M: 3, D: 4, U: 5 };
 // refresh would start the next one.
 const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false"];
 const FLASH_MS = 2700, TINT_MS = 45000, REVEAL = 12;
-// where herdr-app-run is, as in mods/prefix: $HERDR_APP_RUN, else the app's home
-const RUN_SH = 'exec "${HERDR_APP_RUN:-${HERDR_APP_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr-app}/bin/herdr-app-run}" "$@"';
 
 // Natural order, case-insensitive ("file2" before "file10"); this runtime has no Intl.
 const collator = {
@@ -52,9 +55,31 @@ const collator = {
   },
 };
 
+// Keys of the list. Bound in the "mod:file-tree" section of keys.json (the app sends each key as the command
+// "file-tree.<action>"); the defaults here are only for the help when that section is missing.
+const ACTIONS = {
+  down: { keys: ["j", "down"], desc: "next row", group: "MOVE" },
+  up: { keys: ["k", "up"], desc: "previous row", group: "MOVE" },
+  "half-down": { keys: ["ctrl-d"], desc: "half a page down", group: "MOVE" },
+  "half-up": { keys: ["ctrl-u"], desc: "half a page up", group: "MOVE" },
+  "page-down": { keys: ["pagedown"], desc: "ten rows down", group: "MOVE" },
+  "page-up": { keys: ["pageup"], desc: "ten rows up", group: "MOVE" },
+  first: { keys: ["home"], desc: "first row", group: "MOVE" },
+  last: { keys: ["end"], desc: "last row", group: "MOVE" },
+  open: { keys: ["l", "right"], desc: "open a folder", group: "MOVE" },
+  close: { keys: ["h", "left"], desc: "close a folder, or go to its parent", group: "MOVE" },
+  enter: { keys: ["enter"], desc: "open a file in nvim, toggle a folder", group: "ON THE ROW" },
+  toggle: { keys: ["space"], desc: "toggle a folder", group: "ON THE ROW" },
+  "copy-rel": { keys: ["y"], desc: "copy the relative path", group: "ON THE ROW" },
+  "copy-abs": { keys: ["shift-y"], desc: "copy the absolute path", group: "ON THE ROW" },
+  send: { keys: ["a"], desc: "send @path to the agent of the shown tab", group: "ON THE ROW" },
+  filter: { keys: ["/"], desc: "filter (also finds files in closed folders)", group: "VIEW" },
+  dotfiles: { keys: ["."], desc: "show or hide dotfiles", group: "VIEW" },
+  back: { keys: ["escape"], desc: "clear the filter, then back to the terminal", group: "VIEW" },
+  help: { keys: ["?"], desc: "this help", group: "VIEW" },
+};
+
 // ── paths ──────────────────────────────────────────────────────────────────────────────
-const dirOf = (rel) => (rel.includes("/") ? rel.slice(0, rel.lastIndexOf("/")) : "");
-const baseOf = (path) => path.replace(/\/+$/, "").split("/").pop() || path;
 const join = (root, rel) => (rel ? (root.endsWith("/") ? root + rel : `${root}/${rel}`) : root);
 function ancestors(rel) {
   const out = [];
@@ -68,8 +93,6 @@ function relTo(root, abs) {
   if (abs === r) return "";
   return abs.startsWith(r + "/") ? abs.slice(r.length + 1) : null;
 }
-// A theme color at some opacity, for the tint behind a lit row (#rrggbb only).
-const alpha = (c, a) => (/^#[0-9a-f]{6}/i.test(c ?? "") ? c.slice(0, 7) + Math.round(a * 255).toString(16).padStart(2, "0") : c);
 // File and folder icons: Material Icon Theme, matched the way VS Code does. Names are compared in lower case; a
 // path rule (".github/workflows") beats a name, a name beats an extension, the longest extension wins ("spec.ts"
 // over "ts"). Light themes check the light table first.
@@ -160,6 +183,17 @@ function parseStatus(stdout, git) {
 export default class FileTree extends View {
   init(_props, cx) {
     this.handle = cx.focus_handle();
+    this.keys = new Keymap(NAME, ACTIONS);
+    cx.spawn(async (cx) => { await this.keys.load(); cx.notify(); });
+    // The help popup is this same mod opened as an overlay (props.help), as in mods/review: it only draws the key list.
+    if (props()?.help) {
+      this.help = true;
+      this.handle.focus();
+      cx.timer.after(150, () => this.handle.focus());
+      // keys bound in keys.json reach this copy as commands too: the ones that close the popup
+      cx.spawn(async (cx) => { for (;;) { const c = await nextCommand(); if (["help", "back", "enter"].includes(c)) closeOverlay(props().overlay); } });
+      return;
+    }
     this.scroll = VirtualListScrollHandle.new();
     let prefs = {};
     try { prefs = JSON.parse(localStorage.getItem("prefs") ?? "{}"); } catch {}
@@ -178,6 +212,7 @@ export default class FileTree extends View {
       try { ICONS ??= JSON.parse(await readTextFile(`${appHome()}/mods/${NAME}/icons.json`)); } catch (e) { notify({ title: "file-tree: icons.json is not readable", body: String(e).slice(0, 160), level: "warning", timeout: 4000 }); }
       cx.notify();
     });
+    cx.spawn(async (cx) => { for (;;) { this.act(await nextCommand(), cx); } });
     cx.timer.every(10000, (cx) => this.refresh(cx));
     cx.timer.every(1000, (cx) => this.tick(cx));
     cx.spawn(async (cx) => {
@@ -410,10 +445,7 @@ export default class FileTree extends View {
     const args = this.on
       ? ["--from", from, "--work-dir", dirOf(abs) || "/", "--", "nvim", abs]
       : ["--from", from, "--edit", abs];
-    const env = this.on ? ["env", `HERDR_MACHINE=${this.on}`] : [];
-    exec(env[0] ?? "sh", env.length ? [...env.slice(1), "sh", "-c", RUN_SH, "sh", ...args] : ["-c", RUN_SH, "sh", ...args], { timeout: 20000 })
-      .then((r) => r.code && notify({ title: "Could not open the file in nvim", body: r.stderr.slice(0, 200), level: "error", timeout: 4000 }))
-      .catch((e) => notify({ title: "Could not open the file in nvim", body: String(e?.message ?? e).slice(0, 200), level: "error", timeout: 4000 }));
+    appRun(args, { env: this.on ? { HERDR_MACHINE: this.on } : {}, failTitle: "Could not open the file in nvim" });
   }
 
   // Types "@path " into the agent of the shown tab through the clipboard (hc send would press Enter), then
@@ -562,36 +594,51 @@ export default class FileTree extends View {
       else return;
       cx.stop_propagation(); cx.notify(); return;
     }
-    // ctrl-u / ctrl-d: half a page up / down, as in neovim
-    if (e.modifiers?.control && (k === "u" || k === "d")) {
-      const half = Math.max(1, Math.floor((this.scroll.viewport_size()?.height || 10 * ROW) / ROW / 2));
-      this.move(rows, k === "d" ? half : -half);
-      cx.stop_propagation(); cx.notify(); return;
-    }
-    const shift = e.modifiers?.shift;
-    if (k === "up" || k === "k") this.move(rows, -1);
-    else if (k === "down" || k === "j") this.move(rows, 1);
-    else if (k === "pageup") this.move(rows, -10);
-    else if (k === "pagedown") this.move(rows, 10);
-    else if (k === "home") this.move(rows, -rows.length);
-    else if (k === "end") this.move(rows, rows.length);
-    else if (k === "/") this.input.focus();
-    else if (k === ".") { this.showHidden = !this.showHidden; this.savePrefs(); }
-    else if (k === "escape") { if (this.query) this.clearSearch(cx); else this.leave(); }
+  }
+
+  // A key bound in the "mod:file-tree" section of keys.json arrives as the command "file-tree.<action>"
+  // (nextCommand() gives "<action>"). While the filter field has the keyboard they are not ours.
+  act(act, cx) {
+    if (this.typing || !Object.hasOwn(ACTIONS, act)) return;
+    const rows = this.rows(), cur = rows.find((r) => r.rel === this.cursor);
+    if (act === "back") { if (this.query) this.clearSearch(cx); else this.leave(); cx.stop_propagation(); cx.notify(); return; }
+    const half = () => Math.max(1, Math.floor((this.scroll.viewport_size()?.height || 10 * ROW) / ROW / 2));
+    if (act === "up") this.move(rows, -1);
+    else if (act === "down") this.move(rows, 1);
+    else if (act === "half-up") this.move(rows, -half());
+    else if (act === "half-down") this.move(rows, half());
+    else if (act === "page-up") this.move(rows, -10);
+    else if (act === "page-down") this.move(rows, 10);
+    else if (act === "first") this.move(rows, -rows.length);
+    else if (act === "last") this.move(rows, rows.length);
+    else if (act === "help") this.openHelp();
+    else if (act === "filter") this.input.focus();
+    else if (act === "dotfiles") { this.showHidden = !this.showHidden; this.savePrefs(); }
     else if (!cur) return;
-    else if ((k === "right" || k === "l") && cur.e.dir && !cur.open) this.toggle(cur.rel, cx);
-    else if (k === "left" || k === "h") { if (cur.e.dir && cur.open && !this.hits) this.toggle(cur.rel, cx); else if (dirOf(cur.rel) || cur.depth) { this.cursor = dirOf(cur.rel); this.scrollTo = this.cursor; } }
-    else if (k === "enter") { if (this.hits) this.jump(cx); else if (cur.e.dir) this.toggle(cur.rel, cx); else this.edit(cur.rel); }
-    else if (k === "space") { if (cur.e.dir) this.toggle(cur.rel, cx); }
-    else if (k === "a") this.sendToAgent(cx, cur.rel);
-    else if (k === "y") this.copy(cx, shift ? join(this.root, cur.rel) : cur.rel);
+    else if (act === "open" && cur.e.dir && !cur.open) this.toggle(cur.rel, cx);
+    else if (act === "close") { if (cur.e.dir && cur.open && !this.hits) this.toggle(cur.rel, cx); else if (dirOf(cur.rel) || cur.depth) { this.cursor = dirOf(cur.rel); this.scrollTo = this.cursor; } }
+    else if (act === "enter") { if (this.hits) this.jump(cx); else if (cur.e.dir) this.toggle(cur.rel, cx); else this.edit(cur.rel); }
+    else if (act === "toggle") { if (cur.e.dir) this.toggle(cur.rel, cx); }
+    else if (act === "send") this.sendToAgent(cx, cur.rel);
+    else if (act === "copy-rel") this.copy(cx, cur.rel);
+    else if (act === "copy-abs") this.copy(cx, join(this.root, cur.rel));
     else return;
     cx.stop_propagation(); cx.notify();
   }
 
+  // ── help ─────────────────────────────────────────────────────────────────────────────
+  openHelp() {
+    openOverlay({ mod: NAME, kind: "dialog", width: 460, modal: true, props: { help: true } });
+  }
+
+  renderHelp() {
+    return helpDialog({ id: "file-tree-help", handle: this.handle, title: "File tree keys", groups: this.keys.groups(),
+      footer: "Esc or ? closes this help. Prefix e focuses the tree. Keys are in keys.json." });
+  }
+
   // ── drawing ──────────────────────────────────────────────────────────────────────────
   button(id, label, tip, on, onClick, t) {
-    return div().id(id).h(20).min_w(20).px(4).flex_none().flex().items_center().justify_center().rounded(6).cursor_pointer()
+    return div().id(id).h(18).min_w(18).px(4).flex_none().flex().items_center().justify_center().rounded(6).cursor_pointer()
       .text_size(12).text_color(on ? t.foreground : t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(tip)
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => { onClick(cx); cx.notify(); })
@@ -603,24 +650,24 @@ export default class FileTree extends View {
     const status = g.status.get(rel) ?? (this.inSet(g.untracked, rel) ? "?" : null);
     const ignored = !status && this.inSet(g.ignored, rel);
     const gc = gitColor(t, status), hidden = e.name.startsWith(".");
-    const tone = { purple: t.ansi5, orange: t.ansi3, green: t.ansi2 };
-    const fl = this.flashOf(rel, open, Date.now()), lit = fl ? tone[fl.tone] : null;
+    const fl = this.flashOf(rel, open, Date.now()), lit = fl ? tone(t, fl.tone) : null;
     const pulse = (el) => el.loop("opacity", { from: 0.35, to: 1, period: 900 });
     const nameColor = lit ?? (ignored ? t.dim : gc ?? (hidden ? t.muted : t.foreground));
     const selected = rel === this.cursor;
-    return h_flex().id(`ft-${rel}`).h(ROW).flex_none().pl(6 + depth * 14).pr(10).gap(6).items_center().rounded(6).cursor_pointer()
-      .when(selected, (el) => el.bg(t.selected)).when(!selected, (el) => el.hover((s) => s.bg(t.hover)))
+    return h_flex().id(`ft-${rel}`).h(ROW).flex_none().relative().pl(4 + depth * INDENT).pr(8).gap(4).items_center().rounded(5).cursor_pointer()
+      .when(selected, (el) => el.bg(t.selected).child(div().absolute().left(0).top(4).bottom(4).w(2).rounded(1).bg(t.accent))).when(!selected, (el) => el.hover((s) => s.bg(t.hover)))
       .when(Boolean(fl?.bright), (el) => el.bg(alpha(lit, 0.13)))
-      .child(e.dir ? svg(ICON(`chevron-${open ? "down" : "right"}`)).size(12).flex_none().text_color(t.dim) : div().w(12).flex_none())
-      .child(image(fileIcon(rel, e.dir, open, settings().dark !== false)).size(16).flex_none().when(Boolean(fl?.bright), pulse))
+      .child(e.dir ? svg(ICON(`chevron-${open ? "down" : "right"}`)).size(10).flex_none().text_color(open ? t.muted : t.dim) : div().w(10).flex_none())
+      .child(image(fileIcon(rel, e.dir, open, settings().dark !== false)).size(15).flex_none().when(Boolean(fl?.bright), pulse))
       .child(div().flex_1().min_w(0).truncate().text_color(nameColor).when(selected, (el) => el.font_medium())
         .when(status === "D" && !e.dir, (el) => el.line_through()).when(Boolean(fl?.bright), pulse).child(e.name + (e.link ? " ↪" : "")))
-      .when(Boolean(status) && !e.dir, (el) => el.child(div().flex_none().w(10).text_size(11).font_semibold().text_color(gc).child(status)))
-      .when(Boolean(status) && e.dir, (el) => el.child(div().flex_none().size(6).rounded(3).bg(gc)))
+      .when(Boolean(status) && !e.dir, (el) => el.child(div().flex_none().w(10).text_size(10).font_semibold().text_color(gc).child(status)))
+      .when(Boolean(status) && e.dir, (el) => el.child(div().flex_none().size(5).rounded(3).bg(gc)))
       .when(!status && ignored && !e.dir, (el) => el.child(div().flex_none().w(10).text_size(11).text_color(t.dim).child("⊘")));
   }
 
   render(cx) {
+    if (this.help) return this.renderHelp();
     this.sync(cx);
     // The app redraws when a terminal's labels change, so neovim's file is seen the moment it is published
     // (state changes only here, as for the focus request below; the folders load in a task).
@@ -650,7 +697,7 @@ export default class FileTree extends View {
     return v_flex().id(NAME).size_full().min_h(0).overflow_hidden().bg(t.chrome).border_t(1).border_color(t.border).text_color(t.foreground).text_size(13)
       .track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
       .on_size_change((size, cx) => { if (Math.abs(size.width - this.width) > 4) { this.width = size.width; cx.notify(); } })
-      .child(h_flex().h(HEAD).flex_none().px(16).pt(6).pb(2).gap(4).items_center()
+      .child(h_flex().h(HEAD).flex_none().px(14).gap(4).items_center()
         .child(div().flex_1().min_w(0).truncate().text_size(11.5).font_medium().text_color(t.dim).tooltip(this.root ?? "").child(this.root ? baseOf(this.root) : "Files"))
         .child(h_flex().flex_none().gap(2).items_center().children([
           btn("ft-up", "↑", "Up a folder", false, () => { if (!this.root) return; this.follow = false; this.pinned = this.root.replace(/\/[^/]+\/?$/, "") || "/"; this.pinnedOn = this.on; }),
@@ -658,11 +705,12 @@ export default class FileTree extends View {
           btn("ft-hidden", this.showHidden ? "◉" : "○", this.showHidden ? "Hide dotfiles (.)" : "Show dotfiles (.)", this.showHidden, () => { this.showHidden = !this.showHidden; this.savePrefs(); }),
           btn("ft-send", "@", "Send the selected file to Claude (a)", false, (cx) => { const r = this.rows().find((x) => x.rel === this.cursor); if (r && !r.e.dir) this.sendToAgent(cx, r.rel); else notify({ title: "Select a file first", body: "", level: "info", timeout: 2000 }); }),
           btn("ft-collapse", "⊟", "Collapse all", false, (cx) => this.collapseAll(cx)),
+          btn("ft-help", "?", "Keys (?)", false, () => this.openHelp()),
         ])))
-      .child(h_flex().flex_none().mx(8).mb(4).h(26).px(8).gap(6).items_center().rounded(6).bg(t.canvas ?? t.background).border_1().border_color(this.typing ? t.accent : t.input ?? t.border).cursor_text()
+      .child(h_flex().flex_none().mx(8).mb(4).h(22).px(8).gap(6).items_center().rounded(6).bg(t.raised ?? t.canvas ?? t.background).border_1().border_color(this.typing ? t.accent : t.input ?? t.border).cursor_text()
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .child(svg(ICON("search")).size(12).flex_none().text_color(t.dim))
-        .child(Input.new(this.input).flex_1().h_full().text_size(12).text_color(t.foreground))
+        .child(Input.new(this.input).flex_1().h_full().text_size(11.5).text_color(t.foreground))
         .when(Boolean(this.query), (el) => el.child(div().id("ft-clear").flex_none().text_size(12).text_color(t.dim).cursor_pointer().hover((s) => s.text_color(t.foreground)).on_click((_e, cx) => this.clearSearch(cx)).child("×"))))
       .child(div().flex_1().min_h(0).relative().px(8)
         .child(v_virtual_list("ft-rows", rows.length, ROW, (i) => rows[i]?.rel ?? String(i), (range) => rows.slice(range.start, range.end).map((r) => this.row(r, t)))

@@ -7,18 +7,12 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, nextCommand, openOverlay, closeOverlay, props, window, layout } from "herdr";
+import { findBlock as find, isNarrow, collapsiblePanel } from "./shared-sidebar.js";
+import { PANEL_HEAD as HEAD } from "./shared-theme.js";
 
-function find(node, id) {
-  if (node?.id === id) return node;
-  for (const child of node?.children ?? []) {
-    const found = find(child, id);
-    if (found) return found;
-  }
-  return null;
-}
 
 // The sidebar's rail goes by its width, not a flag: dragging its edge narrows it too.
-const narrow = () => (find(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
+const narrow = () => isNarrow("sidebar");
 
 // To the rail (on macOS wide enough for the traffic lights), or back to the width it had.
 function toggleSidebar() {
@@ -31,12 +25,7 @@ function toggleSidebar() {
 
 // The whole panel folds to its header, like the nvim and jobs panels: the block shrinks to the header's
 // height and grows back to its layout weight. Kept in shared("agents.open") so it survives a restart.
-const HEAD = 28;
-const isOpen = () => shared("agents.open") !== false;
-function setOpen(open) {
-  setShared("agents.open", open);
-  run("layout.resize", open ? { id: "agents", weight: 2 } : { id: "agents", px: HEAD });
-}
+const { isOpen, setOpen } = collapsiblePanel("agents", "agents", 2);
 
 // Drops what an agent puts before its title: a status glyph or spinner and the separator
 // after it ("✦  Working", "⠋ - Thinking"), and Codex's blinking "[ ! ] " / "[ . ] " mark.

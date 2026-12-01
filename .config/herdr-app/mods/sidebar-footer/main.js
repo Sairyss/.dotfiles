@@ -4,22 +4,15 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme, run, updates, layout, window } from "herdr";
+import { isNarrow } from "./shared-sidebar.js";
 
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const pad = (n) => String(n).padStart(2, "0");
 
-function find(node, id) {
-  if (node?.id === id) return node;
-  for (const child of node?.children ?? []) {
-    const found = find(child, id);
-    if (found) return found;
-  }
-  return null;
-}
 
 // The footer lives in the right panel (`rightbar`); its rail is decided by that panel's width.
-const narrow = () => (find(layout(), "rightbar")?.size?.px ?? Infinity) < 160;
+const narrow = () => isNarrow("rightbar");
 
 export default class SidebarFooter extends View {
   init(_props, cx) {

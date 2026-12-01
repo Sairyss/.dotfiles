@@ -9,33 +9,22 @@
 // Click a row to go to its terminal. Keys: "<key>": "nvim.next" / "nvim.prev" (keys.json) go to the next / previous nvim in the list,
 // wrapping around; from a terminal that is no nvim, next goes to the first and prev to the last.
 // Props (on the layout block): block, the block's id, so it grows and shrinks with its list.
+import { panelHeader } from "./shared-ui.js";
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { theme, props, terminals, focused, run, shared, setShared, nextCommand, window as appWindow } from "herdr";
+import { qualify, baseName as base, nowSec as now } from "./shared-util.js";
+import { PANEL_HEAD as HEAD } from "./shared-theme.js";
 
-const ROW = 26, HEAD = 28, PAD = 6, IDLE_H = 28;
+const ROW = 26, PAD = 6, IDLE_H = HEAD;
 // The block never grows past this many rows; more editors scroll inside it.
 const MAX_ROWS = 5;
 const MAX_H = PAD + HEAD + MAX_ROWS * ROW + 8;
-// Header row in the look of the usage panel (over9k-usage): name and summary toggle the list, `extra` (a button) keeps
-// its own click, and a chevron closes the row on the right. Kept the same in every sidebar mod.
-function header(t, id, open, toggle, name, summary, extra) {
-  return h_flex().id(id).h(HEAD).mx(10).px(4).gap(6).items_center().rounded(6).flex_none().hover((x) => x.bg(t.hover))
-    .child(h_flex().id(`${id}-toggle`).flex_1().min_w(0).h_full().gap(6).items_center().cursor_pointer()
-      .tooltip(open ? "Collapse" : "Expand").on_click(toggle)
-      .child(div().flex_none().text_size(12.5).text_color(t.muted).child(name)).child(summary))
-    .when(Boolean(extra), (el) => el.child(extra))
-    .child(div().id(`${id}-chevron`).h_full().flex_none().flex().items_center().cursor_pointer().on_click(toggle)
-      .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(8).flex_none().text_color(t.dim)));
-}
+// Header row: panelHeader in lib/ui.js (the same in every sidebar mod).
+const header = panelHeader;
 
 const STALE = 100; // seconds; nvim refreshes nvim.seen every 30
-const now = () => Date.now() / 1000;
-const base = (p) => (p.match(/([^/]+)\/*$/) ?? [, p])[1];
 
-// A connected machine's labels omit the machine: its terminal is "machine/t1" but its space is labelled "sp…", while
-// the app's id for it is "machine/sp…".
-const qualify = (address, id) => (id && address.includes("/") && !id.includes("/") ? `${address.split("/")[0]}/${id}` : id);
 
 const seenAt = new Map(); // address -> { seen, at }: when nvim.seen last changed, locally
 

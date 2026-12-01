@@ -7,38 +7,23 @@
 // A done or failed job stays until you look at its terminal (it is dropped as soon as that terminal is focused) or
 // you right-click its row. Click a row to go to its terminal.
 // Props (on the layout block): block, the block's id, so it grows and shrinks with its list.
+import { panelHeader } from "./shared-ui.js";
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { theme, props, terminals, focused, hc, run, shared, setShared, window as appWindow } from "herdr";
+import { qualify, dur, nowSec as now } from "./shared-util.js";
+import { PANEL_HEAD as HEAD } from "./shared-theme.js";
 
 // Timers move in steps of this many seconds, counted from the job's own start, so they read 5s, 10s, 15s...
 const STEP = 5;
-const ROW = 42, HEAD = 28, PAD = 6, MAX_H = 260, IDLE_H = 28;
-// Header row in the look of the usage panel (over9k-usage): name and summary toggle the list, `extra` (a button) keeps
-// its own click, and a chevron closes the row on the right. Kept the same in every sidebar mod.
-function header(t, id, open, toggle, name, summary, extra) {
-  return h_flex().id(id).h(HEAD).mx(10).px(4).gap(6).items_center().rounded(6).flex_none().hover((x) => x.bg(t.hover))
-    .child(h_flex().id(`${id}-toggle`).flex_1().min_w(0).h_full().gap(6).items_center().cursor_pointer()
-      .tooltip(open ? "Collapse" : "Expand").on_click(toggle)
-      .child(div().flex_none().text_size(12.5).text_color(t.muted).child(name)).child(summary))
-    .when(Boolean(extra), (el) => el.child(extra))
-    .child(div().id(`${id}-chevron`).h_full().flex_none().flex().items_center().cursor_pointer().on_click(toggle)
-      .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(8).flex_none().text_color(t.dim)));
-}
+const ROW = 42, PAD = 6, MAX_H = 260, IDLE_H = HEAD;
+// Header row: panelHeader in lib/ui.js (the same in every sidebar mod).
+const header = panelHeader;
 
 const KEYS = ["job", "job.cmd", "job.start", "job.end", "job.state", "job.until"];
 const RANK = { working: 0, failed: 1, done: 2 };
 
-const now = () => Date.now() / 1000;
-const dur = (s) => {
-  s = Math.max(0, Math.round(s));
-  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
-  return h ? `${h}h ${String(m).padStart(2, "0")}m` : m ? `${m}m ${String(r).padStart(2, "0")}s` : `${r}s`;
-};
 
-// A connected machine's labels omit the machine: its terminal is "machine/t1" but its space is labelled "sp…", while
-// the app's id for it is "machine/sp…".
-const qualify = (address, id) => (id && address.includes("/") && !id.includes("/") ? `${address.split("/")[0]}/${id}` : id);
 
 // First sight of a job that has no start label, so its timer advances.
 const jobSeen = {};

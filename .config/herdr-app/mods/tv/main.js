@@ -38,6 +38,8 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { exec, hc, appHome, focused, theme, settings, props, closeOverlay, notify, shared, setShared, checking } from "herdr";
+import { alpha } from "./shared-ui.js";
+import { tone } from "./shared-theme.js";
 
 // ---- Pure helpers (no host calls): template expansion, fuzzy matching, ANSI parsing ----
 
@@ -265,7 +267,6 @@ const frecBonus = (f) => Math.min(60, Math.log2(1 + f) * 16);
 // ---- Look: the app's neutral popup greys are swapped for the colors of the terminal palette (the theme's
 // background, chrome, selection, accent and ansi colors), so the dialog sits in the same blue-tinted family as the
 // terminals and sidebars. Everything is read from theme(), so it follows any theme. ----
-const alpha = (c, a) => (c?.length === 7 ? c + Math.round(a * 255).toString(16).padStart(2, "0") : c);
 function skin(t) {
   return {
     ...t,
@@ -304,7 +305,6 @@ const sh = (cmd, cwd, timeout = 60000, was = null, host = false) => {
 };
 
 // The palette channels pick colours from by name (`color` of a state rule or a badge): theme colours, nothing channel-specific.
-const paletteOf = (t) => ({ red: t.ansi1, green: t.ansi2, amber: t.ansi3, blue: t.ansi4, purple: t.ansi5, cyan: t.ansi6, dim: t.muted }); // dim: the readable grey (t.dim is too faint for pill text)
 
 // A status word -> { color, shape } by the channel's own `[source] states` (first rule whose `match` regex, case-insensitive,
 // finds the word). An empty word, a word no rule matches or a colour "none" gives {}: no colour, no bar.
@@ -319,7 +319,7 @@ function stateOf(t, rules, word) {
       try { rx = new RegExp(r.match ?? ".", "i"); } catch { rx = /(?!)/; }
       rxCache.set(r.match, rx);
     }
-    if (rx.test(word)) return { color: paletteOf(t)[r.color] ?? null, shape: r.shape ?? "solid" };
+    if (rx.test(word)) return { color: tone(t, r.color), shape: r.shape ?? "solid" };
   }
   return {};
 }
@@ -775,7 +775,7 @@ export default class Tv extends View {
 
   // A badge (see `badges` at the top): a small pill, in the colour of a palette name or of a status word.
   pill(t, b) {
-    const c = paletteOf(t)[b.color] ?? stateOf(t, this.ch.def.source?.states, b.color).color ?? t.dim;
+    const c = tone(t, b.color) ?? stateOf(t, this.ch.def.source?.states, b.color).color ?? t.dim;
     const icon = ICONS[b.icon];
     // a long text (a person's name) is cut with "…" at `max` px (default BADGE_MAX), so the pills after it stay in view
     return h_flex().flex_none().max_w(b.max || BADGE_MAX).gap(4).items_center().px(7).py(1).rounded(5).text_size(10).border_1().border_color(alpha(c, 0.45)).bg(alpha(c, 0.12)).text_color(c)

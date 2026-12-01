@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Usage: herdr-app-libs sync | list
+# Shared code for the herdr-app mods. The app imports a mod's modules only as real files next to its main.js, and
+# stow makes every tracked file a link, so shared code can't be imported from a common folder. The source is
+# `lib/<name>.js` in the app folder; a mod that wants it writes `from "./shared-<name>.js"` and `sync` copies the
+# file there as a real file (untracked: .gitignore skips `mods/*/shared-*.js`). The app reloads a mod when one of
+# its files is saved; copies that are already current are not rewritten. A lib file may import another
+# (`./shared-<name>.js`): the sync copies those too.
+#   sync   copy each lib file into the mods that import it; remove copies no mod imports any more
+#   list   show which mod uses which lib file
+# App folder: $HERDR_APP_HOME, else ${XDG_CONFIG_HOME:-$HOME/.config}/herdr-app.
+# Needs: bash, grep, sed, sort, cmp, cp, rm.
+set -euo pipefail
+
+app="${HERDR_APP_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr-app}"
+cmd="${1:-sync}"
+[[ "$cmd" == sync || "$cmd" == list ]] || { echo "usage: herdr-app-libs sync | list" >&2; exit 2; }
+
+# the lib names a file imports: from "./shared-<name>.js" (a stow link is followed)
+imports() { grep -ohE 'from "\./shared-[a-z0-9_-]+\.js"' "$1" | sed -E 's/.*shared-(.*)\.js"/\1/' | sort -u || true; }
+
+for mod in "$app"/mods/*/; do
+  mod="${mod%/}"; id="${mod##*/}"
+  [[ -f "$mod/main.js" ]] || continue
+  # what main.js imports, and what those lib files import in turn
+  names=()
+  while IFS= read -r name; do [[ -n "$name" ]] && names+=("$name"); done < <(imports "$mod/main.js")
+  wanted=()
+  while ((${#names[@]})); do
+    name="${names[0]}"; names=("${names[@]:1}")
+    [[ " ${wanted[*]:-} " == *" $name "* ]] && continue
+    if [[ ! -f "$app/lib/$name.js" ]]; then echo "$id: lib/$name.js is missing" >&2; continue; fi
+    wanted+=("$name")
+    while IFS= read -r dep; do [[ -n "$dep" ]] && names+=("$dep"); done < <(imports "$app/lib/$name.js")
+  done
+  for name in "${wanted[@]:-}"; do
+    [[ -n "$name" ]] || continue
+    if [[ "$cmd" == list ]]; then echo "$id  $name"; continue; fi
+    if cmp -s "$app/lib/$name.js" "$mod/shared-$name.js" 2>/dev/null && [[ ! -L "$mod/shared-$name.js" ]]; then continue; fi
+    rm -f "$mod/shared-$name.js"   # not through a link into lib/
+    cp "$app/lib/$name.js" "$mod/shared-$name.js"
+    echo "$id: shared-$name.js updated"
+  done
+  [[ "$cmd" == sync ]] || continue
+  for old in "$mod"/shared-*.js; do
+    [[ -e "$old" ]] || continue
+    n="${old##*/shared-}"; n="${n%.js}"
+    [[ " ${wanted[*]:-} " == *" $n "* ]] || { rm -f "$old"; echo "$id: removed unused ${old##*/}"; }
+  done
+done

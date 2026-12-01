@@ -23,6 +23,7 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea, Editor, EditorState, ScrollHandle } from "gpui-base";
+import { helpDialog, keycap, iconButton, chromeIcon } from "./shared-ui.js";
 import { focused, theme, settings, shared, setShared, props, run, hc, exec, home, appHome, readTextFile, writeTextFile, checking, agents, panes, spaces, nextCommand, openOverlay, closeOverlay, notify } from "herdr";
 
 // ---- Shared state -----------------------------------------------------------------------------------------
@@ -184,28 +185,13 @@ function pickTarget(list) {
 
 const STATUS_WORD = { working: "working", blocked: "needs input", done: "done", idle: "idle" };
 
-const glyph = (name, size, color) => svg(`mods/workspace-chrome/${name}.svg`).size(size).flex_none().text_color(color);
+const glyph = chromeIcon;
 // The agent's own icon from the app's program table (a one-colour glyph or a picture), else a terminal glyph.
 const agentIcon = (a, size, color) => {
   const p = a?.program;
   if (!p?.icon) return glyph("terminal", size, color);
   return p.tint ? svg(p.icon).size(size).flex_none().text_color(color) : image(p.icon).w(size).h(size).flex_none();
 };
-
-// A key as a small cap. `onSolid`: on the primary button, where the colours come from the button.
-function keycap(t, label, { onSolid = false } = {}) {
-  return div().h(16).px(5).flex().items_center().rounded(4).border_1().flex_none()
-    .border_color(onSolid ? t.solid_foreground : t.input).bg(onSolid ? t.solid : t.background)
-    .text_color(onSolid ? t.solid_foreground : t.muted).opacity(onSolid ? 0.75 : 1)
-    .text_size(10).font_family(settings().font_family).child(label);
-}
-
-// A flat icon button, 24px.
-function iconButton(t, id, name, onClick, tip) {
-  const el = div().id(id).w(20).h(20).flex().items_center().justify_center().rounded(6).flex_none().cursor_pointer()
-    .hover((s) => s.bg(t.hover)).on_click(onClick).child(glyph(name, 13, t.dim));
-  return tip ? el.tooltip(tip) : el;
-}
 
 // The quote of a comment: an accent bar and monospace text, one child per line (the layout keeps no line breaks).
 // `scroll: { id, rows }`: a card's quote is at most `rows` rows high, wrapped lines included (a fixed line height and a
@@ -312,28 +298,15 @@ export default class Review extends View {
   }
 
   renderHelp() {
-    const t = theme();
-    const row = (keys, text) => h_flex().items_center().gap(10)
-      .child(h_flex().w(110).gap(3).flex_none().children(keys.map((k) => keycap(t, k))))
-      .child(div().flex_1().text_size(12).text_color(t.muted).child(text));
-    const group = (title, rows) => v_flex().gap(7)
-      .child(div().px(2).text_size(10.5).font_medium().text_color(t.dim).child(title))
-      .children(rows.map(([keys, text]) => row(keys, text)));
-    return v_flex().id("review-help").track_focus(this.handle)
-      .on_key_down((e, cx) => {
-        if (e.key === "escape" || e.key === "?" || e.key === "enter" || e.key === "q") { closeOverlay(props().overlay); cx.stop_propagation(); }
-      })
-      .on_click(() => closeOverlay(props().overlay))
-      .w_full().p(20).gap(16).bg(t.popover).text_color(t.foreground)
-      .child(div().text_size(15).font_semibold().child("Review keys"))
-      .child(group("ANYWHERE (PREFIX = CTRL-G)", [
+    return helpDialog({ id: "review-help", handle: this.handle, title: "Review keys", groups: [
+      ["ANYWHERE (PREFIX = CTRL-G)", [
         [["prefix", "P"], "show or hide this panel"],
         [["prefix", "p"], "focus this panel"],
         [["prefix", "R"], "paste the comments into the agent's prompt"],
         [["prefix", "E"], "send the comments to the agent"],
         [["prefix", "V"], "view the selected comment (else the newest) in a popup"],
-      ]))
-      .child(group("IN THE PANEL", [
+      ]],
+      ["IN THE PANEL", [
         [["j", "k"], "select a comment"],
         [["J", "K"], "move it down or up"],
         [["e"], "edit"],
@@ -345,8 +318,8 @@ export default class Review extends View {
         [["h"], "history of sent batches"],
         [["?"], "this help"],
         [["esc"], "back (last: to the terminal)"],
-      ]))
-      .child(div().text_size(10.5).text_color(t.dim).child("Esc or ? closes this help."));
+      ]],
+    ] });
   }
 
   // ---- Panel ----------------------------------------------------------------------------------------------

@@ -1,3 +1,6 @@
 # Written by the app into every mod directory that imports its modules.
 gpui-kit.d.ts
 jsconfig.json
+
+# Real copies of lib/ made by bin/herdr-app-libs sync
+mods/*/shared-*.js

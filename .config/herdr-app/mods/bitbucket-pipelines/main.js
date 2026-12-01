@@ -16,6 +16,9 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { theme, props, exec, run, shared, setShared, window as appWindow } from "herdr";
+import { secretValues } from "./shared-secrets.js";
+import { ago } from "./shared-util.js";
+import { PANEL_HEAD as HEAD } from "./shared-theme.js";
 
 const API = "https://api.bitbucket.org/2.0";
 const SHOW = 3;
@@ -30,7 +33,7 @@ const API_TIMEOUT = 15000;
 // Bitbucket ignores a creator filter on this endpoint, so the newest 100 are read and filtered here.
 const LOOKBACK = 100;
 // Sizes follow the usage panel (over9k-usage): a 28px header row inside 3px of top padding.
-const ROW = 46, HEAD = 28, PAD = 6, IDLE_H = PAD + HEAD;
+const ROW = 46, PAD = 6, IDLE_H = PAD + HEAD;
 const NAMES = ["BITBUCKET_USER", "BITBUCKET_TOKEN", "BITBUCKET_PIPELINES_TOKEN", "BITBUCKET_REPO", "BITBUCKET_PIPELINE_USERS"];
 
 const within = (cx, promise, ms) => Promise.race([promise, cx.sleep(ms).then(() => { throw new Error("Bitbucket took too long"); })]);
@@ -63,38 +66,14 @@ async function get(cx, auth, url) {
   return JSON.parse(await within(cx, res.text(), API_TIMEOUT));
 }
 
-// SECRET_GET overrides where the script is; then PATH; then the default path (the app may not have the shell's PATH).
-const SECRET_GET = '"${SECRET_GET:-$(command -v secret-get || echo "${XDG_CONFIG_HOME:-$HOME/.config}/.zsh/scripts/secret-get")}" -q "$1"';
-
-// Values of the variables above, looked up in this order, each step only for what is still missing:
-//   1. the app's own environment,
-//   2. `secret-get NAME` (environment, then the desktop keyring; see ~/.config/.zsh/scripts/secret-get), so
-//      nothing has to be exported by every shell,
-//   3. a login shell (`$SHELL -ic`), for setups that export them in the shell config.
-// Names go in the script or arguments, values only come back on stdout (never in a command line).
-async function envValues() {
-  const script = NAMES.map((n, i) => `printf '<${i}>%s</${i}>' "$${n}"`).join(";");
-  const parse = (out) => NAMES.map((_, i) => out?.match(new RegExp(`<${i}>([^<]*)</${i}>`))?.[1] ?? "");
-  const ask = async (cmd, args) => (await exec(cmd, args, { timeout: 15000 }).catch(() => null))?.stdout ?? null;
-  // Whatever the app's environment already has wins: once the set is complete, the keyring is not asked at all.
-  const done = (v) => v[0] && (v[1] || v[2]) && v[3];
-  let v = parse(await ask("sh", ["-c", script]));
-  if (!done(v)) {
-    // The repo-specific token wins, so the generic one is only asked for when that one is not stored.
-    for (const i of [0, 2, 1, 3]) {
-      if (v[i] || (i === 1 && v[2])) continue;
-      v[i] = (await ask("sh", ["-c", SECRET_GET, "sh", NAMES[i]])) ?? "";
-    }
-  }
-  if (!done(v)) {
-    const shell = ((await ask("sh", ["-c", 'printf %s "$SHELL"'])) ?? "").trim();
-    if (shell) {
-      const w = parse(await ask(shell, ["-ic", script]));
-      v = v.map((x, i) => x || w[i]);
-    }
-  }
-  return Object.fromEntries(NAMES.map((n, i) => [n, v[i].trim()]));
-}
+// Values of the variables above: the app's environment, then `secret-get` (the keyring), then a login shell, each
+// step only for what is still missing (secretValues in lib/secrets.js). The repo-specific token wins, so the generic
+// one is only asked for when that one is not stored.
+const envValues = () => secretValues(NAMES, {
+  keyring: [NAMES[0], NAMES[2], NAMES[1], NAMES[3]],
+  skip: (name, v) => name === NAMES[1] && v[NAMES[2]],
+  done: (v) => v[NAMES[0]] && (v[NAMES[1]] || v[NAMES[2]]) && v[NAMES[3]],
+});
 
 const repoOf = (e) => (/^[\w.-]+\/[\w.-]+$/.test(e.BITBUCKET_REPO) ? e.BITBUCKET_REPO : null);
 
@@ -104,11 +83,6 @@ const pill = (c, text, icon, max = 110) =>
   h_flex().flex_none().max_w(max).gap(3).items_center().text_size(11).text_color(c)
     .when(!!icon, (d) => d.child(svg(`mods/workspace-chrome/${icon}.svg`).size(10).flex_none().text_color(c)))
     .child(div().min_w(0).truncate().child(text));
-
-const ago = (iso) => {
-  const s = Math.max(0, (Date.now() - Date.parse(iso)) / 1000);
-  return s < 90 ? "just now" : s < 5400 ? `${Math.round(s / 60)}m ago` : s < 129600 ? `${Math.round(s / 3600)}h ago` : `${Math.round(s / 86400)}d ago`;
-};
 
 export default class BitbucketPipelines extends View {
   init(p, cx) {

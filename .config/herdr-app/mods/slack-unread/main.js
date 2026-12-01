@@ -24,12 +24,12 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { WebSocket } from "websocket";
 import { theme, props, exec, run, shared, setShared, checking } from "herdr";
+import { secretValues } from "./shared-secrets.js";
+import { PANEL_HEAD as HEAD } from "./shared-theme.js";
 
 
-// SECRET_GET overrides where the script is; then PATH; then the default path (the app may not have the shell's PATH).
-const SECRET_GET = '"${SECRET_GET:-$(command -v secret-get || echo "${XDG_CONFIG_HOME:-$HOME/.config}/.zsh/scripts/secret-get")}" -q "$1"';
 const MAX_ITEMS = 40;
-const ROW = 46, HEAD = 28, PAD = 6, MAX_H = 290, SETUP_H = 230, IDLE_H = 28;
+const ROW = 46, PAD = 6, MAX_H = 290, SETUP_H = 230, IDLE_H = HEAD;
 // Header row in the look of the usage panel (over9k-usage): name and summary toggle the list, `extra` (a button) keeps
 // its own click, and a chevron closes the row on the right. Kept the same in every sidebar mod.
 function header(t, id, open, toggle, name, summary, extra) {
@@ -134,27 +134,9 @@ export default class SlackUnread extends View {
   // line. Markers keep whatever an interactive shell prints at startup out of the value.
   async envTokens(loginShell) {
     const names = { app: this.opts.app_env ?? "SLACK_APP_TOKEN", user: this.opts.user_env ?? "SLACK_USER_TOKEN" };
-    if (Object.values(names).some((n) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(n))) return {};
-    const script = `printf '<A>%s</A><U>%s</U>' "$${names.app}" "$${names.user}"`;
-    const pick = (out, tag) => out?.match(new RegExp(`<${tag}>(\\S*)</${tag}>`))?.[1] || null;
-    const ask = async (cmd, args) => (await exec(cmd, args, { timeout: 15000 }).catch(() => null))?.stdout ?? null;
-    const sh = (await ask("sh", ["-c", script])) ?? "";
-    const got = { app: pick(sh, "A"), user: pick(sh, "U") };
-    if (loginShell) {
-      // The keyring is asked only for what is missing, and only when no tokens are saved.
-      for (const k of ["app", "user"]) {
-        if (!got[k]) got[k] = ((await ask("sh", ["-c", SECRET_GET, "sh", names[k]])) ?? "").trim().match(/^\S+$/)?.[0] ?? null;
-      }
-    }
-    if (loginShell && (!got.app || !got.user)) {
-      const shell = ((await ask("sh", ["-c", 'printf %s "$SHELL"'])) ?? "").trim();
-      if (shell) {
-        const out = (await ask(shell, ["-ic", script])) ?? "";
-        got.app ||= pick(out, "A");
-        got.user ||= pick(out, "U");
-      }
-    }
-    return got;
+    // The keyring and the login shell are asked only for what is missing, and only when `loginShell`.
+    const v = await secretValues([names.app, names.user], { keyring: loginShell ? undefined : [], loginShell, valid: (x) => /^\S+$/.test(x) });
+    return { app: v[names.app] || null, user: v[names.user] || null };
   }
 
   async start(cx) {
@@ -273,6 +255,16 @@ export default class SlackUnread extends View {
     return name;
   }
 
+  // Whether you are in a channel, remembered per channel once yes. A failed lookup counts as "yes" (not cached), so nothing is lost.
+  async isMember(cx, channel) {
+    const key = `m:${channel}`;
+    if (this.names.has(key)) return this.names.get(key);
+    const j = await api(cx, this.userToken, "conversations.info", { channel }).catch(() => null);
+    if (!j?.ok || typeof j.channel?.is_member !== "boolean") return true;
+    if (j.channel.is_member) this.names.set(key, true); // "no" is asked again: you may join later
+    return j.channel.is_member;
+  }
+
   async convTitle(cx, ev, kind) {
     if (kind === "im") {
       const kept = this.items.find((i) => i.id === ev.channel)?.title; // a failed lookup must not rename the row
@@ -324,6 +316,8 @@ export default class SlackUnread extends View {
     const direct = kind === "im" || kind === "mpim";
     const channels = this.opts.channels ?? "mentions";
     if (!direct && !(channels === "all" || (channels === "mentions" && mention))) return;
+    // Slack also delivers @channel from public channels you have not joined, and Slack itself does not notify you there.
+    if (!direct && !(await this.isMember(cx, ev.channel))) return;
 
     const [title, who, text] = await Promise.all([
       this.convTitle(cx, ev, kind),
@@ -345,11 +339,16 @@ export default class SlackUnread extends View {
   // knows; Flatpak and distro packages both register it). Otherwise Slack's web client, which
   // hands over to the desktop app itself when it can. Opening is detached from the row: the row
   // is dismissed at once either way.
-  async open(item, cx) {
+  // A fresh context from cx.spawn: the click handler's own one is not good after an await. The row is
+  // dismissed only once something was opened, so a failed open leaves it to try again.
+  open(item, cx) {
     const team = item.team ?? this.team;
-    this.dismiss(item.id, cx);
-    if (team && /^[A-Z0-9]+$/.test(team) && /^[A-Z0-9]+$/.test(item.id) && await this.openDesktop(team, item.id)) return;
-    cx.open_url(team ? `https://app.slack.com/client/${team}/${item.id}` : "https://app.slack.com/");
+    cx.spawn(async (cx) => {
+      let opened = false;
+      try { opened = Boolean(team && /^[A-Z0-9]+$/.test(team) && /^[A-Z0-9]+$/.test(item.id) && await this.openDesktop(team, item.id)); } catch (_) {}
+      if (!opened) cx.open_url(team ? `https://app.slack.com/client/${team}/${item.id}` : "https://app.slack.com/");
+      this.dismiss(item.id, cx);
+    });
   }
 
   // true when the desktop app was asked to open the conversation.
@@ -358,7 +357,24 @@ export default class SlackUnread extends View {
     const handler = (await ask("xdg-mime", ["query", "default", "x-scheme-handler/slack"]))?.stdout?.trim();
     if (!handler) return false;
     const r = await ask("xdg-open", [`slack://channel?team=${team}&id=${id}`]);
-    return r !== null && !(typeof r.code === "number" && r.code !== 0);
+    if (r === null || (typeof r.code === "number" && r.code !== 0)) return false;
+    await this.raiseSlack();
+    return true;
+  }
+
+  // slack:// only makes a running Slack (a tray icon) switch conversation; Wayland refuses to let it raise itself
+  // without an activation token the app doesn't have. On KDE a KWin script may raise it, like the tray icon does.
+  // Needs qdbus6 or qdbus; without KWin it does nothing.
+  async raiseSlack() {
+    const js = 'for (const w of workspace.windowList()) if (/slack/i.test(w.resourceClass)) { w.minimized = false; workspace.activeWindow = w; }';
+    const script = `command -v qdbus6 >/dev/null 2>&1 && q=qdbus6 || q=qdbus; command -v "$q" >/dev/null 2>&1 || exit 0
+[ "$XDG_CURRENT_DESKTOP" = KDE ] || case "$XDG_CURRENT_DESKTOP" in *KDE*) ;; *) exit 0;; esac
+f="\${XDG_RUNTIME_DIR:-/tmp}/herdr-slack-raise.js"; printf '%s' "$1" > "$f"
+sleep 0.7
+n=$("$q" org.kde.KWin /Scripting org.kde.kwin.Scripting.loadScript "$f" herdr-slack-raise) || exit 0
+"$q" org.kde.KWin "/Scripting/Script$n" org.kde.kwin.Script.run >/dev/null
+sleep 0.3; "$q" org.kde.KWin /Scripting org.kde.kwin.Scripting.unloadScript herdr-slack-raise >/dev/null; rm -f "$f"`;
+    await exec("sh", ["-c", script, "sh", js], { timeout: 8000 }).catch(() => null);
   }
 
   // ── view ───────────────────────────────────────────────────────────────────────────────

@@ -1,17 +1,17 @@
-// ctrl-g prefix (tmux/neovim-leader style): press ctrl-g, then one key from KEYS. Any other key,
-// or Escape, cancels; ctrl-g again opens the fff file picker. Each entry is [command, args]; a function gets
+// ctrl-g prefix (tmux/neovim-leader style): press ctrl-g, then one key of the "mod:prefix" section of keys.json
+// (key -> "prefix.<action>", the actions are ACTIONS below). Any other key, or Escape, cancels; ctrl-g again opens the fff file picker. Each action is [command, args]; a function gets
 // the pane/tab/space that was focused before the popup opened. Adapted from the "prefix-keys" mod in github.com/Dot-Fun/herdr-mods
 // (Apache-2.0); the prefix key itself is bound in keys.json ("ctrl-g": "mod.open:prefix").
 import { View } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { run, focused, props, closeOverlay, openOverlay, notify, home, exec, theme, hc, setShared, nextCommand, checking } from "herdr";
+import { appRun } from "./shared-run.js";
 
-// Runs a program like `herdr-run` does in the TUI: typed into the focused terminal when its shell is idle,
-// else in a new tab (in the focused terminal's folder) that closes when the program exits. That logic lives in
-// bin/herdr-app-run. While this popup has the keyboard the app reports no focused terminal, so the one that was
-// focused before it opened is passed with --from. Works on remote machines' terminals too.
-// (HERDR_APP_RUN_DEBUG=1 in this command traces every run in herdr-run.log.)
-const RUN_SH = 'exec "${HERDR_APP_RUN:-${HERDR_APP_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr-app}/bin/herdr-app-run}" --from "$@"';
+// `app(name, ...argv)`: a program run like `herdr-run` does in the TUI: typed into the focused terminal when its
+// shell is idle, else in a new tab (in the focused terminal's folder) that closes when the program exits. That
+// logic lives in bin/herdr-app-run (appRun, lib/run.js). While this popup has the keyboard the app reports no
+// focused terminal, so the one that was focused before it opened is passed with --from. Works on remote
+// machines' terminals too. (HERDR_APP_RUN_DEBUG=1 traces every run in herdr-run.log.)
 const app = (name, ...argv) => ["run", { name, argv }];
 
 // Runs a program in a popup over the current tab (like the old TUI's). It closes when the program exits.
@@ -43,49 +43,50 @@ for i in $(seq 200); do "\${HERDR_APP_BIN:-herdr-app}" do terminal.peek --termin
 exit 1
 `;
 
-const KEYS = {
+// What each action of the "mod:prefix" section of keys.json (key -> "prefix.<action>") does: [command, args]; a
+// function gets the pane/tab/space that was focused before the popup opened.
+const ACTIONS = {
   // panes
-  "|": ["pane.split", { direction: "right" }],
-  "-": ["pane.split", { direction: "down" }],
-  z: ["pane.zoom"],
+  "split-right": ["pane.split", { direction: "right" }],
+  "split-down": ["pane.split", { direction: "down" }],
+  zoom: ["pane.zoom"],
+  "pane-close": ["pane.close"],
   // copy mode (mods/copy-mode): it waits for the terminal that was focused before this popup
-  "[": ["mod.open", { name: "copy-mode" }],
-  y: ["mod.open", { name: "copy-mode" }],
-  // the review panel (comments made in copy mode with c)
-  P: ["layout.toggle", { id: "review" }],
-  // review comments to the agent: R pastes them into its prompt (you press Enter), E sends them
-  R: ["review.paste"],
-  // p: show the review panel if hidden and give it the keyboard (then j k e t d ... work, see README)
-  p: ["review.focus"],
-  E: ["review.send"],
-  // V: the selected review comment (else the newest) in a popup with an editor, from anywhere
-  V: ["review.view"],
-  // e: show the sidebar if hidden and give the file tree (mods/file-tree) the keyboard; Esc there goes back
-  e: ["file-tree.focus"],
-  x: ["pane.close"],
+  "copy-mode": ["mod.open", { name: "copy-mode" }],
+  // the review panel (comments made in copy mode)
+  "review-toggle": ["layout.toggle", { id: "review" }],
+  // review comments to the agent: paste puts them into its prompt (you press Enter), send sends them
+  "review-paste": ["review.paste"],
+  // show the review panel if hidden and give it the keyboard
+  "review-focus": ["review.focus"],
+  "review-send": ["review.send"],
+  // the selected review comment (else the newest) in a popup with an editor, from anywhere
+  "review-view": ["review.view"],
+  // show the sidebar if hidden and give the file tree (mods/file-tree) the keyboard; Esc there goes back
+  "file-tree-focus": ["file-tree.focus"],
   // tabs, spaces, app
-  c: ["tab.new"],
-  X: ["tab.close", (f) => ({ id: f.tab })],
-  T: ["tab.rename", (f) => ({ id: f.tab })],
-  N: ["space.new"],
-  W: ["space.rename", (f) => ({ id: f.space })],
-  b: ["layout.toggle", { id: "sidebar" }],
-  g: ["mod.open", { name: "picker" }],
-  S: ["app.settings"],
-  "?": ["app.help"],
+  "tab-new": ["tab.new"],
+  "tab-close": ["tab.close", (f) => ({ id: f.tab })],
+  "tab-rename": ["tab.rename", (f) => ({ id: f.tab })],
+  "space-new": ["space.new"],
+  "space-rename": ["space.rename", (f) => ({ id: f.space })],
+  "sidebar-toggle": ["layout.toggle", { id: "sidebar" }],
+  picker: ["mod.open", { name: "picker" }],
+  settings: ["app.settings"],
+  help: ["app.help"],
   // programs (were herdr-run / tv popups in the TUI config)
-  f: app("yazi", "yazi"),
-  n: app("nvim", "nvim", "."),
+  yazi: app("yazi", "yazi"),
+  nvim: app("nvim", "nvim", "."),
   // The regular Claude Code CLI in a new tab (a terminal also works on remote machines).
-  i: app("claude", "claude", "--permission-mode", "auto"),
-  m: app("btop", "btop"),
-  l: popup("lazygit", "env", "LAZYGIT_POPUP=1", "lazygit"),
-  // television channels, natively (mods/tv): t lists them, s starts in one channel
-  t: ["tv", {}],
-  s: ["tv", { channel: "herdr-zoxide" }],
-  // G: send the prefix key itself (ctrl-g) to the program in the terminal. Pressing the prefix twice opens the
-  // fff file picker (below), so this is the way to type ctrl-g, e.g. for nvim.
-  G: ["send-prefix"],
+  claude: app("claude", "claude", "--permission-mode", "auto"),
+  btop: app("btop", "btop"),
+  lazygit: popup("lazygit", "env", "LAZYGIT_POPUP=1", "lazygit"),
+  // television channels, natively (mods/tv): tv lists them, tv-zoxide starts in one channel
+  tv: ["tv", {}],
+  "tv-zoxide": ["tv", { channel: "herdr-zoxide" }],
+  // send the prefix key itself (ctrl-g) to the program in the terminal. Pressing the prefix twice opens the
+  // fff file picker, so this is the way to type ctrl-g, e.g. for nvim.
+  "send-prefix": ["send-prefix"],
 };
 
 const PANE_COMMANDS = new Set(["pane.zoom", "pane.close", "pane.split"]);
@@ -105,12 +106,13 @@ export default class Prefix extends View {
     // The prefix key is bound globally to mod.open, which toggles: pressed again with this popup open it would
     // just close it, and key() never sees it. keys.json binds ctrl-g in "mod:prefix" to "prefix.fff" instead,
     // delivered here.
-    cx.spawn(async () => {
+    cx.spawn(async (cx2) => {
       for (;;) {
         const command = await nextCommand();
         // the loop of a popup that is gone may be asked first: pass the command on to a live one
         if (this.closed) return void run(`prefix.${command}`);
         if (command === "fff") this.openFff();
+        else if (Object.hasOwn(ACTIONS, command)) this.do(ACTIONS[command], cx2);
       }
     });
   }
@@ -126,20 +128,19 @@ export default class Prefix extends View {
     run("mod.open", { name: "tv" });
   }
 
+  // A key that reaches here is not bound in keys.json (the app sends bound ones as commands, see init), so it
+  // cancels the popup.
   key(e, cx) {
     cx.stop_propagation();
-    // `key` is the key as printed (Shift+i is "i" with shift), `key_char` what it types ("I", "|", "?").
-    const k = e.key_char?.length === 1 && !e.modifiers.control && !e.modifiers.alt && !e.modifiers.platform ? e.key_char : e.key;
-    if (["shift", "control", "alt", "meta", "cmd", "platform"].includes(k)) return;
+    if (["shift", "control", "alt", "meta", "cmd", "platform"].includes(e.key)) return;
+    closeOverlay(props().overlay);
+  }
+
+  // Runs one action of ACTIONS. The popup closes first (or in the command), then the command acts on what was
+  // focused before the popup.
+  do(hit, cx) {
     const f = this.was;
     const overlay = props().overlay;
-    // prefix twice: the fff file picker of the current project (tv mod, channel fff-files)
-    if (e.modifiers.control && k === "g") return this.openFff();
-    const hit = Object.hasOwn(KEYS, k) ? KEYS[k] : undefined;
-    if (e.modifiers.control || e.modifiers.alt || e.modifiers.platform || !hit) {
-      closeOverlay(overlay);
-      return;
-    }
     const [name, extra] = hit;
     if (name === "popup" && POPUP_MODE !== "peek") {
       cx.spawn(async () => {
@@ -184,9 +185,7 @@ export default class Prefix extends View {
     }
     if (name === "run") {
       closeOverlay(overlay);
-      exec("sh", ["-c", RUN_SH, "sh", f.terminal ?? "", "--", ...extra.argv])
-        .then((r) => r.code && notify({ title: `${extra.name} failed to start`, body: r.stderr.slice(0, 200), level: "error" }))
-        .catch(() => {});
+      appRun(["--from", f.terminal ?? "", "--", ...extra.argv], { failTitle: `${extra.name} failed to start` });
       return;
     }
     if (name === "file-tree.focus") {

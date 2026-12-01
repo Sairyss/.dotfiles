@@ -14,7 +14,7 @@ layouts, state, sockets, `.d.ts` files). That state is not tracked;
 
 | Path | What it holds |
 | --- | --- |
-| `keys.json` | Key bindings, including `ctrl-g` for the prefix mod |
+| `keys.json` | All key bindings: the app's, and each mod's own in a `mod:<name>` section (see "Keys") |
 | `settings.json` | Theme and other personal settings |
 | `themes/tokyo-night.json` | The Tokyo Night theme |
 | `layouts/main-copy.json` | Our layout (copy of `main`): left `sidebar`, right `rightbar` (neovims, pipelines, usage, footer) |
@@ -23,6 +23,7 @@ layouts, state, sockets, `.d.ts` files). That state is not tracked;
 | `mods/sidebar-footer/` | Footer of the right panel: no "Add machine", has date and time |
 | `mods/spaces-tree/` | Spaces with their tabs nested below, tab count |
 | `mods/agents-tree/` | Agents with sub-agents and background commands below |
+| `lib/`, `bin/herdr-app-libs` | Code shared by the mods, see `lib/README.md` |
 | `mods/file-tree/` | File tree of the focused folder, opens in neovim; `prefix e` focuses it, Esc goes back |
 | `mods/nvim/` | Open neovims (all tabs, machines) in the right panel |
 | `mods/jobs/` | Long-running commands in the sidebar, below the agents |
@@ -96,6 +97,15 @@ one from its source into `~/.config/herdr-app/mods/<name>/`.
 our `statusLine` (`~/.claude/statusline-command.sh`) in
 `~/.claude/settings.json`. To undo it, run `setup.sh status off` in the mod's
 directory.
+
+## Keys
+
+Every key binding is in `keys.json`, the app's own format: a section per
+context (`global`, `terminal`, `mod:<name>`), key to action. A mod's keys are
+in its `mod:<name>` section, bound to `<mod>.<action>`; the app sends the key
+to the mod as that command. The mod's code says what each action does. Some
+mods still handle part of their keys themselves. How a mod reads them:
+`lib/README.md`.
 
 ## herdr-run in the app
 

@@ -356,3 +356,10 @@ can't be used, the REST API doesn't take them. Rows open the pipeline in the
 browser. It refreshes every 10 minutes while the window is visible; the
 refresh icon in the header refreshes now. It needs the same layout block as
 Slack (`bitbucket-pipelines`).
+
+## Shared code
+
+Code several mods need is in `../lib/`, not copied into each mod. A mod can't
+import it directly (stow links), so `bin/herdr-app-libs sync` puts real copies
+next to the mod's `main.js`. How, and what is there: `../lib/README.md`. The
+keys of a mod are in `keys.json`, see the main README.
