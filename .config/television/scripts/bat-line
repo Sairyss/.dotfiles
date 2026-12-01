@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Usage: bat-line <file> <line>
+# A file with line numbers and syntax colors (bat) and one line, <line>, on a background colour, so a channel
+# preview shows exactly the line a search found. bat's own --highlight-line is too faint in dark themes (and only
+# an underline in the ansi theme), so the colour is added here. Override: BAT_LINE_BG (r;g;b, default a soft
+# blue). The colours are bat's own theme (--theme in ~/.config/bat/config). Needs bat and awk.
+set -euo pipefail
+
+file=${1:?usage: bat-line <file> <line>}
+line=${2:-0}
+bg=${BAT_LINE_BG:-62;74;105}
+
+# bat resets the colours after every token, which would end our background: put it back after each reset, and
+# pad past the end of the line (the preview clips what doesn't fit).
+bat --style=numbers --color=always -- "$file" |
+  awk -v n="$line" -v bg="$bg" '
+    BEGIN { e = sprintf("%c", 27); set = e "[48;2;" bg "m"; rst = e "[0m"; re = e "\\[0m"; pad = sprintf("%300s", "") }
+    NR == n { gsub(re, rst set); print set $0 set pad rst; next }
+    { print }'

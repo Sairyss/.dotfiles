@@ -13,9 +13,8 @@ output = "{split:=:1..}"
 
 [preview]
 # Show the file with the target line highlighted
-command = "bat --style=numbers --color=always '{split:\\::0}' 2>/dev/null || echo 'Nothing to preview. Run this from a directory containing .env files.'"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/bat-line '{split:\\::0}' '{split:\\::1}' 2>/dev/null || echo 'Nothing to preview. Run this from a directory containing .env files.'"
 offset = "{split:\\::1}"
-env = { BAT_THEME = "Catppuccin Mocha" }
 
 [ui]
 layout = "portrait"

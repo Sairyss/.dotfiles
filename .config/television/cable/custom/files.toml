@@ -1,0 +1,17 @@
+[metadata]
+name = "files"
+description = "A channel to select files and directories"
+requirements = ["fd", "bat"]
+
+[source]
+command = "rg --files --hidden"
+
+[preview]
+command = "bat -n --color=always '{}'"
+# no BAT_THEME here: the theme is bat's own (--theme in ~/.config/bat/config)
+
+[ui]
+preview_panel = { "size" = 70, "scrollbar" = true }
+
+[keybindings]
+shortcut = "f1"

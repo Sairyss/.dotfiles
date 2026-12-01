@@ -1,11 +1,19 @@
-// ctrl-g prefix (tmux/neovim-leader style): press ctrl-g, then one key of the "mod:prefix" section of keys.json
-// (key -> "prefix.<action>", the actions are ACTIONS below). Any other key, or Escape, cancels; ctrl-g again opens the fff file picker. Each action is [command, args]; a function gets
-// the pane/tab/space that was focused before the popup opened. Adapted from the "prefix-keys" mod in github.com/Dot-Fun/herdr-mods
+// ctrl-g prefix (tmux/neovim-leader style): press ctrl-g, then a key of the "mod:prefix-tree" section of keys.json.
+// An entry is key -> "prefix.<action>" (the actions are ACTIONS below; "prefix.tv:<channel>" opens that
+// television channel), or key -> { "_name": "Find", key: entry, ... }: a layer, like a leader group in neovim,
+// that waits for the next key and lists its keys under the prefix. Layers can nest. Backspace goes one layer
+// up; Escape, or a key that is not in the layer, cancels; ctrl-g again opens the fff file picker. Each action
+// is [command, args]; a function gets the pane/tab/space that was focused before the popup opened.
+// Only ctrl-g is bound in the app's "mod:prefix" section: every other key reaches key() below, so that the same
+// key can mean different things in different layers (a key bound in keys.json arrives as a command, without
+// telling which layer it was pressed in). Adapted from the "prefix-keys" mod in github.com/Dot-Fun/herdr-mods
 // (Apache-2.0); the prefix key itself is bound in keys.json ("ctrl-g": "mod.open:prefix").
-import { View } from "gpui-kit";
-import { h_flex } from "gpui-base";
-import { run, focused, props, closeOverlay, openOverlay, notify, home, exec, theme, hc, setShared, nextCommand, checking } from "herdr";
+import { View, div } from "gpui-kit";
+import { h_flex, v_flex } from "gpui-base";
+import { run, focused, props, closeOverlay, openOverlay, notify, home, exec, theme, hc, setShared, nextCommand, checking, readTextFile, appHome, settings } from "herdr";
 import { appRun } from "./shared-run.js";
+import { parseKey, eventKey } from "./shared-keys.js";
+import { tone } from "./shared-theme.js";
 
 // `app(name, ...argv)`: a program run like `herdr-run` does in the TUI: typed into the focused terminal when its
 // shell is idle, else in a new tab (in the focused terminal's folder) that closes when the program exits. That
@@ -43,7 +51,7 @@ for i in $(seq 200); do "\${HERDR_APP_BIN:-herdr-app}" do terminal.peek --termin
 exit 1
 `;
 
-// What each action of the "mod:prefix" section of keys.json (key -> "prefix.<action>") does: [command, args]; a
+// What each action of the "mod:prefix-tree" section of keys.json (key -> "prefix.<action>") does: [command, args]; a
 // function gets the pane/tab/space that was focused before the popup opened.
 const ACTIONS = {
   // panes
@@ -81,13 +89,51 @@ const ACTIONS = {
   claude: app("claude", "claude", "--permission-mode", "auto"),
   btop: app("btop", "btop"),
   lazygit: popup("lazygit", "env", "LAZYGIT_POPUP=1", "lazygit"),
-  // television channels, natively (mods/tv): tv lists them, tv-zoxide starts in one channel
+  // television channels, natively (mods/tv): tv lists them; "prefix.tv:<channel>" starts in one channel
   tv: ["tv", {}],
-  "tv-zoxide": ["tv", { channel: "herdr-zoxide" }],
   // send the prefix key itself (ctrl-g) to the program in the terminal. Pressing the prefix twice opens the
   // fff file picker, so this is the way to type ctrl-g, e.g. for nvim.
   "send-prefix": ["send-prefix"],
 };
+
+// "prefix.<action>" of keys.json -> an entry of ACTIONS; "prefix.tv:<channel>" is the tv mod on that channel.
+function resolve(spec) {
+  const name = String(spec).replace(/^prefix\./, "");
+  if (name.startsWith("tv:")) return ["tv", { channel: name.slice(3) }];
+  return Object.hasOwn(ACTIONS, name) ? ACTIONS[name] : null;
+}
+
+// The "mod:prefix-tree" section of keys.json as nodes: { name, entries: [{ spec, key, action | layer }] }, with the
+// keys parsed once. Returns null when the section is missing or not an object.
+function buildNode(obj, name) {
+  const entries = [];
+  for (const [spec, v] of Object.entries(obj)) {
+    if (spec === "_name") continue;
+    if (v && typeof v === "object") entries.push({ spec, key: parseKey(spec), layer: buildNode(v, v._name ?? spec) });
+    else entries.push({ spec, key: parseKey(spec), action: String(v) });
+  }
+  return { name, entries };
+}
+
+// What a key spec shows in the list: "shift-p" -> "P", "ctrl-g" -> "C-g", the rest as written.
+const label = (spec) => (/^shift-[a-z]$/.test(spec) ? spec.slice(6).toUpperCase() : spec.replace(/^ctrl-/, "C-").replace(/^alt-/, "M-"));
+// What an entry shows next to its key, which-key style: a layer as its name, an action in words ("tab-new" ->
+// "tab new", "tv:fff-files" -> "fff files").
+const describe = (en) => (en.layer ? en.layer.name : en.action.replace(/^prefix\./, "").replace(/^tv:/, "").replace(/[-_]/g, " "));
+// Alphabetical by key, a lower case key before its capital, like which-key's default order.
+const byKey = (a, b) => label(a.spec).toLowerCase().localeCompare(label(b.spec).toLowerCase()) || (label(a.spec) < label(b.spec) ? 1 : label(a.spec) > label(b.spec) ? -1 : a.spec.localeCompare(b.spec));
+
+// The list as columns, filled top to bottom: at most ROWS entries to a column.
+const ROWS = 9, CELL = 230;
+// the height of the invisible strip the card is in: the card of ROWS rows with its header and padding, and some room
+const STRIP_H = 330;
+// The first list (the root, or a layer's) shows only after this long without a key press, so a quick `prefix` +
+// keys doesn't flash a big popup; after that the lists of the other layers follow at once.
+const LIST_DELAY = 350;
+
+// The tree of the last open: the next open has it at once, so a quick second key is not lost while keys.json is
+// read again (that read still happens on every open, to pick up edits).
+let cachedTree = null;
 
 const PANE_COMMANDS = new Set(["pane.zoom", "pane.close", "pane.split"]);
 // These start a terminal in "the focused terminal's folder" by default, but while this popup has the
@@ -102,7 +148,51 @@ export default class Prefix extends View {
     this.handle = cx.focus_handle();
     this.handle.focus();
     cx.timer.after(300, () => this.handle.focus());
+    // The layer that is waiting for a key (root first) and the path to it, for Backspace.
+    this.tree = cachedTree;
+    this.path = [];
+    // Keys that came before the tree was there (the very first open): replayed once it is.
+    this.pending = [];
+    // true while keys.json is read for a popup that has no tree yet; done: an action ran or the popup was
+    // cancelled, so queued keys must not run after it
+    this.loading = !this.tree;
+    this.done = false;
+    // the list waits a moment after the popup opens and after every key that opens or leaves a layer
+    this.cx = cx;
+    this.listShown = false;
+    this.listSeen = false; // the list has been shown in this popup
+    this.listTimer = 0;
     if (checking()) return;
+    this.armList();
+    cx.spawn(async (cx2) => {
+      try {
+        const text = await readTextFile(`${appHome()}/keys.json`);
+        const section = JSON.parse(text)?.["mod:prefix-tree"];
+        // a section that is gone (or no object) must not leave the tree of an earlier open in force
+        cachedTree = section && typeof section === "object" && !Array.isArray(section) ? buildNode(section, "prefix") : null;
+      } catch (e) {
+        notify({ title: "prefix: keys.json can't be read", body: String(e).slice(0, 160), level: "warning", timeout: 4000 });
+      }
+      // a layer already entered keeps the nodes it holds; only a popup without a tree takes the fresh one
+      this.tree ??= cachedTree;
+      this.loading = false;
+      const queued = this.pending.splice(0);
+      if (!this.tree && !this.done && !this.closed) {
+        // no usable tree: say so and leave, instead of swallowing keys in a popup that can't be used
+        notify({ title: "prefix: no keys", body: 'keys.json has no "mod:prefix-tree" section', level: "warning", timeout: 4000 });
+        return void this.finish();
+      }
+      // the keys' own contexts are from events that are over: replay them with this task's
+      try {
+        for (const [e] of queued) {
+          if (this.done || this.closed) break;
+          this.key(e, cx2);
+        }
+      } catch (err) {
+        notify({ title: "prefix: a key failed", body: String(err).slice(0, 160), level: "warning", timeout: 4000 });
+      }
+      if (!this.closed) cx2.notify();
+    });
     // The prefix key is bound globally to mod.open, which toggles: pressed again with this popup open it would
     // just close it, and key() never sees it. keys.json binds ctrl-g in "mod:prefix" to "prefix.fff" instead,
     // delivered here.
@@ -121,6 +211,29 @@ export default class Prefix extends View {
     this.closed = true;
   }
 
+  // Hides the list and shows it again after LIST_DELAY, unless another key comes first (that re-arms it).
+  // Once the list has shown in this popup, the next layer shows its list at once (as which-key does).
+  armList() {
+    const mine = ++this.listTimer;
+    if (this.listSeen) {
+      this.listShown = true;
+      return;
+    }
+    this.listShown = false;
+    this.cx.timer.after(LIST_DELAY, () => {
+      if (mine !== this.listTimer || this.closed || this.done) return;
+      this.listShown = true;
+      this.listSeen = true;
+      this.cx.notify();
+    });
+  }
+
+  // Leaves the popup without running anything more from it (queued keys included).
+  finish() {
+    this.done = true;
+    closeOverlay(props().overlay);
+  }
+
   // the fff file picker of the current project: the tv mod on the fff-files channel
   openFff() {
     closeOverlay(props().overlay);
@@ -128,17 +241,54 @@ export default class Prefix extends View {
     run("mod.open", { name: "tv" });
   }
 
-  // A key that reaches here is not bound in keys.json (the app sends bound ones as commands, see init), so it
-  // cancels the popup.
+  // The layer that is waiting for a key.
+  get node() {
+    return this.path.length ? this.path[this.path.length - 1] : this.tree;
+  }
+
+  // Every key except the prefix key itself arrives here (see the top of the file). In a layer the key picks an
+  // entry of that layer; an action runs, a layer opens, anything else cancels.
   key(e, cx) {
     cx.stop_propagation();
     if (["shift", "control", "alt", "meta", "cmd", "platform"].includes(e.key)) return;
-    closeOverlay(props().overlay);
+    if (this.done) return;
+    const node = this.node;
+    if (!node) {
+      // keys.json is still being read (first open only): keep the key for when it is there
+      if (this.loading && !this.closed) this.pending.push([e, cx]);
+      else this.finish();
+      return;
+    }
+    if (e.key === "backspace" && this.path.length) {
+      this.path.pop();
+      this.armList();
+      cx.notify();
+      return;
+    }
+    const ev = eventKey(e);
+    // Ctrl and alt must match; shift too, except for symbols ("?", "|") that shift themselves.
+    const sym = ev.key.length === 1 && ev.key.toLowerCase() === ev.key.toUpperCase();
+    const hit = node.entries.find((n) => n.key.key === ev.key && n.key.ctrl === ev.ctrl && n.key.alt === ev.alt && (sym || n.key.shift === ev.shift));
+    if (!hit) return void this.finish();
+    if (hit.layer) {
+      this.path.push(hit.layer);
+      this.armList();
+      cx.notify();
+      return;
+    }
+    const action = resolve(hit.action);
+    if (!action) {
+      this.finish();
+      notify({ title: `prefix: unknown action ${hit.action}`, body: `key ${hit.spec} in keys.json`, level: "warning", timeout: 4000 });
+      return;
+    }
+    this.do(action, cx);
   }
 
   // Runs one action of ACTIONS. The popup closes first (or in the command), then the command acts on what was
   // focused before the popup.
   do(hit, cx) {
+    this.done = true;
     const f = this.was;
     const overlay = props().overlay;
     const [name, extra] = hit;
@@ -210,10 +360,48 @@ export default class Prefix extends View {
     run(name, args);
   }
 
+  // Which-key style: a card with the path and the keys of the current layer in columns, each as `key  ➜  what`.
+  // A layer is in purple with a "+"; Backspace and Esc are hinted at the top right. The list waits a moment
+  // (LIST_DELAY) the first time.
   render() {
     const t = theme();
-    return h_flex().id("prefix").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
-      .px(12).py(6).rounded(8).border_1().border_color(t.border).bg(t.popover)
-      .text_size(12).text_color(t.dim).child("prefix…");
+    const root = !this.path.length;
+    const mono = settings().font_family;
+    const card = v_flex().id("prefix").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
+      .flex_none().px(14).py(10).gap(8).rounded(10).border_1().border_color(t.border).bg(t.popover).text_size(12.5).text_color(t.muted);
+    // The overlay (mod.json) is as wide as the window and invisible, pushed into the window's bottom right corner
+    // (its `at` is far outside, which the app clamps). The card sits in the bottom right corner of that, so it
+    // grows up and to the left. The strip has the height of the biggest card, so the corner is the same whatever
+    // the card holds (a popup is only as high as its content).
+    const corner = (el) => h_flex().w_full().h(STRIP_H).items_end().justify_end().pr(16).child(el);
+    const node = this.node;
+    // before the list shows: just the path, small ("prefix…", "prefix › Find…")
+    if (!node || !this.listShown) {
+      const here = ["prefix", ...this.path.map((n) => n.name)].join(" › ");
+      return corner(card.py(6).px(12).text_size(12).text_color(t.dim).child(`${here}…`));
+    }
+
+    const entries = [...node.entries].sort(byKey);
+    const cols = [];
+    for (let i = 0; i < entries.length; i += ROWS) cols.push(entries.slice(i, i + ROWS));
+    const group = tone(t, "purple") ?? t.accent;
+    const cell = (en) => h_flex().w(CELL).flex_none().gap(8).items_center()
+      .child(div().min_w(24).px(6).py(1).rounded(5).flex_none().flex().justify_center().bg(t.raised).text_color(t.accent).font_semibold()
+        .when(!!mono, (d) => d.font_family(mono)).child(label(en.spec)))
+      .child(div().flex_none().text_color(t.dim).child("➜"))
+      .child(div().flex_none().whitespace_nowrap().text_color(en.layer ? group : t.foreground).when(!!en.layer, (d) => d.font_semibold())
+        .child(en.layer ? `+${describe(en)}` : describe(en)));
+    const crumbs = ["prefix", ...this.path.map((n) => n.name)];
+    const title = h_flex().gap(6).items_center().text_size(12).font_semibold()
+      .children(crumbs.flatMap((c, i) => [
+        ...(i ? [div().text_color(t.dim).child("›")] : []),
+        div().text_color(i === crumbs.length - 1 ? group : t.dim).child(c),
+      ]));
+    const hint = h_flex().gap(14).text_size(11).text_color(t.dim)
+      .when(!root, (d) => d.child("⌫ back"))
+      .child("esc close");
+    return corner(card
+      .child(h_flex().items_center().justify_between().child(title).child(hint))
+      .child(h_flex().gap(14).items_start().children(cols.map((c) => v_flex().gap(4).children(c.map(cell))))));
   }
 }

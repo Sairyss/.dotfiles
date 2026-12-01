@@ -47,7 +47,7 @@ import { fieldLine } from "./shared-textbox.js";
 
 // ---------------------------------------------------------------------------------------------------------------
 // Templates: {} (the entry), {split:SEP:IDX} (IDX: N, -N, N..M, N.., ..M) and the operations after a `|`
-// ({split:\t:1|trim}). Anything else in braces (shell's ${VAR:-x}, awk programs, ...) is left alone.
+// ({split:\t:1|trim}, {strip_ansi|split:\\::1}). Anything else in braces (shell's ${VAR:-x}, awk programs, ...) is left alone.
 // ---------------------------------------------------------------------------------------------------------------
 const ANSI_RE = /\x1b\[[0-9;:?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
 const stripAnsi = (s) => s.replace(ANSI_RE, "");
@@ -58,7 +58,8 @@ const OPS = {
   lower: (s) => s.toLowerCase(),
   strip_ansi: stripAnsi,
 };
-const OP_SPLIT = new RegExp(`\\|(?=(?:${Object.keys(OPS).join("|")})(?:\\||$))`);
+// a stage of a `|` chain starts after a `|` that is followed by an operation or by `split:`
+const OP_SPLIT = new RegExp(`\\|(?=(?:${Object.keys(OPS).join("|")})(?:\\||$)|split:)`);
 
 // "\\:" is a colon (the separator is written between colons), "\\t" a tab
 const unescapeSep = (s) => s.replace(/\\(t|n|r|\\|:)/g, (_m, c) => ({ t: "\t", n: "\n", r: "\r", "\\": "\\", ":": ":" })[c]);
@@ -79,19 +80,19 @@ function pick(parts, idx, sep) {
 function expand(tpl, entry, { quote = true } = {}) {
   return tpl.replace(/\{([^{}]*)\}/g, (whole, inner, offset, str) => {
     if (str[offset - 1] === "$") return whole;
-    const [head, ...ops] = inner.split(OP_SPLIT);
-    let value;
-    if (head === "") value = entry;
-    else if (head.startsWith("split:")) {
-      const rest = head.slice(6);
-      const cut = rest.lastIndexOf(":");
-      if (cut < 0) return whole;
-      const sep = unescapeSep(rest.slice(0, cut));
-      value = pick(entry.split(sep), rest.slice(cut + 1), sep);
-    } else if (OPS[head] && !ops.length) {
-      value = OPS[head](entry);
-    } else return whole;
-    for (const op of ops) value = OPS[op](value);
+    // a chain of stages, each an operation or a split, in any order: {strip_ansi|split:\\::1|trim}
+    const [head, ...more] = inner.split(OP_SPLIT);
+    let value = entry;
+    for (const stage of head === "" ? more : [head, ...more]) {
+      if (stage.startsWith("split:")) {
+        const rest = stage.slice(6);
+        const cut = rest.lastIndexOf(":");
+        if (cut < 0) return whole;
+        const sep = unescapeSep(rest.slice(0, cut));
+        value = pick(value.split(sep), rest.slice(cut + 1), sep);
+      } else if (OPS[stage]) value = OPS[stage](value);
+      else return whole;
+    }
     return quote ? value.replaceAll("'", "'\\''") : value;
   });
 }
@@ -286,7 +287,7 @@ function skin(t) {
 }
 
 // ---- The mod ----
-const POPUP_H = 880, GAP = 10, ROW = 30, LINE = 17, MAX_ENTRIES = 100000, MAX_SHOWN = 2000, PREVIEW_LINES = 600;
+const POPUP_H = 880, GAP = 10, ROW = 30, PREVIEW_FONT = 13, LINE = 17, MAX_ENTRIES = 100000, MAX_SHOWN = 2000, PREVIEW_LINES = 600;
 const NAV = { up: -1, down: 1, "ctrl-p": -1, "ctrl-n": 1, "ctrl-k": -1, "ctrl-j": 1, pageup: -10, pagedown: 10 };
 
 // Everything a channel runs (source, preview, actions) knows it runs for the app: its scripts then talk to the app's
@@ -906,7 +907,7 @@ export default class Tv extends View {
           .children(lines[i].map((s) => div().flex_none().text_color(this.color(t, s.fg, t.foreground)).when(!!s.bg, (x) => x.bg(this.color(t, s.bg))).when(s.bold, (x) => x.font_bold()).when(s.dim, (x) => x.opacity(0.6)).child(s.text)))));
     return (portrait ? v_flex().w_full() : v_flex().w(`${pct}%`)).h(height).flex_none().min_w(0).rounded(9).border_1().border_color(t.border).bg(t.background).overflow_hidden()
       .when(!!header, (d) => d.child(h_flex().h(HEAD).flex_none().px(14).items_center().text_size(11.5).font_semibold().text_color(t.muted).truncate().border_b(1).border_color(t.border).child(header)))
-      .child(div().w_full().when(!!mono, (d) => d.font_family(mono)).text_size(12).child(body));
+      .child(div().w_full().when(!!mono, (d) => d.font_family(mono)).text_size(PREVIEW_FONT).child(body));
   }
 
   chip(t, label, key, hint, onClick) {

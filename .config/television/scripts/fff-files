@@ -8,7 +8,7 @@
 # `search` is fff's own ranking of a query (herdr-app's tv mod calls it on every keystroke, see the channel's
 # live_command). `open` hands the file to herdr-run --edit like project-files.
 # `preview`: a file changed in git (its status is the 3rd column) shows its diff against HEAD, a new one as all
-# added, through $FFF_PREVIEW_PAGER (default: the flags lazygit uses for delta, see lazygit/config.yml; plain
+# added, through $FFF_PREVIEW_PAGER (default: the flags lazygit uses for delta, see lazygit/config.yml, plus bat's theme; plain
 # `git diff` colours without delta); any other file is shown by bat.
 # `stage` toggles staging (git add, or unstage when the status says it is staged). `copy` puts the path on the
 # clipboard. `paste` types the path into the terminal that was focused before the picker opened ($HERDR_APP_RUN_FROM,
@@ -28,8 +28,17 @@ find_files() { python3 -I "$cfg/scripts/fff-search" "$@"; }
 diff_preview() {
   local file=$1 status=$2 dir
   dir=$(dirname -- "$file")
+  # delta reads only $BAT_THEME, not bat's config file, and the app runs this without the shell's environment:
+  # take the theme from the same place as bat (the environment, else `--theme` in bat's config file)
+  local theme=${BAT_THEME:-} cfgfile
+  if [[ -z $theme ]] && command -v bat >/dev/null 2>&1; then
+    cfgfile=$(bat --config-file 2>/dev/null || true)
+    [[ -f $cfgfile ]] && theme=$(sed -n 's/^--theme[= ]*"\{0,1\}\([^"]*\)"\{0,1\}[[:space:]]*$/\1/p' "$cfgfile" | tail -1 | sed 's/[[:space:]]*$//')
+  fi
   local pager=${FFF_PREVIEW_PAGER:-delta --dark --paging=never --line-numbers --hunk-header-style=omit}
   command -v "${pager%% *}" >/dev/null 2>&1 || pager=cat
+  # through the environment, not a flag: a theme name may have spaces (the pager string is split into words)
+  [[ -z $theme ]] || export BAT_THEME=$theme
   case $status in
     ''|clean|ignored) return 1 ;;
     untracked|staged_new|*new*) git -C "$dir" diff --no-index --color=always -- /dev/null "$file" | $pager || true ;;

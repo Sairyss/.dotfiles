@@ -1,0 +1,3 @@
+# bat's own theme setting; delta and the television previews read it too (BAT_THEME in the environment overrides it)
+# The theme file is themes/tokyonight_moon.tmTheme (run `bat cache --build` after adding one).
+--theme="tokyonight_moon"

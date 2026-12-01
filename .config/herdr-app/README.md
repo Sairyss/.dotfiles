@@ -107,6 +107,21 @@ to the mod as that command. The mod's code says what each action does. Some
 mods still handle part of their keys themselves. How a mod reads them:
 `lib/README.md`.
 
+The prefix mod is the exception: only `ctrl-g` is in `mod:prefix`, and the keys
+after it are a tree in the `mod:prefix-tree` section, because a key bound in the
+app arrives as a command without the layer it was pressed in. An entry is
+`"key": "prefix.<action>"` (`prefix.tv:<channel>` opens that television
+channel) or `"key": { "_name": "Find", ... }`, a layer that waits for the next
+key and lists its keys (nesting works). Backspace goes one layer up, Esc
+cancels. The popup looks like neovim's which-key, in the bottom right
+corner (`mods/prefix/mod.json` puts its `at` far outside the window, which the
+app clamps to the corner, as `auto-title` does), growing up and to the left:
+the path, then the keys of the layer in columns (`key ➜ what`, layers in
+purple with a `+`). The list appears only after a short pause without a key
+press (`LIST_DELAY` in `mods/prefix/main.js`), in a layer too, so a quick
+`prefix` `f` `f` doesn't flash it; until then a small `prefix › Find…` shows.
+Once a list has shown, the next layers show theirs at once, like which-key.
+
 ## herdr-run in the app
 
 `herdr-run` (from `~/.config/herdr/local-plugins/herdr-task-runner`) hands over

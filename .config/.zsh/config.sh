@@ -7,7 +7,7 @@ antidote load
 export EDITOR=nvim
 export VISUAL=nvim
 
-export BAT_THEME="TwoDark"
+# bat theme: --theme in bat/config (not BAT_THEME: the herdr app and the television previews run without this file)
 
 # herdr-task-runner plugin: `herdr-run`, `herdr-run-hold` on PATH (see the file for details)
 # (HERDR_TASK_RUNNER_DIR overrides where the plugin is; nothing happens when it isn't there)

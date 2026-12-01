@@ -69,7 +69,9 @@
     "cmd-alt-t": "mod.open:auto-title"
   },
   "mod:prefix": {
-    "ctrl-g": "prefix.fff",
+    "ctrl-g": "prefix.fff"
+  },
+  "mod:prefix-tree": {
     "|": "prefix.split-right",
     "-": "prefix.split-down",
     "z": "prefix.zoom",
@@ -88,17 +90,39 @@
     "shift-n": "prefix.space-new",
     "shift-w": "prefix.space-rename",
     "b": "prefix.sidebar-toggle",
-    "g": "prefix.picker",
     "shift-s": "prefix.settings",
     "?": "prefix.help",
-    "f": "prefix.yazi",
     "n": "prefix.nvim",
     "i": "prefix.claude",
     "m": "prefix.btop",
     "l": "prefix.lazygit",
     "t": "prefix.tv",
-    "s": "prefix.tv-zoxide",
-    "shift-g": "prefix.send-prefix"
+    "s": {
+      "_name": "Search",
+      "s": "prefix.tv:herdr-zoxide",
+      "g": "prefix.tv:text",
+      "t": "prefix.tv:todo-comments",
+      "m": "prefix.tv:man-pages",
+      "h": "prefix.tv:tldr",
+      "c": "prefix.tv:zsh-history",
+      "e": "prefix.tv:dotenv"
+    },
+    "f": {
+      "_name": "Find",
+      "f": "prefix.tv:fff-files",
+      "g": "prefix.tv:git-files",
+      "r": "prefix.tv:recent-files",
+      "p": "prefix.tv:project-files",
+      "d": "prefix.tv:dirs",
+      "c": "prefix.tv:dotfiles",
+      "y": "prefix.yazi"
+    },
+    "g": {
+      "_name": "Git",
+      "g": "prefix.lazygit"
+    },
+    "/": "prefix.tv:text",
+    "d": "prefix.tv:herdr-zoxide"
   },
   "mod:tv": {
     "ctrl-g": "terminal"
