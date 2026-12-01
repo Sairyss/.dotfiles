@@ -3,13 +3,17 @@
 -- `@path/to/file.lua#L10-12` and reads the lines itself; the panel shows the code from here, highlighted.
 -- Loaded by config/options.lua inside the app only. Keys (not part of claudecode.nvim, they share its <leader>a):
 --   <leader>ac  comment on the selected lines (or the cursor's line)      <leader>ao  show / hide the panel
+--   <leader>as  the same, but the comment is pasted straight into an agent's prompt (not submitted), without the
+--               panel: the agent in this terminal's tab, else the only one in its space, else the one you pick.
+--               Not kept anywhere when it fails.
 -- The panel also calls `open(path, line)` through nvim's socket (plugins/herdr/server.lua) to go to a comment's file.
 --
 -- The hand-over is a file: `<app home>/data/review-inbox/<id>.json`, written whole and renamed into place, then
 -- the app is told with `herdr-app do review.inbox` (the panel is shown first, so it can take it). The panel
 -- reads the folder when it starts too, so nothing is lost while it is hidden.
 --   { id, at, ref, path, start, end, text, lang, comment, terminal, cwd, branch, program }
--- Works on this computer only (HC_TERMINAL_ID). Needs herdr-app on PATH ($HERDR_APP overrides).
+-- Works on this computer only (HC_TERMINAL_ID). Needs herdr-app and hc on PATH ($HERDR_APP, $HC_BIN override);
+-- <leader>as also needs python3 ($HERDR_PYTHON overrides) for the review mod's paste.py.
 local M = {}
 
 local function app_home()
@@ -22,6 +26,18 @@ end
 
 local function app_bin()
   return (vim.env.HERDR_APP or "") ~= "" and vim.env.HERDR_APP or "herdr-app"
+end
+
+local function hc_bin()
+  return (vim.env.HC_BIN or "") ~= "" and vim.env.HC_BIN or "hc"
+end
+
+local function python_bin()
+  return (vim.env.HERDR_PYTHON or "") ~= "" and vim.env.HERDR_PYTHON or "python3"
+end
+
+local function paste_script()
+  return app_home() .. "/mods/review/paste.py"
 end
 
 local function warn(msg)
@@ -105,9 +121,156 @@ local function deliver(item)
   end)
 end
 
--- A small floating markdown window for the comment: Enter is a new line, <C-s> adds it, <Esc> in normal mode (or q)
--- cancels. `done(text)` gets the trimmed text, only when there is some.
-local function prompt(title, done)
+-- Runs hc and gives `done` its decoded JSON (nil when it failed). Never blocks nvim.
+local function hc_json(args, done)
+  local ok = pcall(vim.system, vim.list_extend({ hc_bin() }, vim.list_extend(args, { "--json" })), { text = true, timeout = 5000 }, function(obj)
+    vim.schedule(function()
+      local decoded, data = false, nil
+      if obj.code == 0 then
+        decoded, data = pcall(vim.json.decode, obj.stdout)
+      end
+      done(decoded and data or nil)
+    end)
+  end)
+  if not ok then
+    done(nil)
+  end
+end
+
+-- The agent for a direct paste, never this terminal (a claude inside this neovim reports as this terminal):
+--   an agent in this terminal's tab (one that is not blocked first), else the only agent in its space, else the one
+--   you pick from the space's agents (vim.ui.select).
+-- `done(agent, cancelled)` gets an `hc ls` entry, or nil (`cancelled` when you closed the picker).
+local function find_agent(self, done)
+  local function agents_in(list)
+    local out = {}
+    for _, t in ipairs(type(list) == "table" and type(list.terminals) == "table" and list.terminals or {}) do
+      if t.address ~= self and type(t.status) == "string" and t.state == "live" then
+        table.insert(out, t)
+      end
+    end
+    return out
+  end
+  local function label(key, me)
+    local v = type(me) == "table" and type(me.labels) == "table" and me.labels[key]
+    return type(v) == "string" and v ~= "" and (key .. "=" .. v) or nil
+  end
+  hc_json({ "get", self }, function(me)
+    local tab, space = label("herdr.tab", me), label("herdr.space", me)
+    local function in_space()
+      if not space then
+        return done(nil)
+      end
+      hc_json({ "ls", "--label", space }, function(list)
+        local all = agents_in(list)
+        if #all <= 1 then
+          return done(all[1])
+        end
+        vim.ui.select(all, {
+          prompt = "Paste into which agent?",
+          format_item = function(t)
+            return (t.where or t.address) .. "  (" .. t.status .. ")"
+          end,
+        }, function(choice)
+          done(choice, choice == nil)
+        end)
+      end)
+    end
+    if not tab then
+      return in_space()
+    end
+    hc_json({ "ls", "--label", tab }, function(list)
+      local here = agents_in(list)
+      for _, t in ipairs(here) do
+        if t.status ~= "blocked" then
+          return done(t)
+        end
+      end
+      if here[1] then
+        return done(here[1])
+      end
+      in_space()
+    end)
+  end)
+end
+
+-- The message for one comment: the reference, then the comment quoted (`> ` on every line). Nothing else.
+local function direct_message(item)
+  local out = { item.ref }
+  for _, line in ipairs(vim.split(item.comment, "\n", { plain = true })) do
+    table.insert(out, "> " .. line)
+  end
+  -- control characters other than newline and tab are dropped (ESC would end the paste)
+  return (table.concat(out, "\n"):gsub("[%z\1-\8\11-\31\127]", ""))
+end
+
+-- Pastes one comment into an agent's prompt, without pressing Enter: you read it, edit it and submit it there.
+-- The review mod's paste.py does the paste (a bracketed paste through `hc attach`); the text goes to it through a
+-- file in the app's data folder, which it deletes. Then the agent's pane gets the keyboard, as the panel's paste does.
+-- What paste.py's exit codes mean (it prints nothing for them; a crash prints a traceback, whose last line is kept).
+local PASTE_EXIT = {
+  [1] = "the agent's terminal did not take the paste (it did not answer in time)",
+  [2] = "the comment's text could not be handed over",
+  [3] = "the agent is on another machine",
+}
+
+-- Why <leader>as can't paste on this machine (checked before you write the comment), or nil.
+local function paste_missing()
+  if vim.fn.executable(hc_bin()) ~= 1 then
+    return "hc not found (set $HC_BIN)"
+  end
+  if vim.fn.executable(python_bin()) ~= 1 then
+    return python_bin() .. " not found (set $HERDR_PYTHON)"
+  end
+  if vim.fn.filereadable(paste_script()) ~= 1 then
+    return paste_script() .. " not found"
+  end
+end
+
+local function paste_direct(item)
+  local script = paste_script()
+  find_agent(item.terminal, function(agent, cancelled)
+    if not agent then
+      return not cancelled and warn("Review: no agent in this tab or space; nothing was pasted")
+    end
+    local name = agent.where or agent.address
+    if agent.status == "blocked" then
+      return warn("Review: " .. name .. " needs an answer first; nothing was pasted")
+    end
+    if agent.address:find("/", 1, true) then
+      return warn("Review: " .. name .. " is on another machine; pasting works on this computer only")
+    end
+    local dir = app_home() .. "/data"
+    vim.fn.mkdir(dir, "p")
+    local file = dir .. "/review-paste-" .. item.id .. ".txt"
+    local fh = io.open(file, "w")
+    if not fh then
+      return warn("Review: cannot write " .. file)
+    end
+    fh:write(direct_message(item))
+    fh:close()
+    local ok = pcall(vim.system, { python_bin(), "-I", script, agent.address, file, hc_bin() }, { text = true, timeout = 20000 }, function(obj)
+      vim.schedule(function()
+        os.remove(file) -- paste.py deletes it; not when it never got that far
+        if obj.code ~= 0 then
+          local lines = vim.split(vim.trim(obj.stderr or ""), "\n", { plain = true })
+          local why = obj.signal ~= 0 and "it took too long" or PASTE_EXIT[obj.code] or lines[#lines]
+          return warn("Review: not pasted into " .. name .. ": " .. ((why or "") ~= "" and why or ("exit " .. obj.code)):sub(1, 200))
+        end
+        vim.notify("Pasted into " .. name .. ": " .. item.ref, vim.log.levels.INFO, { title = "Review" })
+        app_do({ { "pane.focus", "--terminal", agent.address } }, function() end)
+      end)
+    end)
+    if not ok then
+      os.remove(file)
+      warn("Review: cannot run " .. python_bin() .. "; nothing was pasted")
+    end
+  end)
+end
+
+-- A small floating markdown window for the comment: Enter is a new line, <C-s> adds (or pastes) it, <Esc> in normal
+-- mode (or q) cancels. `done(text)` gets the trimmed text, only when there is some.
+local function prompt(title, action, done)
   local buf = vim.api.nvim_create_buf(false, true)
   vim.bo[buf].filetype = "markdown"
   vim.bo[buf].bufhidden = "wipe"
@@ -123,7 +286,7 @@ local function prompt(title, done)
     border = "rounded",
     title = " " .. title .. " ",
     title_pos = "left",
-    footer = " <C-s> add · <Esc> cancel ",
+    footer = " <C-s> " .. action .. " · <Esc> cancel ",
     footer_pos = "right",
   })
   vim.wo[win].wrap = true
@@ -166,14 +329,20 @@ local function prompt(title, done)
   vim.cmd("startinsert")
 end
 
--- Asks for a comment on the selected lines (or the cursor's line) and adds it to the review.
-function M.comment()
+-- Asks for a comment on the selected lines (or the cursor's line) and adds it to the review; `send`: pastes it into the
+-- agent's prompt at once instead (not submitted).
+function M.comment(send)
+  send = send == true
   local terminal = vim.env.HC_TERMINAL_ID
   if not terminal or terminal == "" then
     return warn("Review needs the herdr app: this neovim is not running in one")
   end
   if vim.fn.executable(app_bin()) ~= 1 then
     return warn("Review: herdr-app not found (set $HERDR_APP)")
+  end
+  local missing = send and paste_missing()
+  if missing then
+    return warn("Review: " .. missing)
   end
   local buf = vim.api.nvim_get_current_buf()
   local abs = vim.api.nvim_buf_get_name(buf)
@@ -188,8 +357,8 @@ function M.comment()
   local path = vim.fn.fnamemodify(abs, ":.")
   local ref = "@" .. path .. "#L" .. first .. (last > first and ("-" .. last) or "")
 
-  prompt("Review " .. ref, function(comment)
-    deliver({
+  prompt((send and "Paste " or "Review ") .. ref, send and "paste" or "add", function(comment)
+    (send and paste_direct or deliver)({
       id = string.format("%x%x%x", os.time(), vim.uv.hrtime() % 0xffffff, vim.fn.getpid() % 0xfff),
       at = os.time() * 1000,
       ref = ref,
@@ -241,7 +410,12 @@ function M.toggle()
   end)
 end
 
-vim.keymap.set({ "n", "x" }, "<leader>ac", M.comment, { desc = "Comment for review (herdr app)" })
+vim.keymap.set({ "n", "x" }, "<leader>ac", function()
+  M.comment(false)
+end, { desc = "Comment for review (herdr app)" })
+vim.keymap.set({ "n", "x" }, "<leader>as", function()
+  M.comment(true)
+end, { desc = "Comment pasted into the agent (herdr app)" })
 vim.keymap.set("n", "<leader>ao", M.toggle, { desc = "Toggle review panel (herdr app)" })
 
 return M
