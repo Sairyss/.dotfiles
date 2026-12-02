@@ -2,8 +2,8 @@
 // agents block must use this one). Added: under an agent, the sub-agents and background commands
 // its program reports on the terminal (`records` of `hc get`, one per Claude Code Task sub-agent or
 // background Bash command) are listed like hc-started sub-agents; rows are tighter. Key commands
-// (keys.json): agents-tree.waiting jumps to the latest agent or job waiting for you, .left / .right
-// go to the next pane, or the next tab from the edge pane.
+// (keys.json): agents-tree.waiting jumps to the latest agent or job waiting for you (else a working one), .left /
+// .right go to the next pane, or the next tab from the edge pane.
 // Agents in grouped or priority views; parents take their most urgent sub-agent's place.
 
 import { View, div, image, svg } from "gpui-kit";
@@ -143,17 +143,33 @@ export default class Agents extends View {
   // The most recent agent that is done or blocked, or job that finished or failed, other than the focused
   // terminal. Each press takes one not visited yet, newest first, so a blocked agent (which stays blocked
   // when looked at) doesn't bring you back and forth between two; when all were visited it starts over.
+  // With nothing waiting, the same goes for the agents and jobs that are working (newest start first), so the
+  // key always has somewhere to go; waiting ones always come first. Within each, the focused space's come before
+  // other spaces'.
   jumpWaiting() {
-    const here = focused()?.terminal;
-    const found = [];
-    for (const a of agents()) {
-      if ((a.status === "blocked" || a.status === "done") && a.address !== here) found.push({ key: a.address, at: this.since(a), seq: a.seq, pane: a.pane });
-    }
-    for (const j of listJobs()) {
-      if (j.state === "working" || j.hidden || j.address === here) continue;
-      found.push({ key: j.address, at: (j.end ?? 0) * 1000, seq: 0, terminal: j.address, space: j.space, tab: j.tab });
-    }
-    found.sort((x, y) => y.at - x.at || y.seq - x.seq);
+    const f = focused(), here = f?.terminal, space = f?.space;
+    const collect = (waiting) => {
+      const found = [];
+      for (const a of agents()) {
+        const on = waiting ? a.status === "blocked" || a.status === "done" : a.status === "working";
+        if (on && a.address !== here) {
+          found.push({
+            key: a.address, at: this.since(a), seq: a.seq, pane: a.pane, space: a.space, local: !!space && a.space === space,
+          });
+        }
+      }
+      for (const j of listJobs()) {
+        if ((j.state === "working") === waiting || j.hidden || j.address === here) continue;
+        const at = (waiting ? j.end ?? 0 : j.start ?? 0) * 1000;
+        found.push({
+          key: j.address, at, seq: 0, terminal: j.address, space: j.space, tab: j.tab, local: !!space && j.space === space,
+        });
+      }
+      // The focused space's own ones first, then the rest, each newest first.
+      return found.sort((x, y) => y.local - x.local || y.at - x.at || y.seq - x.seq);
+    };
+    let found = collect(true);
+    if (!found.length) found = collect(false);
     this.visited ??= new Set();
     let latest = found.find((f) => !this.visited.has(f.key));
     if (!latest && found.length) { this.visited.clear(); latest = found[0]; }

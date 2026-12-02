@@ -21,6 +21,12 @@
 #              terminal, after a line `cd -- DIR` when --cwd DIR is given and the terminal is elsewhere; a new tab
 #              opens in DIR and runs it there. Without a command it only goes there. With --from a terminal of another
 #              space, that space is the one: its terminal first, and it goes on screen
+#   --shell    go to the next shell-like terminal of the focused space after the focused one (the first when none is
+#              focused or it is the last), wrapping around; no command. That is a plain shell you opened yourself
+#              (busy or not: a command or program typed into it counts), or a tab this script opened for a job
+#              (`herdr-run --job`, a tv channel's script). Not a tab this script opened for an interactive program
+#              (nvim, btop, claude: JOBS_IGNORE below): those have keys of their own.
+#              With none of these, a new tab; with only the focused one, it stays
 #   --here     run in this very terminal (e.g. in a popup)
 #   --job      shortcut: --tab --linger default (HERDR_RUN_LINGER, else 1m)
 #   --background, --bg  start it without taking you there (no focus change). Not with --here/--split
@@ -97,6 +103,7 @@ while (($#)); do
     --work-dir) (($# > 1)) || fail "--work-dir needs a directory" 2; set_mode workdir --work-dir; workdir=$2; shift ;;
     --here) set_mode here --here ;;
     --idle) set_mode idle --idle ;;
+    --shell) set_mode shell --shell ;;
     --background|--bg) bg=1 ;;
     --from) (($# > 1)) || fail "--from needs a terminal" 2; from=$2; shift ;;
     --cwd) (($# > 1)) || fail "--cwd needs a directory" 2; opt_cwd=$2; shift ;;
@@ -121,6 +128,7 @@ done
 
 cmd="${cmd_args[*]:-}"
 [[ -z $bg || ( $mode != here && $mode != split ) ]] || fail "--background conflicts with $mode_flag" 2
+[[ $mode != shell || -z $cmd ]] || fail "--shell takes no command" 2
 [[ -z $track_dir || $mode == workdir ]] || fail "--track-dir only works with --work-dir (got ${mode_flag:-no mode flag})" 2
 [[ -z $opt_cwd || $mode != workdir ]] || fail "--cwd conflicts with --work-dir" 2
 if [[ -n $edit_file ]]; then
@@ -139,7 +147,7 @@ if [[ -n $edit_file ]]; then
   fi
   mode=tab reuse=
 fi
-[[ -n $cmd || $mode == workdir || $mode == workspace || $mode == idle ]] || fail "no command given (see --help)" 2
+[[ -n $cmd || $mode =~ ^(workdir|workspace|idle|shell)$ ]] || fail "no command given (see --help)" 2
 [[ -z $edit_line || -n $edit_file ]] || fail "--line only works with --edit" 2
 [[ $linger != default || ${HERDR_RUN_LINGER:-1m} =~ ^[0-9]+[smhd]?$ ]] ||
   fail "bad linger duration: $HERDR_RUN_LINGER (check HERDR_RUN_LINGER)" 2
@@ -289,7 +297,16 @@ def fg(addr):
         g = json.loads(out)
         # job.state=working is set by zsh/jobs.zsh and the new-tab wrapper (the jobs mod shows it): a command is
         # running even if the foreground process looks like the shell (a function, a builtin, a gap between processes)
-        return {**(g.get("foreground") or {}), "job": (g.get("labels") or {}).get("job.state") == "working"}
+        # argv is what the terminal was started with: just the shell for one you opened (kind 1), a `zsh -ic ...
+        # wrapper herdr-app-run <command> ...` for a tab herdr-app-run opened (kind 2). It stays so while a program
+        # runs in it, unlike the foreground process
+        argv = g.get("argv") or []
+        kind = 1 if len(argv) == 1 and argv[0].rsplit("/", 1)[-1] in SHELLS else 0
+        k = argv.index("herdr-app-run") if "herdr-app-run" in argv else -1
+        if 0 <= k < len(argv) - 1 and argv[k + 1].strip():
+            kind = 2
+        job = (g.get("labels") or {}).get("job.state") == "working"
+        return {**(g.get("foreground") or {}), "kind": kind, "job": job}
     except Exception:
         return {}
 SHELLS = {"sh", "bash", "zsh", "fish", "dash", "ksh", "nu", "xonsh"}
@@ -309,7 +326,7 @@ with ThreadPoolExecutor(8) as ex:
             name = av[k + 1] if 0 <= k < len(av) - 1 and av[k + 1].strip() else name + "-c"
         elif name in SHELLS and info[a].get("agent") not in SHELLS | {None}:  # hc ls knows an agent the process list doesn'"'"'t
             name = info[a]["agent"]
-        info[a] = {**info[a], "agent": name, "cwd": f.get("cwd") or info[a].get("cwd")}
+        info[a] = {**info[a], "agent": name, "kind": f.get("kind", 0), "cwd": f.get("cwd") or info[a].get("cwd")}
 fp = st.get("focused_pane")
 for s in tree["spaces"]:
     for tab in s["tabs"]:
@@ -317,13 +334,14 @@ for s in tree["spaces"]:
             i = info.get(t["terminal"], {})
             print("\t".join([t["terminal"], i.get("agent") or t.get("app") or "-", i.get("cwd") or "-", s["id"], tab["id"],
                              t.get("pane") or "-", "1" if t.get("pane") and t.get("pane") == fp else "0",
-                             "1" if s.get("machine") or "/" in t["terminal"] else "0"]))
+                             "1" if s.get("machine") or "/" in t["terminal"] else "0", str(i.get("kind", 0))]))
 '
 rows=$(python3 -I -c "$PY" "$app_status" "$("$app" ls)" "$("$hc" ls --json)" "$hc")
-T_ID=() T_PROG=() T_CWD=() T_SPACE=() T_TAB=() T_PANE=() T_REMOTE=() fi=-1 app_fi=-1
-while IFS=$'\t' read -r id prog cwd space tab pane foc remote; do
+T_ID=() T_PROG=() T_CWD=() T_SPACE=() T_TAB=() T_PANE=() T_REMOTE=() T_KIND=() fi=-1 app_fi=-1
+while IFS=$'\t' read -r id prog cwd space tab pane foc remote kind; do
   [[ -n $id ]] || continue
-  T_ID+=("$id") T_PROG+=("$prog") T_CWD+=("$cwd") T_SPACE+=("$space") T_TAB+=("$tab") T_PANE+=("$pane") T_REMOTE+=("$remote")
+  T_ID+=("$id") T_PROG+=("$prog") T_CWD+=("$cwd") T_SPACE+=("$space") T_TAB+=("$tab") T_PANE+=("$pane")
+  T_REMOTE+=("$remote") T_KIND+=("$kind")
   [[ $foc == 1 ]] && fi=$((${#T_ID[@]} - 1)) app_fi=$fi
 done <<<"$rows"
 
@@ -569,6 +587,24 @@ case ${mode:-default} in
         printf -v pre 'cd -- %q' "$opt_cwd"
       fi
       type_into "$i"
+      exit 0
+    done
+    new_tab "$f_space" "${opt_cwd:-$f_cwd}"
+    ;;
+  shell)
+    # the terminals of the space in the order the app lists them, starting after the focused one (all of them, the
+    # first included, when none is focused). A remote one's startup argv is known too, so it counts like a local one
+    n=${#T_ID[@]}
+    for ((k = 1; k <= n; k++)); do
+      i=$(((fi + k + n) % n))
+      [[ ${T_SPACE[i]} == "$f_space" ]] || continue
+      case ${T_KIND[i]} in
+        1) ;;
+        2) [[ " ${HERDR_APP_JOBS_IGNORE:-$JOBS_IGNORE} " != *" $(label_of "${T_PROG[i]}") "* ]] || continue ;;
+        *) continue ;;
+      esac
+      # the focused one comes last (k == n): with no other candidate it just stays
+      ((i == app_fi)) || [[ -n $bg ]] || go_to "$i"
       exit 0
     done
     new_tab "$f_space" "${opt_cwd:-$f_cwd}"

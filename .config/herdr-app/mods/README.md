@@ -50,10 +50,13 @@ panel copy when that is shown, or to both copies; it runs once either way.
 ## Jump to what is waiting
 
 `prefix h` (`prefix.waiting` in `keys.json`, which runs
-`agents-tree.waiting`, handled by `mods/agents-tree/`) goes to the most recent
-agent that is done or needs input, or job that finished or failed. The
+`agents-tree.waiting`, handled by `mods/agents-tree/`) goes to the newest agent
+that is done or needs input, or job that finished or failed. The
 focused terminal is skipped. Each press takes one it has not gone to yet,
-newest first, and starts over when all were visited. It only works with a
+newest first, and starts over when all were visited. Ones in the focused space
+come before those in other spaces (each group newest first). When nothing is
+waiting it goes the same way through the agents and jobs that are working
+(newest start first); waiting ones always come first. It only works with a
 layout that uses the `agents-tree` mod (ours, not the shipped ones).
 
 ## Neovim panel

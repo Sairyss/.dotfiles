@@ -80,8 +80,8 @@ const ACTIONS = {
   waiting: ["agents-tree.waiting"],
   // tabs, spaces, app
   "tab-new": ["tab.new"],
-  // the first idle terminal of the space (a new tab when every one is busy)
-  "terminal-idle": ["run", { name: "idle", argv: [], flags: ["--idle"] }],
+  // the next plain-shell terminal of the space, busy or not (a program tab has a key of its own)
+  "terminal-shell": ["run", { name: "shell", argv: [], flags: ["--shell"] }],
   "tab-close": ["tab.close", (f) => ({ id: f.tab })],
   "tab-rename": ["tab.rename", (f) => ({ id: f.tab })],
   "space-new": ["space.new"],

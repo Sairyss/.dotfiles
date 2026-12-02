@@ -8,7 +8,8 @@
 // the repo its first terminal is in (a folder icon on master/main, else the branch with a git
 // icon), then what runs there, then ~changed +untracked and ahead/behind on the right. A space,
 // tab or pane shows its agents' state as a dot (blocked, done) and a spinner while an agent or a job
-// (lib/jobs.js) works there. Click to switch, right-click for its menu, drag to reorder.
+// (lib/jobs.js) works there. A space whose tabs aren't listed sums up its tabs, panes and jobs in one mark:
+// spinner, else blocked (a failed job counts), else done. Click to switch, right-click for its menu, drag to reorder.
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
@@ -17,7 +18,7 @@ import { panelTheme as theme } from "./shared-theme.js";
 import { isNarrow, collapsiblePanel } from "./shared-sidebar.js";
 import { baseName as base, spaceFolder as place } from "./shared-util.js";
 import { PANEL_HEAD as HEAD, LIST_ROW, LIST_SUB_ROW, LIST_GAP, ROW_RADIUS } from "./shared-theme.js";
-import { listJobs } from "./shared-jobs.js";
+import { listJobs, jobStatusBy, topStatus } from "./shared-jobs.js";
 
 
 // The sidebar's rail goes by its width, not a flag: dragging its edge narrows it too.
@@ -112,16 +113,18 @@ function programIcon(p, size, color) {
 // text; any other pane falls back to its program's name (as a tab does).
 const paneLabel = (p) => p.name || liveTitle(p) || (p.program?.agent ? "" : p.terminal ? (p.program?.name ?? "Terminal") : (p.mod ?? p.title));
 
-// Spaces and tabs with a running job: the jobs the jobs mod lists as working (lib/jobs.js; labels set by
-// zsh/jobs.zsh, herdr-app-run and claude/jobs.mjs).
-function runningJobs() {
-  const spaceIds = new Set(), tabIds = new Set();
-  for (const j of listJobs()) {
-    if (j.state !== "working") continue;
-    if (j.space) spaceIds.add(j.space);
-    if (j.tab) tabIds.add(j.tab);
-  }
-  return { spaceIds, tabIds };
+// What the jobs mod lists, as one status per space and per tab (lib/jobs.js; labels set by zsh/jobs.zsh,
+// herdr-app-run and claude/jobs.mjs).
+const jobStatuses = () => { const list = listJobs(); return { space: jobStatusBy("space", list), tab: jobStatusBy("tab", list) }; };
+
+// One status for a whole space, from its agents (own, tabs', panes') and jobs.
+function spaceStatus(w, panes, jobs) {
+  const tabIds = new Set((w.tabs ?? []).map((tab) => tab.id));
+  return topStatus([
+    w.status, jobs.space.get(w.id) ?? null,
+    ...(w.tabs ?? []).map((tab) => tab.status),
+    ...panes.filter((p) => tabIds.has(p.tab)).map((p) => p.status),
+  ]);
 }
 const spinner = (t) => svg("mods/workspace-chrome/spinner.svg").size(11).mx(1).flex_none().text_color(t.working).spin(900);
 
@@ -150,7 +153,7 @@ export default class Spaces extends View {
     this.scroll = ScrollHandle.new(); // the list's position: the active space is brought into view through it
     this.activeAt = -1; // the active space's place among the list's children (headers and rows), -1 when not drawn
     this.machines = [];
-    this.jobs = { spaceIds: new Set(), tabIds: new Set() }; // read once per render
+    this.jobs = { space: new Map(), tab: new Map() }; // read once per render
     try { this.unlisted = new Set(JSON.parse(localStorage.getItem("spaces.tabs.folded") ?? "[]")); } catch { this.unlisted = new Set(); }
     try {
       this.reconnecting = JSON.parse(localStorage.getItem("machines.reconnecting") ?? "{}");
@@ -622,7 +625,7 @@ export default class Spaces extends View {
         .child(h_flex().flex_none().child(this.guide(lastTab ? "└" : "├", 0, t)))
         .when(Boolean(tabIcon), (el) => el.child(tabIcon))
         .child(this.tabName(tabLabel(tab, lead)))
-        .when(tab.status === "working" || this.jobs.tabIds.has(tab.id), (el) => el.child(spinner(t)))
+        .when(tab.status === "working" || this.jobs.tab.get(tab.id) === "working", (el) => el.child(spinner(t)))
         .when(tab.status === "blocked" || tab.status === "done", (el) => el.child(div().flex_none().text_size(9).text_color(tone(t, tab.status)).child("\u25cf"))));
       kids.forEach((p, pi) => {
         const on = here && p.focused;
@@ -660,7 +663,10 @@ export default class Spaces extends View {
     const running = this.running(w, t);
     const counts = g ? this.gitCounts(g, t) : null;
     const tail = g ? this.gitTail(g, tree, w.name, t, (w.tabs ?? []).length < 2) : null;
-    const hasFixed = Boolean(counts) || this.listable(w) || w.status === "working" || this.jobs.spaceIds.has(w.id);
+    // With the tree shown each tab and pane carries its own mark; folded (or lone), the space row sums them up.
+    const shown = this.treeShown(w);
+    const sum = shown ? (w.status === "working" || this.jobs.space.get(w.id) === "working" ? "working" : null) : spaceStatus(w, this.snapshot ?? [], this.jobs);
+    const hasFixed = Boolean(counts) || this.listable(w) || Boolean(sum);
     const fill = color.startsWith("#") ? color : t[color];
     return v_flex()
       .relative()
@@ -733,7 +739,8 @@ export default class Spaces extends View {
               cx.notify();
             })
             .child(String((w.tabs ?? []).length > 1 ? w.tabs.length : (this.snapshot ?? []).filter((p) => p.tab === w.tabs?.[0]?.id).length))))
-          .when(w.status === "working" || this.jobs.spaceIds.has(w.id), (el) => el.child(spinner(t))))),
+          .when(sum === "working", (el) => el.child(spinner(t)))
+          .when(sum === "blocked" || sum === "done", (el) => el.child(div().flex_none().text_size(9).text_color(tone(t, sum)).child("\u25cf"))))),
       );
   }
 
@@ -768,7 +775,7 @@ export default class Spaces extends View {
       changed = true;
     }
     if (changed) setShared("space.colors", kept);
-    this.jobs = runningJobs();
+    this.jobs = jobStatuses();
     const list = this.grouped(t, collapsed);
     // Bring the active space into view when it, or its place in the list, changes; a row already in view stays put.
     const active = sp.find(p => p.active)?.id;

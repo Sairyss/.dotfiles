@@ -52,6 +52,20 @@ export const jobKey = (j) => `${j.address}:${j.start}`;
 // A command on one line, for a row: new lines shown as a mark.
 export const oneLine = (cmd) => cmd.replace(/\s*\n\s*/g, " ↵ ");
 
+// A job as an agent's status, so a panel can show both with one set of marks: working stays, failed needs you
+// (blocked), finished is done.
+export const jobStatus = (j) => (j.state === "working" ? "working" : j.state === "failed" ? "blocked" : "done");
+const STATUS_RANK = { working: 3, blocked: 2, done: 1 };
+// The most urgent of some statuses (agent or job ones): working, then blocked, then done; null when none counts.
+export const topStatus = (list) =>
+  list.reduce((top, s) => ((STATUS_RANK[s] ?? 0) > (STATUS_RANK[top] ?? 0) ? s : top), null);
+// One status per place: a Map from the job's `space` or `tab` id to topStatus of its jobs (listJobs() unless given).
+export function jobStatusBy(key, list = listJobs()) {
+  const by = new Map();
+  for (const j of list) if (j[key]) by.set(j[key], topStatus([by.get(j[key]) ?? null, jobStatus(j)]));
+  return by;
+}
+
 // Every job, running first, then failed, then done; oldest first within a state. A finished one older than
 // DISPOSE_AFTER, and a finished command of an agent (Claude's: it shows while it runs and AGENT_LINGER seconds longer,
 // then it is in the history), are only in the list with { all: true } (the sidebar mod, which records and removes them).

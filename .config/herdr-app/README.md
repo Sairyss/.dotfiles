@@ -217,6 +217,15 @@ Supported, with the TUI's meaning: default (idle shell, else new tab), `--tab`,
   the history); a new tab opens in DIR. With `--from` a terminal of another
   space, that space is the one and it comes on screen. The jobs popup's Run
   again uses it.
+- `--shell` (`prefix j`, `prefix.terminal-shell`) goes to the next shell-like
+  terminal of the focused space after the focused one, wrapping around, and
+  takes no command. Two kinds count: a plain shell you opened yourself (the
+  terminal started as just the shell, `hc get` argv), busy or not, so a
+  program typed into it counts; and a tab this script opened for a job (a
+  `--job` run, a television channel's script). A tab it opened for an
+  interactive program (the `JOBS_IGNORE` list: nvim, btop, yazi, claude, ...)
+  is skipped, as those have keys of their own. With none of these, a new tab;
+  when the focused terminal is the only one, it stays.
 - `--from TERMINAL` takes that terminal as the focused one. The prefix mod uses
   it for the programs it starts (nvim, Claude, yazi, btop): the app reports no
   focused terminal while the popup has the keyboard, so the mod passes the one
