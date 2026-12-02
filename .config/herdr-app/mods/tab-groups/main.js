@@ -1,6 +1,6 @@
 // Tab bar grouped by how you reach a tab (our own copy of the shipped `tabs` mod, which is replaced on every start;
 // the layout's `tabs` block must use this one). Changed from upstream: the tabs of the shown space are sorted into
-//   terminals  shells you cycle with `prefix j`, and tabs herdr-run opened for a job (a bolt icon): no number
+//   terminals  shells you cycle with `prefix k`, and tabs herdr-run opened for a job (a bolt icon): no number
 //   agents     terminals whose program reports a status; numbered 1-9, `ctrl-1`..`ctrl-9` jump to them
 //   apps       one per space, each has a key of its own (nvim, btop, yazi, ...): only an icon at the right edge
 // A job (lib/jobs.js, also one typed in a shell) shows a spinner while it runs, then a dot (done, or failed), and
@@ -258,7 +258,7 @@ export default class TabGroups extends View {
       flat.push(chip(icon, items.length, tip));
       items.forEach((it, n) => flat.push(pill(it, kind, n)));
     };
-    addGroup(groups.terminals, "terminal", "mods/tab-groups/terminal.svg", "Terminals: prefix j");
+    addGroup(groups.terminals, "terminal", "mods/tab-groups/terminal.svg", "Terminals: prefix k");
     addGroup(groups.agents, "agent", "mods/tab-groups/sparkle.svg", "Agents: ctrl-1 to ctrl-9");
 
     // Apps: an icon each at the right; the active one is lit.

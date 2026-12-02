@@ -1,5 +1,9 @@
 // Tab history: a back/forward list of the tabs you visited, like neovim's jumplist (ctrl-o / ctrl-i).
 //   tab-history.back / .forward   (keys.json: alt-o / alt-i) go to the previous / next tab of the history
+//   tab-history.toggle   the most recent other tab: press again to come back (keys.json: prefix v)
+//   tab-history.enter-<kind>   "get into a group": from a tab that is not of that kind (agent, terminal: the kinds of
+//     lib/tab-kind.js) go to the latest tab of that kind in the history, in the shown space; from one that is, run
+//     the group's own cycling (ENTER below), so the key starts where you were and goes on in the group's order
 // When the focused tab is closed, focus goes back to the last tab you were in in the same space instead of the app's
 // choice (the neighbour); when its space closes with it, to the previous tab of any space. Works across spaces, and
 // for every way a tab can go away (key, click, program exit).
@@ -12,8 +16,17 @@ import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { spaces, panes, focused, run, nextCommand, checking, props, shared, setShared } from "herdr";
 import { panelHeader } from "./shared-ui.js";
+import { appRun } from "./shared-run.js";
 import { agentColorOfTab, tabContext, classifyTab, kindSig, tabIcon } from "./shared-tab-kind.js";
 import { panelTheme as theme, PANEL_HEAD as HEAD, IDLE_HEAD, LIST_ROW, LIST_GAP, ROW_RADIUS } from "./shared-theme.js";
+
+// What `enter-<kind>` does when the focused tab is already of that kind (or the history has none), called with the
+// focus (the focused terminal is `f.terminal`). A new kind is one more entry. Terminals are cycled by
+// herdr-app-run --shell, which is not a herdr command (the prefix mod starts programs the same way).
+const ENTER = {
+  agent: () => run("tab-groups.agent-next"),
+  terminal: (f) => appRun(["--from", f?.terminal ?? "", "--shell"], { failTitle: "terminal cycling failed" }),
+};
 
 const MAX = 20; // entries kept; the oldest go first
 // A tab counts as visited once focus has stayed on it this long (ms). Commands that go somewhere in several steps
@@ -35,6 +48,8 @@ class Core {
     this.expectUntil = 0;
     this.expect = null; // the tab a jump of ours is going to; seeing it is not a new visit
     this.spaceOf = new Map(); // tab id -> space id, kept for closed tabs too (their space is needed after they go)
+    this.last = null; // { tab, terminal }: the focus as observe() last saw it (nothing is focused while a popup closes)
+    this.goingTo = null; // { id, until }: the tab toggle() just selected; focus may not have moved there yet
     this.pending = null; // a tab focus moved to that is not in the history yet
     this.pendingAt = 0;
     this.seen = { tracker: [], panel: [] }; // key commands run, to pair duplicates (see command())
@@ -54,6 +69,7 @@ class Core {
     for (const [id, space] of live) this.spaceOf.set(id, space);
     const now = focused()?.tab ?? null;
     if (!now || !live.has(now)) return;
+    this.last = { tab: now, terminal: focused()?.terminal ?? null };
     // a render between our jump and the focus actually moving still shows the old tab: wait (briefly) for it
     if (this.expect && now !== this.expect && Date.now() < this.expectUntil) return;
     const here = this.hist[this.cur];
@@ -102,7 +118,8 @@ class Core {
   flush() {
     const id = this.pending;
     this.pending = null;
-    if (!id || focused()?.tab !== id || !this.liveTabs().has(id) || id === this.hist[this.cur]) return;
+    // (from a popup nothing is focused: the last focus observe() saw counts)
+    if (!id || (focused()?.tab ?? this.last?.tab) !== id || !this.liveTabs().has(id) || id === this.hist[this.cur]) return;
     this.hist.length = this.cur + 1;
     const dup = this.hist.indexOf(id);
     if (dup >= 0) this.hist.splice(dup, 1);
@@ -145,6 +162,47 @@ class Core {
     if (i >= 0) this.cur = i;
   }
 
+  // The focus now. Run from a popup (the prefix key), nothing may be focused yet: the last one observe() saw is it.
+  focusNow() {
+    const f = focused();
+    return f?.tab ? f : this.last;
+  }
+
+  // `toggle`: the most recent tab other than this one, in any space, as a normal visit: it becomes the newest entry,
+  // so the next press comes back (tab 1, 3, toggle: 1, toggle: 3, ...), unlike back(), which goes on further. It goes
+  // by recency, so after back() it may go to a tab ahead of the cursor.
+  toggle() {
+    this.observe();
+    this.flush();
+    // a second press right after the first: focus may still be on the old tab, but we are on our target
+    const here = this.goingTo && Date.now() < this.goingTo.until ? this.goingTo.id : this.focusNow()?.tab;
+    const live = this.liveTabs();
+    const to = [...this.hist].reverse().find((id) => id !== here && live.has(id));
+    if (!to) return;
+    if (!spaces().find((s) => s.id === live.get(to))?.active) run("space.select", { id: live.get(to) });
+    run("tab.select", { id: to });
+    this.goingTo = { id: to, until: Date.now() + SETTLE + 200 };
+  }
+
+  // `enter-<kind>`: see the top of the file. The history is walked newest first; going there is a normal visit (focus
+  // stays, the history records it), not a move of the cursor.
+  enter(kind) {
+    const fallback = ENTER[kind];
+    if (!fallback) return;
+    this.observe(); // be current first: the focus may have changed since the last render
+    this.flush();
+    const f = this.focusNow();
+    const space = spaces().find((s) => s.active);
+    const here = f?.tab;
+    const all = panes(), ctx = tabContext();
+    const kindOf = new Map((space?.tabs ?? []).map((tab) => [tab.id, classifyTab(tab, all, ctx).kind]));
+    if (kindOf.get(here) !== kind) {
+      const to = [...this.hist].reverse().find((id) => id !== here && kindOf.get(id) === kind);
+      if (to) return void run("tab.select", { id: to });
+    }
+    fallback(f);
+  }
+
   // A key command (alt-o / alt-i), `how`: "tracker" or "panel", the copy the app gave it to. The app may give a key to
   // one shown copy or to all of them; if to all, the same press arrives once each way. So a command is skipped when it
   // pairs with one of the other copy that ran in the last second (each pairs once: two quick presses still make two
@@ -162,6 +220,8 @@ class Core {
     try {
       if (c === "back") this.step(-1);
       else if (c === "forward") this.step(1);
+      else if (c === "toggle") this.toggle();
+      else if (c.startsWith("enter-")) this.enter(c.slice(6));
     } catch (e) {
       console.log("tab-history:", e); // a failed command must not end the listener
     }

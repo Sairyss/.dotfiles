@@ -16,7 +16,7 @@
 // Neovim: the tree selects the file of the nvim you are in (its terminal's nvim.file label, published by the nvim
 // config, see nvim/lua/plugins/herdr/app-labels.lua), else of an nvim in the shown tab, opening its folders. It
 // moves when that file (or the nvim) changes (seen as soon as the app reports the label), so the tree stays free to browse in between.
-// Focus: `prefix e` (mods/prefix) gives the tree the keyboard; Esc (with nothing to clear) gives it back to the
+// Focus: `prefix a` (mods/prefix) gives the tree the keyboard; Esc (with nothing to clear) gives it back to the
 // terminal that had it, like the review panel does.
 // config.json (next to this file, read at start): { "highlights": true | false, "colors": { ... } }.
 // highlights: the Claude highlights (default off; off, the activity file is not read at all, the hook may still
@@ -729,7 +729,7 @@ export default class FileTree extends View {
     // The app redraws when a terminal's labels change, so neovim's file is seen the moment it is published
     // (state changes only here, as for the focus request below; the folders load in a task).
     this.followNvim(cx);
-    // `prefix e` asks for the keyboard through shared state (the popup it comes from cannot wait for us)
+    // `prefix a` asks for the keyboard through shared state (the popup it comes from cannot wait for us)
     const asked = shared("file-tree.focus");
     if (asked?.at && asked.at !== this.askedAt && Date.now() - asked.at < 4000) {
       this.askedAt = asked.at;

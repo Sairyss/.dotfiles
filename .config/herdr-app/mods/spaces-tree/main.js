@@ -3,7 +3,8 @@
 // its tabs below it like a tree (with guide lines), and a tab with several panes
 // lists them under it. The row shows how many tabs it has. Click the count to
 // fold or unfold the tree; a click on a tab or pane switches to it.
-// Workspace spaces: stable colored avatars, worktrees under their checkout,
+// Workspace spaces: stable colored squares (with the key the space is marked on, empty without one; see
+// mods/prefix), worktrees under their checkout,
 // grouped by machine when more than one is known. After a space's name, from its second tab on:
 // the repo its first terminal is in (a folder icon on master/main, else the branch with a git
 // icon), then what runs there, then ~changed +untracked and ahead/behind on the right. A space,
@@ -62,13 +63,14 @@ async function both(...runs) {
   return done.map((d) => d.value);
 }
 
-// Keep the whole leading emoji in the avatar (same rule in spaces and picker).
+// A leading emoji of a name (kept whole: a space named after it is compared without it).
 // Newer pictographs such as 🖥 may be drawn as emoji without VS16. A trailing
 // selector, modifier or joiner can signal that we matched only part of a glyph.
 const EMOJI = /^(?:[#*0-9]\uFE0F?\u20E3|\p{Regional_Indicator}{2}|(?:\p{Emoji_Presentation}|(?=[\u{1F000}-\u{1FFFF}])\p{Extended_Pictographic}|\p{Extended_Pictographic}(?=\uFE0F)|\p{Emoji_Modifier_Base}(?=\p{Emoji_Modifier}))\uFE0F?[\p{Emoji_Modifier}\u{E0020}-\u{E007F}]*(?:\u200D\p{Extended_Pictographic}\uFE0F?\p{Emoji_Modifier}?)*)(?![\p{Grapheme_Extend}\p{Emoji_Modifier}\u200D])/u;
-function spaceAvatar(name) {
-  return EMOJI.exec(name)?.[0] ?? ([...name][0]?.toUpperCase() ?? "?");
-}
+
+// The key a space is marked on (`prefix M <key>`, mods/prefix; shared "space.marks" is { key: space id }), or
+// undefined.
+const markKey = (id) => Object.entries(shared("space.marks") ?? {}).find(([, v]) => v === id)?.[0];
 
 // A space speaks up only when something in it needs you.
 export function glyph(status) {
@@ -670,6 +672,7 @@ export default class Spaces extends View {
     const sum = shown ? (w.status === "working" || this.jobs.space.get(w.id) === "working" ? "working" : null) : spaceStatus(w, this.snapshot ?? [], this.jobs);
     const hasFixed = Boolean(counts) || this.listable(w) || Boolean(sum);
     const fill = color.startsWith("#") ? color : t[color];
+    const mk = markKey(w.id);
     return v_flex()
       .relative()
       .id(`space-${w.id}`)
@@ -715,7 +718,11 @@ export default class Spaces extends View {
           .gap(LIST_GAP)
           .items_center()
           .when(Boolean(tree), el => el.pl(22).child(svg("mods/workspace-chrome/branch.svg").size(11).flex_none().text_color(t.dim)))
-          .when(!tree, el => el.child(h_flex().size(16).flex_none().rounded(5).bg(fill + "2e").border_1().border_color(fill + "66").items_center().justify_center().text_size(10).font_bold().text_color(fill).child(spaceAvatar(w.name))))
+          .when(!tree, el => el.child(h_flex().size(16).flex_none().rounded(5).when(Boolean(mk), (b) => b.bg(fill + "2e")).border_1().border_color(fill + "66").items_center().justify_center().text_size(10).font_bold().text_color(fill)
+            .tooltip(mk ? `prefix ${mk}` : "No key: prefix M, then a key, marks this space")
+            .child(mk?.toUpperCase() ?? "")))
+          // a worktree row has no square: its key comes after the branch icon
+          .when(Boolean(tree && mk), el => el.child(div().flex_none().text_size(10).font_bold().text_color(fill).child(mk.toUpperCase())))
           .child(div().flex_none().max_w(NAME_MAX).truncate().text_color(t.foreground).child(w.name))
           // Left to right: the git text and what runs here, both right after the name (so the
           // counts' width never moves them). The running text takes the free room itself, so no
@@ -758,7 +765,7 @@ export default class Spaces extends View {
       .when(w.active, (el) => el.bg(t.selected))
       .when(!w.active, (el) => el.hover((s) => s.bg(t.hover)))
       .on_click(() => run("space.select", { id: w.id }))
-      .child(div().text_color(w.active ? t.foreground : t.muted).child(String(i + 1)))
+      .child(div().text_color(w.active ? t.foreground : t.muted).child(markKey(w.id)?.toUpperCase() ?? String(i + 1)))
       .child(div().absolute().right(5).text_color(tone(t, w.status)).child(glyph(w.status))));
   }
 

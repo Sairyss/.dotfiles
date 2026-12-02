@@ -21,10 +21,10 @@ layouts, state, sockets, `.d.ts` files). That state is not tracked;
 | `mods/prefix/` | Prefix key mod; program keys use herdr-app-run |
 | `mods/status-bar/` | Status bar at the bottom of the layout |
 | `mods/sidebar-footer/` | Footer of the right panel: no "Add machine", has date and time |
-| `mods/spaces-tree/` | Spaces with their tabs nested below, tab count |
+| `mods/spaces-tree/` | Spaces with their tabs nested below, tab count, the key (`prefix M`) in each square |
 | `mods/agents-tree/` | Agents with sub-agents and background commands below |
 | `lib/`, `bin/herdr-app-libs` | Code shared by the mods, see `lib/README.md` |
-| `mods/file-tree/` | File tree of the focused folder, opens in neovim; `prefix e` focuses it, Esc goes back |
+| `mods/file-tree/` | File tree of the focused folder, opens in neovim; `prefix a` focuses it, Esc goes back |
 | `mods/keys-help/` | Key list popup for any mod, filtered as you type; opened with `openOverlay` and `groups` |
 | `mods/nvim/` | Open neovims (all tabs, machines) in the left panel, below the tab history |
 | `mods/pane-header/` | Pane header; an agent's pane is drawn in its colour (see `mods/README.md`, "Tab bar groups") |
@@ -35,7 +35,7 @@ layouts, state, sockets, `.d.ts` files). That state is not tracked;
 | `claude/`, `bin/herdr-app-claude` | Claude Code plugin with the hooks for `mods/jobs/` and `mods/file-tree/` (see "Claude Code hooks") |
 | `claude/jobs.mjs` | Claude Code hook that publishes Claude's slow Bash commands for `mods/jobs/` |
 | `claude/statusline.sh` | Claude Code status line; also saves the rate limits for the over9k-usage mod |
-| `mods/jobs-popup/`, `bin/herdr-app-jobs` | `prefix o`: every job with its details, and buttons to stop a running one |
+| `mods/jobs-popup/`, `bin/herdr-app-jobs` | `prefix b`: every job with its details, and buttons to stop a running one |
 | `mods/slack-unread/` | New Slack messages in the right panel, read-only |
 | `mods/over9k-prompts/` | Timeline panel, ✕ hides it, `alt-t` shows it (herdr-over9k fork) |
 | `mods/bitbucket-pipelines/` | Your last 3 Bitbucket pipelines in the right panel |
@@ -165,15 +165,20 @@ after it are a tree in the `mod:prefix-tree` section, because a key bound in the
 app arrives as a command without the layer it was pressed in. An entry is
 `"key": "prefix.<action>"` (`prefix.tv:<channel>` opens that television
 channel) or `"key": { "_name": "Find", ... }`, a layer that waits for the next
-key and lists its keys (nesting works). Backspace goes one layer up, Esc
-cancels. The popup looks like neovim's which-key, in the bottom right
+key and lists its keys (nesting works). The agent keys `1`-`9` are listed as one
+first entry, `1-9`, of the other keys. The space keys `q`..`p`
+(`prefix.space-<key>` goes to the space marked on it) are a block of their own
+above them, listed only when a space is marked on them, with a line between
+(`ROOT_GROUPS` in `mods/prefix/main.js`, not in `keys.json`: the app drops the
+whole file on a value it doesn't know as an action). Backspace goes one layer
+up, Esc cancels. The popup looks like neovim's which-key, in the bottom right
 corner (`mods/prefix/mod.json` puts its `at` far outside the window, which the
-app clamps to the corner, as `auto-title` does), growing up and to the left:
-the path, then the keys of the layer in columns (`key ➜ what`, layers in
-purple with a `+`). The list appears only after a short pause without a key
-press (`LIST_DELAY` in `mods/prefix/main.js`), in a layer too, so a quick
-`prefix` `f` `f` doesn't flash it; until then a small `prefix › Find…` shows.
-Once a list has shown, the next layers show theirs at once, like which-key.
+app clamps to the corner, as `auto-title` does), growing up and to the left: the
+path, then the keys of the layer in columns (`key ➜ what`, layers in purple with
+a `+`). The list appears only after a short pause without a key press
+(`LIST_DELAY` in `mods/prefix/main.js`), in a layer too, so a quick `prefix` `f`
+`f` doesn't flash it; until then a small `prefix › Find…` shows. Once a list has
+shown, the next layers show theirs at once, like which-key.
 
 ## herdr-run in the app
 
@@ -223,7 +228,7 @@ Supported, with the TUI's meaning: default (idle shell, else new tab), `--tab`,
   the history); a new tab opens in DIR. With `--from` a terminal of another
   space, that space is the one and it comes on screen. The jobs popup's Run
   again uses it.
-- `--shell` (`prefix j`, `prefix.terminal-shell`) goes to the next shell-like
+- `--shell` (`prefix k` falls back to it) goes to the next shell-like
   terminal of the focused space after the focused one, wrapping around, and
   takes no command. Two kinds count: a plain shell you opened yourself (the
   terminal started as just the shell, `hc get` argv), busy or not, so a

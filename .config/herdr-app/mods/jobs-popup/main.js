@@ -1,4 +1,4 @@
-// jobs-popup: every job with all its details, opened by `ctrl-g o` (`mod.open:jobs-popup`). The list is the one of
+// jobs-popup: every job with all its details, opened by `ctrl-g b` (`mod.open:jobs-popup`). The list is the one of
 // the sidebar's jobs mod (lib/jobs.js): what publishes a job, and the tag of who ran it, are described there.
 // A card shows the end of the job's output: the last line when compact, the last lines when open, with the exit status
 // (lib/jobs.js says where it is read from).

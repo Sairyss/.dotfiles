@@ -225,12 +225,12 @@ function makeEditor(item, big = false) {
 }
 
 // The keys of the panel and of the prefix popup, for the keys-help popup (`?` in the panel or its Help link). The
-// prefix keys are bound in mods/prefix/main.js (p, P, R, E): keep this list in step.
+// prefix keys are bound in mods/prefix/main.js (R, P, C, E): keep this list in step.
 const HELP = [
   ["ANYWHERE (PREFIX = CTRL-G)", [
     [["prefix", "P"], "show or hide this panel"],
-    [["prefix", "p"], "focus this panel"],
-    [["prefix", "R"], "paste the comments into the agent's prompt"],
+    [["prefix", "R"], "focus this panel"],
+    [["prefix", "C"], "paste the comments into the agent's prompt"],
     [["prefix", "E"], "send the comments to the agent"],
     [["prefix", "V"], "view the selected comment (else the newest) in a popup"],
   ]],
@@ -572,7 +572,7 @@ export default class Review extends View {
 
   renderPanel(cx) {
     this.takeCapture();
-    // `prefix p` asks for the keyboard through shared state (the popup it comes from cannot wait for us)
+    // `prefix R` asks for the keyboard through shared state (the popup it comes from cannot wait for us)
     const asked = shared("review.focus");
     if (asked?.at && asked.at !== this.askedAt && Date.now() - asked.at < 4000) {
       this.askedAt = asked.at;
@@ -685,7 +685,7 @@ export default class Review extends View {
           .child(div().text_size(14).font_semibold().text_color(t.foreground).child("No comments yet"))
           .child(div().text_size(12).text_color(t.dim).child("Comment on terminal text, then hand it all to an agent.")))
         .child(v_flex().gap(8).pt(6)
-          .children([["Open copy mode", ["prefix", "y"]], ["Select text", ["v"]], ["Comment on it", ["c"]]].map(([label, keys], i) =>
+          .children([["Open copy mode", ["prefix", "Y"]], ["Select text", ["v"]], ["Comment on it", ["c"]]].map(([label, keys], i) =>
             h_flex().items_center().gap(8)
               .child(div().w(18).h(18).flex().items_center().justify_center().rounded(9).bg(t.selected).text_size(10.5).text_color(t.muted).child(String(i + 1)))
               .child(div().text_size(12).text_color(t.muted).child(label))
@@ -771,7 +771,7 @@ export default class Review extends View {
   async close() {
     // Esc is also handled by the app itself (it closes a modal popup before our key handler runs), so the hand-back
     // lives here, where every way of closing ends. The panel takes the keyboard when it sees this request (the one
-    // `prefix p` makes), 150 ms later, after the app has returned it to the terminal.
+    // `prefix R` makes), 150 ms later, after the app has returned it to the terminal.
     if (this.snippetState && props()?.fromPanel) setShared("review.focus", { at: Date.now(), terminal: null });
     this.snippetState?.release();
     this.snippetState = null;

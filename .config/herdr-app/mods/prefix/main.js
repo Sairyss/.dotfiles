@@ -10,7 +10,7 @@
 // (Apache-2.0); the prefix key itself is bound in keys.json ("ctrl-g": "mod.open:prefix").
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { run, focused, props, closeOverlay, openOverlay, notify, home, exec, theme, hc, setShared, nextCommand, checking, readTextFile, appHome, settings } from "herdr";
+import { run, spaces, focused, props, closeOverlay, openOverlay, notify, home, exec, theme, hc, shared, setShared, nextCommand, checking, readTextFile, appHome, settings } from "herdr";
 import { appRun } from "./shared-run.js";
 import { parseKey, eventKey } from "./shared-keys.js";
 import { tone } from "./shared-theme.js";
@@ -55,6 +55,14 @@ for i in $(seq 200); do "\${HERDR_APP_BIN:-herdr-app}" do terminal.peek --termin
 exit 1
 `;
 
+// The keys that spaces can be marked on (keys.json binds prefix <key> to go there).
+const SPACE_KEYS = "qwertyuiop";
+// The live space marked on a key (shared "space.marks"), or null.
+const markedSpace = (key) => {
+  const id = (shared("space.marks") ?? {})[key];
+  return id && spaces().some((sp) => sp.id === id) ? id : null;
+};
+
 // What each action of the "mod:prefix-tree" section of keys.json (key -> "prefix.<action>") does: [command, args]; a
 // function gets the pane/tab/space that was focused before the popup opened.
 const ACTIONS = {
@@ -80,13 +88,30 @@ const ACTIONS = {
   waiting: ["agents-tree.waiting"],
   // tabs, spaces, app
   "tab-new": ["tab.new"],
-  // the next plain-shell terminal of the space, busy or not (a program tab has a key of its own)
-  "terminal-shell": ["run", { name: "shell", argv: [], flags: ["--shell"] }],
+  // the latest agent tab from the history when the focused tab is no agent, else the next agent tab of the space,
+  // wrapping around (mods/tab-history, mods/tab-groups)
+  "agent-cycle": ["tab-history.enter-agent"],
+  // the same for terminals: the latest one from the history, else the next shell-like terminal (herdr-app-run --shell)
+  "terminal-cycle": ["tab-history.enter-terminal"],
+  // the next neovim of the app, in any tab, space or machine, wrapping around (mods/nvim)
+  "nvim-next": ["nvim.next"],
+  // the Nth agent tab of the space, like ctrl-N (mods/tab-groups)
+  ...Object.fromEntries([1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => [`agent-${n}`, [`tab-groups.agent-${n}`]])),
+  // Spaces on keys, like harpoon: "space-<key>" goes to the space marked on that key (`prefix M <key>` marks the
+  // current one, see "space-mark" in do()); the marks are in shared state "space.marks" ({ key: space id }), which
+  // mods/spaces-tree reads for its letters. A key with no space does nothing but say so.
+  ...Object.fromEntries([...SPACE_KEYS].map((k) => [`space-${k}`, ["space.select", () => {
+    const id = markedSpace(k);
+    if (!id) notify({ title: `No space on ${k.toUpperCase()}`, body: "prefix M, then the key, marks the current space", level: "info", timeout: 3000 });
+    return id ? { id } : null;
+  }]])),
+  ...Object.fromEntries([...SPACE_KEYS].map((k) => [`space-mark-${k}`, ["space-mark", k]])),
+  // toggle between the last two tabs (mods/tab-history): the same key again comes back
+  "tab-toggle": ["tab-history.toggle"],
   "tab-close": ["tab.close", (f) => ({ id: f.tab })],
   "tab-rename": ["tab.rename", (f) => ({ id: f.tab })],
   "space-new": ["space.new"],
   "space-rename": ["space.rename", (f) => ({ id: f.space })],
-  "sidebar-toggle": ["layout.toggle", { id: "sidebar" }],
   picker: ["mod.open", { name: "picker" }],
   // every job with its details, and buttons to stop a running one (mods/jobs-popup)
   jobs: ["mod.open", { name: "jobs-popup" }],
@@ -115,16 +140,22 @@ function resolve(spec) {
   return Object.hasOwn(ACTIONS, name) ? ACTIONS[name] : null;
 }
 
-// The "mod:prefix-tree" section of keys.json as nodes: { name, entries: [{ spec, key, action | layer }] }, with the
-// keys parsed once. Returns null when the section is missing or not an object.
-function buildNode(obj, name) {
+// The groups of the root layer, shown as blocks above the other keys, in this order (a key the layer doesn't have is
+// skipped): the space keys. They are here and not in keys.json: a `_groups` entry there made the app drop the whole
+// file (keys.error: unknown action), so only `_name` is safe as metadata. They only change how the list looks, not
+// which key does what.
+const ROOT_GROUPS = [[...SPACE_KEYS]];
+
+// The "mod:prefix-tree" section of keys.json as nodes: { name, groups, entries: [{ spec, key, action | layer }] },
+// with the keys parsed once. `groups`: ROOT_GROUPS for the root, none for a layer.
+function buildNode(obj, name, groups = []) {
   const entries = [];
   for (const [spec, v] of Object.entries(obj)) {
     if (spec === "_name") continue;
     if (v && typeof v === "object") entries.push({ spec, key: parseKey(spec), layer: buildNode(v, v._name ?? spec) });
     else entries.push({ spec, key: parseKey(spec), action: String(v) });
   }
-  return { name, entries };
+  return { name, groups, entries };
 }
 
 // What a key spec shows in the list: "shift-p" -> "P", "ctrl-g" -> "C-g", the rest as written.
@@ -132,13 +163,23 @@ const label = (spec) => (/^shift-[a-z]$/.test(spec) ? spec.slice(6).toUpperCase(
 // What an entry shows next to its key, which-key style: a layer as its name, an action in words ("tab-new" ->
 // "tab new", "tv:fff-files" -> "fff files").
 const describe = (en) => (en.layer ? en.layer.name : en.action.replace(/^prefix\./, "").replace(/^tv:/, "").replace(/[-_]/g, " "));
+// The text of a space key: the name of the space on it ("prefix.space-q"), or what marking it would replace
+// ("prefix.space-mark-q"); null for any other entry.
+const spaceLabel = (en) => {
+  const m = /^prefix\.space-(mark-)?([a-z])$/.exec(en.action ?? "");
+  if (!m) return null;
+  const name = spaces().find((sp) => sp.id === markedSpace(m[2]))?.name;
+  return m[1] ? `mark here${name ? ` (now ${name})` : ""}` : name ?? "(no space)";
+};
 // Alphabetical by key, a lower case key before its capital, like which-key's default order.
 const byKey = (a, b) => label(a.spec).toLowerCase().localeCompare(label(b.spec).toLowerCase()) || (label(a.spec) < label(b.spec) ? 1 : label(a.spec) > label(b.spec) ? -1 : a.spec.localeCompare(b.spec));
 
 // The list as columns, filled top to bottom: at most ROWS entries to a column.
 const ROWS = 9, CELL = 230;
+// a group shown above the list (see ROOT_GROUPS) is this many columns wide, its entries spread evenly
+const GROUP_COLS = 3;
 // the height of the invisible strip the card is in: the card of ROWS rows with its header and padding, and some room
-const STRIP_H = 330;
+const STRIP_H = 540;
 // The first list (the root, or a layer's) shows only after this long without a key press, so a quick `prefix` +
 // keys doesn't flash a big popup; after that the lists of the other layers follow at once.
 const LIST_DELAY = 350;
@@ -180,7 +221,7 @@ export default class Prefix extends View {
         const text = await readTextFile(`${appHome()}/keys.json`);
         const section = JSON.parse(text)?.["mod:prefix-tree"];
         // a section that is gone (or no object) must not leave the tree of an earlier open in force
-        cachedTree = section && typeof section === "object" && !Array.isArray(section) ? buildNode(section, "prefix") : null;
+        cachedTree = section && typeof section === "object" && !Array.isArray(section) ? buildNode(section, "prefix", ROOT_GROUPS) : null;
       } catch (e) {
         notify({ title: "prefix: keys.json can't be read", body: String(e).slice(0, 160), level: "warning", timeout: 4000 });
       }
@@ -344,6 +385,16 @@ export default class Prefix extends View {
       if (f.terminal) hc(["keys", f.terminal, "ctrl+g"]).catch(() => {});
       return;
     }
+    if (name === "space-mark") {
+      // the focused space gets the key; a space has one key, and a key one space (the older mark goes)
+      closeOverlay(overlay);
+      if (!f.space) return;
+      const marks = Object.fromEntries(Object.entries(shared("space.marks") ?? {}).filter(([k, id]) => id !== f.space && k !== extra));
+      marks[extra] = f.space;
+      setShared("space.marks", marks);
+      notify({ title: `Space marked on ${extra.toUpperCase()}`, body: spaces().find((sp) => sp.id === f.space)?.name ?? "", level: "info", timeout: 2500 });
+      return;
+    }
     if (name === "run") {
       closeOverlay(overlay);
       appRun(["--from", f.terminal ?? "", ...(extra.flags ?? []), "--", ...extra.argv], { failTitle: `${extra.name} failed to start` });
@@ -366,6 +417,7 @@ export default class Prefix extends View {
     }
     closeOverlay(overlay);
     const args = typeof extra === "function" ? extra(f) : { ...extra };
+    if (!args) return; // the action found nothing to do (a function returns null)
     if (PANE_COMMANDS.has(name) && f.pane) args.pane = f.pane;
     if (KEEP_FOLDER && FOLDER_COMMANDS.has(name) && f.cwd && args.folder === undefined && !args.mod) args.folder = f.cwd;
     run(name, args);
@@ -392,16 +444,24 @@ export default class Prefix extends View {
       return corner(card.py(6).px(12).text_size(12).text_color(t.dim).child(`${here}…`));
     }
 
-    const entries = [...node.entries].sort(byKey);
-    const cols = [];
-    for (let i = 0; i < entries.length; i += ROWS) cols.push(entries.slice(i, i + ROWS));
+    // Not listed: a space key with no space on it, and the agent keys, which are one entry "1-9" (they still work).
+    const agentKey = (en) => /^prefix\.agent-\d$/.test(en.action ?? "");
+    const unmarked = (en) => /^prefix\.space-[a-z]$/.test(en.action ?? "") && !markedSpace(en.spec);
+    const entries = node.entries.filter((en) => !agentKey(en) && !unmarked(en));
+    entries.sort(byKey);
+    if (node.entries.some(agentKey)) entries.unshift({ spec: "1-9", text: "agents 1-9" }); // first, before the punctuation keys
+    // the groups of the layer first (each its own block, in the order of ROOT_GROUPS), then the other keys
+    const grouped = node.groups.map((specs) => specs.map((sp) => entries.find((en) => en.spec === sp)).filter(Boolean))
+      .filter((g) => g.length);
+    const taken = new Set(grouped.flat());
+    const blocks = [...grouped.map((g) => [g, Math.ceil(g.length / GROUP_COLS)]), [entries.filter((en) => !taken.has(en)), ROWS]];
     const group = tone(t, "purple") ?? t.accent;
     const cell = (en) => h_flex().w(CELL).flex_none().gap(8).items_center()
       .child(div().min_w(24).px(6).py(1).rounded(5).flex_none().flex().justify_center().bg(t.raised).text_color(t.accent).font_semibold()
         .when(!!mono, (d) => d.font_family(mono)).child(label(en.spec)))
       .child(div().flex_none().text_color(t.dim).child("➜"))
       .child(div().flex_none().whitespace_nowrap().text_color(en.layer ? group : t.foreground).when(!!en.layer, (d) => d.font_semibold())
-        .child(en.layer ? `+${describe(en)}` : describe(en)));
+        .child(en.layer ? `+${describe(en)}` : en.text ?? spaceLabel(en) ?? describe(en)));
     const crumbs = ["prefix", ...this.path.map((n) => n.name)];
     const title = h_flex().gap(6).items_center().text_size(12).font_semibold()
       .children(crumbs.flatMap((c, i) => [
@@ -413,6 +473,13 @@ export default class Prefix extends View {
       .child("esc close");
     return corner(card
       .child(h_flex().items_center().justify_between().child(title).child(hint))
-      .child(h_flex().gap(14).items_start().children(cols.map((c) => v_flex().gap(4).children(c.map(cell))))));
+      .children(blocks.flatMap(([list, rows], i) => {
+        const cols = [];
+        for (let j = 0; j < list.length; j += rows) cols.push(list.slice(j, j + rows));
+        return [
+          ...(i ? [div().w_full().h(1).flex_none().bg(t.border)] : []),
+          h_flex().gap(14).items_start().children(cols.map((c) => v_flex().gap(4).children(c.map(cell)))),
+        ];
+      })));
   }
 }
