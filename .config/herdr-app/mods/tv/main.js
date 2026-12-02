@@ -52,6 +52,7 @@
 // The preview of the next row (in the direction you move) is made ahead, so stepping shows it at once:
 // `[preview] prefetch = false` (tv ignores it) turns that off, for a preview that costs an API call.
 // alt-m, the icon next to Esc and the footer chip toggle full screen (see toggleMax).
+// ctrl-k / ctrl-j (or ctrl-up / ctrl-down) step through the filters used before in this channel (or the channel list): see "Filter history".
 // Open it with mod.open:tv (a channel list) or openOverlay({ mod: "tv", kind: "dialog", props: { channel: "name" } })
 // to start in one channel. Actions run here get HERDR_RUN_TARGET=app and HERDR_APP_RUN_FROM=<terminal that was focused>
 // (not on another machine: see `sh` below), so `herdr-run` in a channel's scripts places the command like it does
@@ -378,6 +379,24 @@ function bump(channel, key) {
 // what a well used entry adds to a fuzzy score (about one good character match per doubling)
 const frecBonus = (f) => Math.min(60, Math.log2(1 + f) * 16);
 
+// ---- Filter history: shared "tv.history" = { channel: [query, ...] }, newest first, HISTORY_KEEP per channel ----
+// (the channel list's under CHANNELS). A filter is remembered when you leave it: a channel opened, back to the list, or
+// the popup closed (also by an action). ctrl-k / ctrl-j step to older / newer ones (see HISTORY_KEYS).
+const HISTORY_KEEP = 20;
+// ctrl-up / ctrl-down too: a channel's own key wins (procs and jira-issues bind ctrl-k), and history must stay reachable
+const HISTORY_KEYS = { "ctrl-k": 1, "ctrl-j": -1, "ctrl-up": 1, "ctrl-down": -1 };
+const historyOf = (channel) => {
+  const l = (shared("tv.history") ?? {})[channel];
+  return Array.isArray(l) ? l.filter((q) => typeof q === "string") : [];
+};
+function remember(channel, query) {
+  const q = query.trim();
+  if (!q || q.length > 400) return;
+  const list = historyOf(channel);
+  if (list[0] === q) return; // the store is rewritten on every change: not for the same filter again
+  setShared("tv.history", { ...(shared("tv.history") ?? {}), [channel]: [q, ...list.filter((x) => x !== q)].slice(0, HISTORY_KEEP) });
+}
+
 // ---- Look: the app's neutral popup greys are swapped for the colors of the terminal palette (the theme's
 // background, chrome, selection, accent and ansi colors), so the dialog sits in the same blue-tinted family as the
 // terminals and sidebars. Everything is read from theme(), so it follows any theme. ----
@@ -437,7 +456,7 @@ const PREFETCH = true;
 // popup is closed and opened again at the other size, carrying the channel, source, filter and selection over
 // (shared "tv.carry"); the app reports no focused terminal then, so the one that was focused goes along.
 const MAX_KEYS = ["alt-m"];
-const NAV = { up: -1, down: 1, "ctrl-p": -1, "ctrl-n": 1, "ctrl-k": -1, "ctrl-j": 1, pageup: -10, pagedown: 10 };
+const NAV = { up: -1, down: 1, "ctrl-p": -1, "ctrl-n": 1, pageup: -10, pagedown: 10 };
 
 // Everything a channel runs (source, preview, actions) knows it runs for the app: its scripts then talk to the app's
 // spaces (herdr-app) instead of the terminal UI's, and herdr-run places commands from the terminal that was focused.
@@ -547,6 +566,7 @@ export default class Tv extends View {
     // The filter is drawn here, not an Input widget: that one keeps ctrl-a, ctrl-e and the like for editing, so a
     // channel's own keys would never reach us. Every key arrives in key() instead.
     this.ed = new LineEditor(); // the filter: text, caret and vim normal mode (lib/input.js); this.query is its text
+    this.hist = null; // stepping through the filter history: { list, i, draft } (draft: what was typed before)
     this.handle = cx.focus_handle();
     this.handle.focus();
     cx.timer.after(400, () => this.handle.focus());
@@ -575,6 +595,7 @@ export default class Tv extends View {
       was: this.was,
     });
     const maximize = !this.maximized;
+    this.resizing = true; // the filter goes along to the new popup: not left yet, so not remembered
     this.dismiss();
     if (maximize) openOverlay({ mod: "tv", kind: "dialog", modal: true, width: 1, height: 1, props: { maximized: true } });
     else runCommand("mod.open", { name: "tv" }); // the size of mods/tv/mod.json
@@ -589,6 +610,7 @@ export default class Tv extends View {
   // Also the app's cleanup hook (the dialog is going, by Esc or by dismiss()): nothing that is still running may
   // touch the dialog or start more commands.
   async close() {
+    if (!this.closed && !this.resizing) this.remember();
     this.closed = true;
     this.token++;
     this.ptoken++;
@@ -630,6 +652,8 @@ export default class Tv extends View {
   }
 
   openChannel(c, cx) {
+    this.remember();
+    this.hist = null;
     this.ch = c;
     this.srcIdx = 0;
     this.entries = [];
@@ -652,6 +676,8 @@ export default class Tv extends View {
   }
 
   back(cx) {
+    this.remember();
+    this.hist = null;
     this.ch = null;
     this.token++;
     this.ptoken++;
@@ -1012,6 +1038,24 @@ export default class Tv extends View {
   get query() { return this.ed.text; }
   set query(v) { this.ed.set(v); }
 
+  // the filter is being left: keep it in the history of the channel (or of the channel list)
+  remember() {
+    remember(this.ch?.name ?? CHANNELS, this.query);
+  }
+
+  // by 1: an older filter from the history, -1: a newer one, and past the newest what was typed before. Typing ends
+  // the stepping (key()), so the next step starts again from the newest.
+  stepHistory(by, cx) {
+    // without the filter that is typed now, so the first step always shows another one
+    if (!this.hist) this.hist = { list: historyOf(this.ch?.name ?? CHANNELS).filter((q) => q !== this.query.trim()), i: -1, draft: this.query };
+    const h = this.hist;
+    const i = Math.max(-1, Math.min(h.list.length - 1, h.i + by));
+    if (i === h.i) return;
+    h.i = i;
+    this.query = i < 0 ? h.draft : h.list[i];
+    this.edited(cx);
+  }
+
   key(e, cx) {
     const k = (e.keystroke ?? e.key ?? "").toLowerCase();
     const stop = () => (cx.stop_propagation(), cx.notify());
@@ -1019,6 +1063,7 @@ export default class Tv extends View {
     if (this.ch && k !== "enter" && this.bindings()[k]) return this.act(this.bindings()[k], cx), cx.stop_propagation();
     if (MAX_KEYS.includes(k)) return this.toggleMax(), cx.stop_propagation();
     if (k in NAV) return this.move(NAV[k], cx), cx.stop_propagation();
+    if (k in HISTORY_KEYS) return this.stepHistory(HISTORY_KEYS[k], cx), cx.stop_propagation();
     if (k === "ctrl-t" && this.ch) return this.back(cx), cx.stop_propagation();
     if (k === "ctrl-s" && this.ch && sourcesOf(this.ch.def).length > 1) {
       this.switchSource((this.srcIdx + 1) % sourcesOf(this.ch.def).length, cx);
@@ -1037,7 +1082,7 @@ export default class Tv extends View {
     }
     const r = this.ed.handle(e, k, { paste: () => cx.read_from_clipboard() ?? "" });
     if (r === NONE) return;
-    if (r === CHANGED) this.edited(cx);
+    if (r === CHANGED) (this.hist = null), this.edited(cx);
     else cx.notify();
     cx.stop_propagation();
   }

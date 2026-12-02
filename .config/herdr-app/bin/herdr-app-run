@@ -24,8 +24,8 @@
 #   --shell    go to the next shell-like terminal of the focused space after the focused one (the first when none is
 #              focused or it is the last), wrapping around; no command. That is a plain shell you opened yourself
 #              (busy or not: a command or program typed into it counts), or a tab this script opened for a job
-#              (`herdr-run --job`, a tv channel's script). Not a tab this script opened for an interactive program
-#              (nvim, btop, claude: JOBS_IGNORE below): those have keys of their own.
+#              (`herdr-run --job`, a tv channel's script, ssh). Not a tab this script opened for a program with a
+#              key of its own (nvim, btop, claude: KEYED below, the apps and agents of lib/tab-kind.js).
 #              With none of these, a new tab; with only the focused one, it stays
 #   --here     run in this very terminal (e.g. in a popup)
 #   --job      shortcut: --tab --linger default (HERDR_RUN_LINGER, else 1m)
@@ -223,6 +223,10 @@ do_hc() {
 # Programs that are never jobs. Keep in step with the default of _hj_ignore in zsh/jobs.zsh. Also what gets the
 # `app=<name>` label, so every app and agent of APPS and AGENTS in lib/tab-kind.js belongs here.
 JOBS_IGNORE='nvim vim vi emacs nano less more man ssh mosh tmux screen zellij htop top btop lazygit lazydocker tig fzf yazi ranger broot k9s herdr claude zsh bash sh fish dash su python python3 node psql mysql sqlite3 codex gemini opencode amp copilot crush pi cursor goose helix hx bottom btm nnn lf gitui lnav'
+# The programs with a key of their own, which --shell skips: the keys of APPS and AGENTS in lib/tab-kind.js (keep in
+# step). The tab bar shows any other program herdr-run opened (ssh, python, ...) among the terminals, so --shell
+# reaches it too.
+KEYED='nvim vim vi emacs nano helix hx btop htop top bottom btm yazi ranger nnn lf broot lazygit lazydocker tig k9s gitui less man lnav claude codex gemini amp copilot crush opencode pi cursor goose'
 
 # In a new tab or split: run the command, then close the terminal (hc kill of its own id: herdr starts argv
 # inside an interactive shell that stays open afterwards, so closing is the wrapper's job). Arguments: command,
@@ -300,7 +304,8 @@ fi
 
 # ---------- the state of the window ----------
 
-# One row per terminal: address, program, directory, space, tab, pane, focused (1/0), remote (1/0). The program
+# One row per terminal: address, program, directory, space, tab, pane, focused (1/0), remote (1/0), kind (0/1/2, see
+# fg), the command a kind-2 tab was started with (else -). The program
 # and directory come from hc (herdr-app ls has neither), the places from herdr-app ls. `hc ls` only knows the
 # terminal'"'"'s own program (zsh even while nvim runs in it), so the foreground process comes from `hc get`, one call
 # per terminal in parallel (remote ones too: hc asks the machine).
@@ -322,10 +327,11 @@ def fg(addr):
         argv = g.get("argv") or []
         kind = 1 if len(argv) == 1 and argv[0].rsplit("/", 1)[-1] in SHELLS else 0
         k = argv.index("herdr-app-run") if "herdr-app-run" in argv else -1
+        start = "-"
         if 0 <= k < len(argv) - 1 and argv[k + 1].strip():
-            kind = 2
+            kind, start = 2, argv[k + 1].replace("\t", " ").replace("\n", " ")
         job = (g.get("labels") or {}).get("job.state") == "working"
-        return {**(g.get("foreground") or {}), "kind": kind, "job": job}
+        return {**(g.get("foreground") or {}), "kind": kind, "job": job, "start": start}
     except Exception:
         return {}
 SHELLS = {"sh", "bash", "zsh", "fish", "dash", "ksh", "nu", "xonsh"}
@@ -345,7 +351,8 @@ with ThreadPoolExecutor(8) as ex:
             name = av[k + 1] if 0 <= k < len(av) - 1 and av[k + 1].strip() else name + "-c"
         elif name in SHELLS and info[a].get("agent") not in SHELLS | {None}:  # hc ls knows an agent the process list doesn'"'"'t
             name = info[a]["agent"]
-        info[a] = {**info[a], "agent": name, "kind": f.get("kind", 0), "cwd": f.get("cwd") or info[a].get("cwd")}
+        info[a] = {**info[a], "agent": name, "kind": f.get("kind", 0), "start": f.get("start", "-"),
+                   "cwd": f.get("cwd") or info[a].get("cwd")}
 fp = st.get("focused_pane")
 for s in tree["spaces"]:
     for tab in s["tabs"]:
@@ -353,14 +360,15 @@ for s in tree["spaces"]:
             i = info.get(t["terminal"], {})
             print("\t".join([t["terminal"], i.get("agent") or t.get("app") or "-", i.get("cwd") or "-", s["id"], tab["id"],
                              t.get("pane") or "-", "1" if t.get("pane") and t.get("pane") == fp else "0",
-                             "1" if s.get("machine") or "/" in t["terminal"] else "0", str(i.get("kind", 0))]))
+                             "1" if s.get("machine") or "/" in t["terminal"] else "0", str(i.get("kind", 0)),
+                             i.get("start") or "-"]))
 '
 rows=$(python3 -I -c "$PY" "$app_status" "$("$app" ls)" "$("$hc" ls --json)" "$hc")
-T_ID=() T_PROG=() T_CWD=() T_SPACE=() T_TAB=() T_PANE=() T_REMOTE=() T_KIND=() fi=-1 app_fi=-1
-while IFS=$'\t' read -r id prog cwd space tab pane foc remote kind; do
+T_ID=() T_PROG=() T_CWD=() T_SPACE=() T_TAB=() T_PANE=() T_REMOTE=() T_KIND=() T_START=() fi=-1 app_fi=-1
+while IFS=$'\t' read -r id prog cwd space tab pane foc remote kind start; do
   [[ -n $id ]] || continue
   T_ID+=("$id") T_PROG+=("$prog") T_CWD+=("$cwd") T_SPACE+=("$space") T_TAB+=("$tab") T_PANE+=("$pane")
-  T_REMOTE+=("$remote") T_KIND+=("$kind")
+  T_REMOTE+=("$remote") T_KIND+=("$kind") T_START+=("$start")
   [[ $foc == 1 ]] && fi=$((${#T_ID[@]} - 1)) app_fi=$fi
 done <<<"$rows"
 
@@ -619,7 +627,8 @@ case ${mode:-default} in
       [[ ${T_SPACE[i]} == "$f_space" ]] || continue
       case ${T_KIND[i]} in
         1) ;;
-        2) [[ " ${HERDR_APP_JOBS_IGNORE:-$JOBS_IGNORE} " != *" $(label_of "${T_PROG[i]}") "* ]] || continue ;;
+        # the command it was started with, not the foreground process (an agent that is a node script shows as node)
+        2) [[ " $KEYED " != *" $(label_of "${T_START[i]}") "* ]] || continue ;;
         *) continue ;;
       esac
       # the focused one comes last (k == n): with no other candidate it just stays

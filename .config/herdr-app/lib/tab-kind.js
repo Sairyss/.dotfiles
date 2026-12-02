@@ -21,7 +21,7 @@ const HOME = "icons/";
 
 // Programs that get one tab per space and a key of their own. Key: the program's name (what the terminal's `app`
 // label says); value: [icon, tinted]. A tinted icon is a one-colour glyph drawn in the text colour, the others are
-// pictures. Add yours here.
+// pictures. Add yours here, and to KEYED in bin/herdr-app-run (`prefix k` skips them).
 export const APPS = {
   nvim: [`${HOME}nvim.svg`, true], vim: [`${HOME}vim.svg`, true], vi: [`${HOME}vim.svg`, true],
   emacs: [`${HOME}emacs.svg`, true], nano: [`${HOME}nano.svg`, true], helix: [`${HOME}hx.svg`, true], hx: [`${HOME}hx.svg`, true],
@@ -37,6 +37,7 @@ export const APPS = {
 // Agents that herdr-app-run starts (its `app` label, see appOf). A new agent tab is only a wrapper shell until the
 // agent reports its first status, which takes a moment: the label is there from the first instant, so the tab is an
 // agent tab at once and is not moved from the terminals when the report arrives. The icon is `icons/<name>.svg`.
+// Also in KEYED of bin/herdr-app-run.
 export const AGENTS = new Set(["claude", "codex", "gemini", "amp", "copilot", "crush", "opencode", "pi", "cursor", "goose"]);
 
 // The app a pane runs (a key of APPS, or "mod" for a pane of a mod), or null. herdr-app-run starts a program inside

@@ -113,7 +113,7 @@ const ACTIONS = {
   "space-new": ["space.new"],
   "space-rename": ["space.rename", (f) => ({ id: f.space })],
   picker: ["mod.open", { name: "picker" }],
-  // every job with its details, and buttons to stop a running one (mods/jobs-popup)
+  // the jobs popup, on its Commands tab (mods/jobs-popup)
   jobs: ["mod.open", { name: "jobs-popup" }],
   settings: ["app.settings"],
   help: ["app.help"],
@@ -446,7 +446,7 @@ export default class Prefix extends View {
 
     // Not listed: a space key with no space on it, and the agent keys, which are one entry "1-9" (they still work).
     const agentKey = (en) => /^prefix\.agent-\d$/.test(en.action ?? "");
-    const unmarked = (en) => /^prefix\.space-[a-z]$/.test(en.action ?? "") && !markedSpace(en.spec);
+    const unmarked = (en) => /^prefix\.space-[a-z]$/.test(en.action ?? "") && !markedSpace(en.action.slice(-1));
     const entries = node.entries.filter((en) => !agentKey(en) && !unmarked(en));
     entries.sort(byKey);
     if (node.entries.some(agentKey)) entries.unshift({ spec: "1-9", text: "agents 1-9" }); // first, before the punctuation keys

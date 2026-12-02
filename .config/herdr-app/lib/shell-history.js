@@ -2,7 +2,7 @@
 // lib/jobs.js). Source in lib/; a mod imports its copy `./shared-shell-history.js` (see mods/README.md, "Shared
 // code"). Only defines functions.
 //
-// shellHistory({ dir, since, limit, on }) -> { items, error }
+// shellHistory({ dir, since, limit, max, on }) -> { items, error }
 //   dir    the folder: commands that ran there or below it. atuin's "workspace" filter is run in it (the git repo
 //          around it, else that folder and below), then cut to `dir` and below
 //   since  epoch seconds: only commands that started at or after it (null: all)
@@ -16,7 +16,8 @@
 //   error  why there is no list (atuin missing or failing), else null
 // atuin: $ATUIN_BIN, else PATH, else ~/.atuin/bin/atuin. It refuses to run without $ATUIN_SESSION, which only its
 // shell hook sets, so a placeholder is given (no session filter is used). Commands its `history_filter` drops are
-// not there; programs in SKIP (moving around, listing) and commands that look secret (lib/jobs.js) are left out.
+// not there; commands made only of SKIP programs (moving around, listing) and commands that look secret
+// (lib/jobs.js) are left out.
 // One call takes ~25 ms for 5000 runs of 40k entries: fine when a popup opens or every few seconds, not on every frame.
 import { exec } from "herdr";
 import { looksSecret, oneLine } from "./shared-jobs.js";
@@ -69,8 +70,10 @@ export async function shellHistory({ dir, since = null, limit = 2000, max = 300,
     const start = parseTime(time ?? "");
     if (!cmd.trim() || !cwd || Number.isNaN(start) || !within(cwd, dir) || seen.has(cmd)) continue;
     seen.add(cmd);
-    const name = programOf(cmd);
-    if (SKIP.has(name) || looksSecret(cmd)) continue;
+    // `cd app && make` is worth running again, `cd a; ls` is not: kept when one of its parts is no SKIP program,
+    // and named after the first such part
+    const name = cmd.split(/&&|\|\||[;|]/).filter((p) => p.trim()).map(programOf).find((p) => !SKIP.has(p));
+    if (!name || looksSecret(cmd)) continue;
     // -1: not over yet, or its shell went away first (atuin writes the exit at the next prompt)
     const code = exit === "" || exit === "-1" ? null : Number(exit);
     items.push({

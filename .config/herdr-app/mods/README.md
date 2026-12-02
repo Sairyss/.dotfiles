@@ -22,9 +22,9 @@ bar draws, terminals, then agents, then apps, and wrap around (`tab-groups.next`
 
 The tab bar sorts the tabs of the shown space by how you reach them:
 
-- **Terminals** (`prefix k`): plain shells and tabs `herdr-run` opened for a
-  job (bolt icon). Named after the tab, else the job's command, else the
-  folder. No numbers.
+- **Terminals** (`prefix k`): plain shells, tabs `herdr-run` opened for a
+  job (bolt icon) and for a program with no key of its own (`ssh`). Named
+  after the tab, else the job's command, else the folder. No numbers.
 - **Agents** (`prefix j`): tabs with an agent in them, numbered `1`-`9`;
   `ctrl-1`..`ctrl-9` and `prefix 1`..`9` (`tab-groups.agent-N`,
   `prefix.agent-N` in `keys.json`) jump to them.
@@ -56,8 +56,8 @@ labels the terminal `app=<name>` the moment the app creates it (the wrapper
 repeats it once zsh has started, which also covers connected machines) and
 the bar reads that (also the `nvim`
 label of the neovim config). The table of known apps and their icons is
-`APPS` in `main.js`. A tab started before the label existed stays among the
-terminals until it is reopened (neovim excepted).
+`APPS` in `../lib/tab-kind.js`. A tab started before the label existed stays
+among the terminals until it is reopened (neovim excepted).
 
 ## Tab history (`mods/tab-history/`)
 
@@ -316,7 +316,14 @@ weight every two weeks; 200 entries are kept per channel, in the app's shared
 state (`shared.json`, not tracked). `frecency = false` or `no_sort` in a
 channel's `[source]` turns it off for that channel.
 
-Other keys: `ctrl-t` back to the channel list, `ctrl-r` reload the source.
+Other keys: `ctrl-t` back to the channel list, `ctrl-r` reload the source,
+`ctrl-k`/`ctrl-j` (or `ctrl-up`/`ctrl-down`) the previous/next filter from
+the history. Each channel, and the channel list, keeps its last 20 filters in
+shared state (`tv.history`). A filter is saved when you leave it: when a
+channel opens, you go back to the list, or the popup closes (also by an
+action). Stepping past the newest one gives back what you typed, and typing
+ends the stepping. A channel that binds one of these keys keeps its own
+action; the other pair still steps through the history.
 Without an action on enter the entry goes to the clipboard (tv would print it
 for the shell).
 

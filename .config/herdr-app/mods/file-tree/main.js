@@ -643,7 +643,7 @@ export default class FileTree extends View {
     notify({ title: "Copied", body: text, level: "info", timeout: 2000 });
   }
 
-  // Deleting: `d` only asks (this.confirm); y or Enter deletes, any other key cancels. Folders go with everything in
+  // Deleting: `d` only asks (this.confirm); y deletes, any other key cancels. Folders go with everything in
   // them (rm -rf), so the banner says so. Nothing else is bound while the question is open.
   askDelete(cx, row) {
     this.confirm = { rel: row.rel, dir: row.e.dir, ctx: this.ctx };

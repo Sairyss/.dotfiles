@@ -233,10 +233,11 @@ Supported, with the TUI's meaning: default (idle shell, else new tab), `--tab`,
   takes no command. Two kinds count: a plain shell you opened yourself (the
   terminal started as just the shell, `hc get` argv), busy or not, so a
   program typed into it counts; and a tab this script opened for a job (a
-  `--job` run, a television channel's script). A tab it opened for an
-  interactive program (the `JOBS_IGNORE` list: nvim, btop, yazi, claude, ...)
-  is skipped, as those have keys of their own. With none of these, a new tab;
-  when the focused terminal is the only one, it stays.
+  `--job` run, a television channel's script, `ssh`, `python`). A tab it
+  opened for a program with a key of its own (the `KEYED` list in the script:
+  the apps and agents of `lib/tab-kind.js`, such as nvim, btop, yazi, claude)
+  is skipped. With none of these, a new tab; when the focused terminal is the
+  only one, it stays.
 - `--from TERMINAL` takes that terminal as the focused one. The prefix mod uses
   it for the programs it starts (nvim, Claude, yazi, btop): the app reports no
   focused terminal while the popup has the keyboard, so the mod passes the one

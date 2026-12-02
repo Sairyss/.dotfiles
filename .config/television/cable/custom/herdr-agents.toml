@@ -52,6 +52,6 @@ command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/sc
 mode = "fork"
 
 [actions.waiting]
-description = "Jump to the latest agent or job that is done or blocked, one not visited yet (like the app's prefix h)"
+description = "Jump to the latest agent or job that is done or blocked, one not visited yet, else a working one (like the app's prefix h)"
 command = "${HERDR_APP_BIN:-herdr-app} do agents-tree.waiting"
 mode = "execute"

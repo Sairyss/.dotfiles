@@ -32,6 +32,8 @@ const MAX = 20; // entries kept; the oldest go first
 // A tab counts as visited once focus has stayed on it this long (ms). Commands that go somewhere in several steps
 // (herdr-app-run's space.select, tab.select, pane.focus) pass through tabs on the way that were never meant.
 const SETTLE = 1000;
+// The focused tab closed, and focus moved this recently (ms): the move was the app's, not yours (see observe()).
+const FALL_MS = 250;
 // the panel: ROW px per entry, at most SHOWN entries, IDLE_H tall when the history is empty
 const ROW = LIST_ROW + 1, PAD = 6, SHOWN = 5, IDLE_H = IDLE_HEAD;
 
@@ -70,6 +72,7 @@ class Core {
     for (const [id, space] of live) this.spaceOf.set(id, space);
     const now = focused()?.tab ?? null;
     if (!now || !live.has(now)) return;
+    const before = this.last?.tab ?? null;
     this.last = { tab: now, terminal: focused()?.terminal ?? null };
     // a render between our jump and the focus actually moving still shows the old tab: wait (briefly) for it
     if (this.expect && now !== this.expect && Date.now() < this.expectUntil) return;
@@ -82,9 +85,12 @@ class Core {
     }
 
     // The tab we were on is gone and focus fell to some neighbour: go back to the last tab of the same space
-    // instead, and don't record the neighbour as a visit. Not when we jumped there ourselves. When the whole space
+    // instead, and don't record the neighbour as a visit. Not when we jumped there ourselves, nor when focus had
+    // already left it (you clicked another tab, then it closed by itself). The app may report the focus move a render
+    // before the tab is gone: a move that recent (FALL_MS) still counts as the fall. When the whole space
     // went with it (its last tab), the previous tab of any space.
-    if (here && !live.has(here) && now !== expected) {
+    const fell = before === here || (this.pending === now && Date.now() - this.pendingAt < FALL_MS);
+    if (here && !live.has(here) && now !== expected && fell) {
       const space = this.spaceOf.get(here);
       this.prune(live);
       const spaceLives = [...live.values()].includes(space);

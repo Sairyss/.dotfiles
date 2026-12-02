@@ -4,8 +4,8 @@
 //   agents     terminals whose program reports a status; numbered 1-9, `ctrl-1`..`ctrl-9` jump to them
 //   apps       one per space, each has a key of its own (nvim, btop, yazi, ...): only an icon at the right edge
 // A job (lib/jobs.js, also one typed in a shell) shows a spinner while it runs, then a dot (done, or failed), and
-// its command and run time on a tab that nobody named. Everything else (+ menu, Files/Changes buttons, window
-// buttons (no Changes button), per-space panel memory, wheel switching, drag to reorder) is the shipped behaviour.
+// its command and run time on a tab that nobody named. Everything else (+ menu, Files button, window buttons,
+// per-space panel memory, wheel switching, drag to reorder) is the shipped behaviour.
 //
 // Key commands (keys.json, `mod:tab-groups` is not needed: global keys are enough):
 //   tab-groups.agent-1 .. agent-9   go to the Nth agent tab of the shown space
