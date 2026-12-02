@@ -4,7 +4,8 @@
 #        herdr-app-jobs idle TERMINAL
 # The process behind a job of the jobs popup (mods/jobs-popup), a signal for it, and a check before typing into a
 # terminal or clearing a job.
-#   target  print "PID<TAB>PGID<TAB>COMMAND" of the process that runs the job, exit 1 if there is none
+#   target  print "PID<TAB>PGID<TAB>COMMAND" of the process that runs the job; exit 3 if there is none (nothing runs
+#           the job any more), 1 on any other failure
 #   signal  send SIGNAL (TERM, KILL, INT, ...) to it and everything it started: its process tree and, when it leads
 #           one, its process group (the other members of a pipeline). Exit 1 when nothing could be signalled.
 #           It first checks that the terminal still shows the job: its job.state is working and, with --start (the
@@ -19,9 +20,10 @@
 #              failed (a killed wrapper leaves the job "working"). A command that is the wrapper's own builtin has no
 #              child: then the wrapper is the target.
 #   --agent NAME  the command is run by an agent (Claude): NAME is the agent's program name. The agent is somewhere in
-#              the foreground's tree and is never signalled; the job is its oldest child that started after --start
-#              (epoch seconds, the job's start label). Our hooks are children of the agent too, but they are over
-#              before the job has run for a moment.
+#              the foreground's tree and is never signalled; the job is its oldest child shell (the agent runs a
+#              command through one) that started after --start (epoch seconds, the job's start label). Its other
+#              children (language and MCP servers it starts as it needs them) are not the job. Our hooks are child
+#              shells too, but they are over before the job has run for a moment.
 # `target` and `signal` are only for terminals of this computer (a connected machine's pids are not ours); `idle`
 # also works for a connected machine's terminal, as both pids it compares are that machine's.
 # Needs: bash, hc, python3 (to read hc's JSON), awk, kill and Linux procps' ps (--ppid, --sort, etimes). hc: $HC_BIN,
@@ -88,9 +90,10 @@ if [[ -n "$agent" ]]; then
     function walk(p,  n, a, i) { if (comm[p] == name) print p; n = split(kids[p], a, " "); for (i = 1; i <= n; i++) walk(a[i]) }
     END { walk(root) }')
   for a in $agents; do
-    while read -r pid etimes _; do
+    while read -r pid etimes comm; do
+      case $comm in sh | bash | zsh | dash | ksh | fish) ;; *) continue ;; esac
       if ((etimes <= age)); then roots="$pid"; break 2; fi
-    done < <(ps -o pid=,etimes= --ppid "$a" --sort=-etimes)
+    done < <(ps -o pid=,etimes=,comm= --ppid "$a" --sort=-etimes)
   done
 elif ((wrapper)); then
   roots=$({ ps -o pid= --ppid "$fg_pid" || true; } | tr -s ' \n' ' ') # ps fails when there are no children
@@ -100,7 +103,8 @@ else
   [[ "$fg_pid" != "$shell_pid" ]] && roots="$fg_pid"
 fi
 roots=${roots# }; roots=${roots% }
-[[ -n "$roots" ]] || die "no process found for the job"
+# (its own status: the jobs mod drops a job nothing runs, which a failure of hc must not look like)
+[[ -n "$roots" ]] || { echo "herdr-app-jobs: no process found for the job" >&2; exit 3; }
 target=${roots%% *}
 [[ -z "$want_pid" || "$want_pid" == "$target" ]] || die "the job's process is not $want_pid any more"
 

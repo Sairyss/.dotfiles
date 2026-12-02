@@ -29,7 +29,7 @@ metas() {
   # (xargs: a long list of files must not hit the limit of the command line)
   {
     printf '%s\0' "$@" | xargs -0 grep -a -o -H -E '"(customTitle|aiTitle)":"([^"\\]|\\.)*"' -- || true
-    printf '%s\0' "$@" | xargs -0 grep -a -o -H -m1 '"cwd":"[^"]*"' -- || true
+    printf '%s\0' "$@" | xargs -0 grep -a -o -H -m1 -E '"cwd":"([^"\\]|\\.)*"' -- || true
     printf '%s\0' "$@" | xargs -0 grep -a -H -m20 -E '"role":"user","content":("|\[\{"type":"text")' -- || true
   } | jq -Rrn '
     def text: if type == "string" then . else (map(.text? // empty) | join(" ")) end;
@@ -37,9 +37,9 @@ metas() {
       ($l | index(".jsonl:")) as $i
       | if $i == null then . else
         ($l[:$i + 6]) as $f | ($l[$i + 7:]) as $r
-        | if ($r | startswith("\"customTitle\":")) then .[$f].custom = ("{" + $r + "}" | fromjson | .customTitle)
-          elif ($r | startswith("\"aiTitle\":")) then .[$f].ai = ("{" + $r + "}" | fromjson | .aiTitle)
-          elif ($r | startswith("\"cwd\":")) then .[$f].cwd //= ("{" + $r + "}" | fromjson | .cwd)
+        | if ($r | startswith("\"customTitle\":")) then .[$f].custom = (try ("{" + $r + "}" | fromjson | .customTitle) catch null)
+          elif ($r | startswith("\"aiTitle\":")) then .[$f].ai = (try ("{" + $r + "}" | fromjson | .aiTitle) catch null)
+          elif ($r | startswith("\"cwd\":")) then .[$f].cwd //= (try ("{" + $r + "}" | fromjson | .cwd) catch null)
           elif ($r | startswith("{")) then
             if .[$f].prompt != null then . else
               (try ($r | fromjson) catch null) as $j

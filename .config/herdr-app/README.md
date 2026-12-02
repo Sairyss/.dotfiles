@@ -110,8 +110,11 @@ up by hand on each machine:
 
 1. Needs node and `hc` (the app's CLI) on the machine.
 2. Open `~/.claude/settings.json` (or run `/hooks` in Claude) and add the
-   `hooks` below. If you already have `PreToolUse`, `PostToolUse` or
-   `PostToolUseFailure`, add the entry to that list instead of replacing it.
+   `hooks` below. If you already have `PreToolUse`, `PostToolUse`,
+   `PostToolUseFailure` or `PermissionDenied`, add the entry to that list
+   instead of replacing it. `PermissionDenied` (a command auto mode refused)
+   ends the job as failed; without it the jobs mod drops the job once no
+   process of Claude runs it.
 3. Start a new Claude session in an app terminal: a running session does not
    see new hooks. Check with a command that takes more than 5 seconds, such as
    `sleep 8`.
@@ -132,6 +135,12 @@ up by hand on each machine:
       }
     ],
     "PostToolUseFailure": [
+      {
+        "matcher": "Bash",
+        "hooks": [{ "type": "command", "timeout": 5, "command": "[ -n \"$HC_TERMINAL_ID\" ] && [ -z \"$HERDR_PANE_ID$HERDR_SOCKET_PATH\" ] && node \"${HERDR_APP_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr-app}/claude/jobs.mjs\" post || true" }]
+      }
+    ],
+    "PermissionDenied": [
       {
         "matcher": "Bash",
         "hooks": [{ "type": "command", "timeout": 5, "command": "[ -n \"$HC_TERMINAL_ID\" ] && [ -z \"$HERDR_PANE_ID$HERDR_SOCKET_PATH\" ] && node \"${HERDR_APP_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr-app}/claude/jobs.mjs\" post || true" }]

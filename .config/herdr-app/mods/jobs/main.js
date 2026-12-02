@@ -12,7 +12,7 @@ import { props, focused, hc, run, shared, setShared, notify, checking, window as
 import { panelTheme as theme } from "./shared-theme.js";
 import { nowSec as now, dur } from "./shared-util.js";
 import { PANEL_HEAD as HEAD, LIST_ROW, LIST_GAP, ROW_RADIUS } from "./shared-theme.js";
-import { listJobs as jobs, jobClock, jobKey, SRC, JOB_KEYS as KEYS, JobTracker, initHistory, recordHistory, historySettled, terminalIdle } from "./shared-jobs.js";
+import { listJobs as jobs, jobClock, jobKey, SRC, JOB_KEYS as KEYS, JobTracker, initHistory, recordHistory, historySettled, jobGone } from "./shared-jobs.js";
 
 // How often a "running" job is checked for being one that nothing runs for any more, and how many idle answers in a row
 // clear it: a transient idle moment between two commands of a line must not.
@@ -71,8 +71,9 @@ export default class Jobs extends View {
   }
 
   // A "running" job that nothing runs for any more (a killed herdr-run wrapper, a Claude that ended, a label that came
-  // late) would be listed for ever: its terminal is asked now and then, and its labels are cleared once it has been at
-  // its shell prompt twice in a row.
+  // late, a Claude command that was denied or stopped) would be listed for ever: it is checked now and then, and its
+  // labels are cleared once nothing has run it twice in a row (jobGone: its shell is at the prompt, or for Claude's
+  // command, Claude has no process started since the job did).
   dropStale(alive) {
     const keys = new Set();
     for (const j of alive) {
@@ -83,8 +84,8 @@ export default class Jobs extends View {
       if (rec.busy || now() - rec.at < IDLE_CHECK_EVERY || now() - j.start < IDLE_CHECK_EVERY) continue;
       rec.busy = true;
       rec.at = now();
-      terminalIdle(j.address)
-        .then((idle) => { rec.n = idle === true ? rec.n + 1 : 0; if (rec.n >= IDLE_CLEARS_AFTER) this.clear(j.address); })
+      jobGone(j)
+        .then((gone) => { rec.n = gone === true ? rec.n + 1 : 0; if (rec.n >= IDLE_CLEARS_AFTER) this.clear(j.address); })
         .finally(() => { rec.busy = false; });
     }
     for (const k of Object.keys(this.idle)) if (!keys.has(k)) delete this.idle[k];

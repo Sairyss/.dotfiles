@@ -9,8 +9,8 @@ Repo-wide rules are in `AGENTS.md`.
 `alt-h` / `alt-l` (`agents-tree.left` / `.right` in `keys.json`, handled by
 `mods/agents-tree/`) go to the pane on the left / right. From the pane at the
 edge they go to the previous / next tab. The app does not say whether
-`pane.go` moved, so the mod looks at the focused pane a moment later. Like
-`alt-p`, it needs the `agents-tree` mod to be running (sidebar shown).
+`pane.go` moved, so the mod looks at the focused pane a moment later. It
+needs the `agents-tree` mod to be running (sidebar shown).
 `alt-[` and `alt-]` still move between tabs only.
 
 ## Tab history (`mods/tab-history/`)
@@ -45,16 +45,16 @@ It follows the focused tab in `render()`, which the app calls on every focus
 or tab change, so there is no polling. A key command may be handed to the
 panel copy when that is shown, or to both copies; it runs once either way.
 `alt-i` used to be `agent.next`; that moved to `alt-y` / `alt-u` (and
-`agents-tree.waiting` from `alt-y` to `alt-p`).
+`agents-tree.waiting` lost its own key).
 
 ## Jump to what is waiting
 
-`alt-p` (`agents-tree.waiting` in `keys.json`, handled by `mods/agents-tree/`)
-goes to the most recent agent that is done or needs input, or job that
-finished or failed. The focused terminal is skipped. Each press takes one it
-has not gone to yet, newest first, and starts over when all were visited. It
-only works with a layout that uses the `agents-tree` mod (ours, not the
-shipped ones).
+`prefix h` (`prefix.waiting` in `keys.json`, which runs
+`agents-tree.waiting`, handled by `mods/agents-tree/`) goes to the most recent
+agent that is done or needs input, or job that finished or failed. The
+focused terminal is skipped. Each press takes one it has not gone to yet,
+newest first, and starts over when all were visited. It only works with a
+layout that uses the `agents-tree` mod (ours, not the shipped ones).
 
 ## Neovim panel
 
@@ -500,13 +500,13 @@ shows only what one source ran (zsh, run, claude, then all again).
 
 Commands: everything typed in a shell in the focused space's folder or below it,
 however short, from atuin's history (`lib/shell-history.js`). Today's by
-default, `a` shows all of them (the newest 500 of the git repo around the
+default, `a` shows all of them (the newest 5000 of the git repo around the
 folder, cut to the folder). One line per command, newest first (state, the
 command, the folder it ran in, how long it took, how long ago, a failed exit
 status, Run again); `space` opens it as a card. No output is kept. Moving around
 and listing (`cd`, `z`, `ls`, ...: `SKIP` in the lib), what atuin's
 `history_filter` drops, and commands that look secret are not listed. atuin is
-asked when the view opens and every 5 seconds while it shows (about 15 ms a
+asked when the view opens and every 5 seconds while it shows (about 25 ms a
 call). atuin is `$ATUIN_BIN`, else on `PATH`, else `~/.atuin/bin/atuin`; on a
 connected machine's space it runs there.
 

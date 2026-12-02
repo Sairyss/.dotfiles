@@ -6,6 +6,9 @@
 // Usage (stdin = the hook's JSON):  jobs.mjs pre | post | end
 //   PreToolUse (Bash)                          -> pre   (after the threshold, in a detached watcher: state working)
 //   PostToolUse / PostToolUseFailure (Bash)    -> post  (state done / failed, if it got that far)
+//   PermissionDenied (Bash)                    -> post  (state failed: auto mode refused it after `pre` ran. A denial
+//                                                        at a permission prompt sends nothing: mods/jobs drops that job
+//                                                        once no process of Claude runs it, see lib/jobs.js jobGone)
 //   SessionEnd (optional)                      -> end   (removes the job labels: Claude is gone, nothing runs for it)
 // Settings (environment): HERDR_APP_JOBS_THRESHOLD seconds before a command counts as a job (5);
 // HERDR_APP_JOBS_IGNORE programs that never do; HC_BIN the hc program. Needs node and hc; does nothing outside
@@ -47,7 +50,8 @@ const now = () => Math.floor(Date.now() / 1000);
 const TAIL = 1500;
 function output(input) {
   const r = input.tool_response;
-  const err = String(input.error ?? "");
+  // a denied command never ran: the reason is all there is to show
+  const err = input.hook_event_name === "PermissionDenied" ? `Denied: ${input.reason ?? ""}` : String(input.error ?? "");
   const text = typeof r === "string" ? r : [r?.stdout, r?.stderr].filter(Boolean).join("\n") || err;
   const m = /^Exit code (\d+)/.exec(err);
   const exit = m ? Number(m[1]) : input.hook_event_name === "PostToolUse" && r?.interrupted !== true ? 0 : null;
@@ -122,7 +126,7 @@ if (mode === "pre") {
   const end = now();
   // quick commands never got labels; a slow one leaves done/failed until the mod sees you look at the terminal
   if (j && (end - j.start >= THRESHOLD || existsSync(`${file}.marked`))) {
-    const failed = input.hook_event_name === "PostToolUseFailure" || input.tool_response?.interrupted === true;
+    const failed = ["PostToolUseFailure", "PermissionDenied"].includes(input.hook_event_name) || input.tool_response?.interrupted === true;
     const out = output(input);
     const tail = SECRET.test(j.cmd) ? "" : out.tail;
     const args = [`job=${j.name}`, `job.cmd=${j.cmd}`, `job.start=${j.start}`, `job.end=${end}`, `job.state=${failed ? "failed" : "done"}`, "job.src=claude", `job.cwd=${j.cwd}`, "job.until=", `job.exit=${out.exit ?? ""}`, `job.tail=${tail}`];

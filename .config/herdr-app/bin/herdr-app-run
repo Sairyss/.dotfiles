@@ -555,6 +555,8 @@ case ${mode:-default} in
     # terminal's program is not known, so it never counts
     for i in "$fi" "${!T_ID[@]}"; do
       ((i >= 0)) && [[ ${T_SPACE[i]} == "$f_space" && ${T_REMOTE[i]} == 0 ]] && is_shell "${T_PROG[i]}" || continue
+      # a typed `cd` that fails would leave the command to run in the terminal's own folder
+      [[ -z $cmd || -z $opt_cwd || -d $opt_cwd ]] || fail "--cwd: no such directory: $opt_cwd"
       # the one on screen stays; any other goes on screen (with --from, the "focused" one may be in another space)
       ((i == app_fi)) || [[ -n $bg ]] || go_to "$i"
       # a cd of its own line first: the command then runs (and is kept in the history) in that folder, by itself

@@ -34,11 +34,11 @@ command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/sc
 
 [ui.preview_panel]
 header = "{split:\\t:2}  ({split:\\t:4})"
-footer = "enter: jump to the agent  ^w: next finished/blocked  ^d: close its tab"
+footer = "enter: jump to the agent  ^b: next finished/blocked  ^d: close its tab"
 
 [keybindings]
 enter = "actions:focus"
-ctrl-w = "actions:waiting"
+ctrl-b = "actions:waiting"
 ctrl-d = "actions:close"
 
 [actions.focus]

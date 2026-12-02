@@ -81,7 +81,7 @@ export function listJobs({ all = false } = {}) {
       start, end, until,
       space: qualify(t.address, l["herdr.space"]), tab: qualify(t.address, l["herdr.tab"]),
       where: l.where ?? "", cwd: l["job.cwd"] || t.cwd || "",
-      exit, tail,
+      exit, tail, agentStatus: typeof t.status === "string" ? t.status : "",
     });
   }
   for (const a of Object.keys(jobSeen)) if (!out.some((j) => j.address === a)) delete jobSeen[a]; // a new job gets its own first sight
@@ -153,6 +153,20 @@ export async function terminalIdle(address) {
   try {
     const r = await appJobs(["idle", address]);
     return r.code === 0 ? true : r.code === 1 && !r.stderr ? false : null;
+  } catch { return null; }
+}
+
+// Does nothing run the job any more? null when that can't be told. An agent's command (Claude's) on this computer: no
+// process of the agent started since the job did (bin/herdr-app-jobs target exits 3), as its terminal never goes back
+// to a shell prompt; a command the agent was denied, or one it stopped, never reports its end. Any other job (and an
+// agent's on a connected machine, whose pids are not ours): its terminal is at its shell prompt. An agent that waits
+// for you (blocked: its permission prompt) has not started the command yet, so it can't be told then.
+export async function jobGone(j) {
+  if (!SRC[j.src]?.agent || j.address.includes("/")) return terminalIdle(j.address);
+  if (j.agentStatus === "blocked") return null;
+  try {
+    const r = await appJobs(["target", j.address, ...processArgs(j)]);
+    return r.code === 0 ? false : r.code === 3 ? true : null;
   } catch { return null; }
 }
 
