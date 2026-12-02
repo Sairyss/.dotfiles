@@ -43,3 +43,9 @@ gui:
     defaultFgColor:
       - "#c8d3f5"
   nerdFontsVersion: "3"
+keybinding:
+  universal:
+    # ctrl-u/d page the file (and other) lists; the diff panel keeps PgUp/PgDn (and J/K). Lazygit binds ctrl-u/d
+    # to scrolling the diff by default, so that alternate is disabled to free the keys.
+    prevPage: "<ctrl+u>"
+    nextPage: "<ctrl+d>"
