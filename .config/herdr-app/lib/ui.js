@@ -33,7 +33,7 @@ export function panelHeader(t, id, open, toggle, name, summary, extra) {
   return h_flex().id(id).h(PANEL_HEAD).mx(10).px(4).gap(6).items_center().rounded(ROW_RADIUS).flex_none().hover((x) => x.bg(t.hover))
     .child(h_flex().id(`${id}-toggle`).flex_1().min_w(0).h_full().gap(6).items_center().cursor_pointer()
       .tooltip(open ? "Collapse" : "Expand").on_click(toggle)
-      .child(div().flex_none().text_size(12.5).text_color(t.muted).child(name)).child(summary))
+      .child(div().flex_none().text_size(11.5).text_color(t.muted).child(name)).child(summary))
     .when(Boolean(extra), (el) => el.child(extra))
     .child(div().id(`${id}-chevron`).h_full().flex_none().flex().items_center().cursor_pointer().on_click(toggle)
       .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(8).flex_none().text_color(t.dim)));

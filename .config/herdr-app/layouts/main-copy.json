@@ -59,20 +59,6 @@
               "min": 22
             },
             {
-              "id": "jobs",
-              "type": "block",
-              "content": {
-                "mod": "jobs",
-                "props": {
-                  "block": "jobs"
-                }
-              },
-              "size": {
-                "px": 24
-              },
-              "min": 0
-            },
-            {
               "id": "tab-history-panel",
               "type": "block",
               "content": {
@@ -83,10 +69,24 @@
                 }
               },
               "size": {
-                "px": 24
+                "px": 20
               },
               "min": 0,
               "hidden": true
+            },
+            {
+              "id": "nvim",
+              "type": "block",
+              "content": {
+                "mod": "nvim",
+                "props": {
+                  "block": "nvim"
+                }
+              },
+              "size": {
+                "px": 20
+              },
+              "min": 0
             },
             {
               "id": "tab-history",
@@ -96,6 +96,20 @@
               },
               "size": {
                 "px": 0
+              },
+              "min": 0
+            },
+            {
+              "id": "jobs",
+              "type": "block",
+              "content": {
+                "mod": "jobs",
+                "props": {
+                  "block": "jobs"
+                }
+              },
+              "size": {
+                "px": 20
               },
               "min": 0
             }
@@ -118,7 +132,7 @@
           "id": "tabs",
           "type": "block",
           "content": {
-            "mod": "tabs"
+            "mod": "tab-groups"
           },
           "size": {
             "px": 42
@@ -137,7 +151,7 @@
                 "pane": {
                   "header": {
                     "content": {
-                      "mod": "pane"
+                      "mod": "pane-header"
                     },
                     "reveal": "always",
                     "height": 30,
@@ -243,20 +257,6 @@
               "min": 120
             },
             {
-              "id": "nvim",
-              "type": "block",
-              "content": {
-                "mod": "nvim",
-                "props": {
-                  "block": "nvim"
-                }
-              },
-              "size": {
-                "px": 24
-              },
-              "min": 0
-            },
-            {
               "id": "slack-unread",
               "type": "block",
               "content": {
@@ -266,7 +266,7 @@
                 }
               },
               "size": {
-                "px": 24
+                "px": 20
               },
               "min": 0
             },
@@ -280,7 +280,7 @@
                 }
               },
               "size": {
-                "px": 24
+                "px": 20
               },
               "min": 0
             }

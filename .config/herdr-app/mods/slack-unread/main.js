@@ -26,18 +26,18 @@ import { WebSocket } from "websocket";
 import { props, exec, run, shared, setShared, checking } from "herdr";
 import { panelTheme as theme } from "./shared-theme.js";
 import { secretValues } from "./shared-secrets.js";
-import { PANEL_HEAD as HEAD } from "./shared-theme.js";
+import { PANEL_HEAD as HEAD, IDLE_HEAD } from "./shared-theme.js";
 
 
 const MAX_ITEMS = 40;
-const ROW = 46, PAD = 6, MAX_H = 290, SETUP_H = 230, IDLE_H = HEAD;
+const ROW = 46, PAD = 6, MAX_H = 290, SETUP_H = 230, IDLE_H = IDLE_HEAD;
 // Header row in the look of the usage panel (over9k-usage): name and summary toggle the list, `extra` (a button) keeps
 // its own click, and a chevron closes the row on the right. Kept the same in every sidebar mod.
 function header(t, id, open, toggle, name, summary, extra) {
   return h_flex().id(id).h(HEAD).mx(10).px(4).gap(6).items_center().rounded(6).flex_none().hover((x) => x.bg(t.hover))
     .child(h_flex().id(`${id}-toggle`).flex_1().min_w(0).h_full().gap(6).items_center().cursor_pointer()
       .tooltip(open ? "Collapse" : "Expand").on_click(toggle)
-      .child(div().flex_none().text_size(12.5).text_color(t.muted).child(name)).child(summary))
+      .child(div().flex_none().text_size(11.5).text_color(t.muted).child(name)).child(summary))
     .when(Boolean(extra), (el) => el.child(extra))
     .child(div().id(`${id}-chevron`).h_full().flex_none().flex().items_center().cursor_pointer().on_click(toggle)
       .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(8).flex_none().text_color(t.dim)));
@@ -428,7 +428,7 @@ sleep 0.3; "$q" org.kde.KWin /Scripting org.kde.kwin.Scripting.unloadScript herd
 
     const n = this.items.length, trouble = this.status === "reconnecting";
     // Nothing new and nothing wrong: one quiet line.
-    if (!n && !trouble) return h_flex().size_full().px(16).items_center().bg(t.chrome).border_t(1).border_color(t.border).text_size(11.5).text_color(t.dim).child(this.status === "starting" ? "Slack · connecting…" : "Slack · no new messages");
+    if (!n && !trouble) return h_flex().size_full().px(14).items_center().bg(t.chrome).border_t(1).border_color(t.border).text_size(10.5).text_color(t.dim).child(this.status === "starting" ? "Slack · connecting…" : "Slack · no new messages");
     const total = this.items.reduce((s, i) => s + i.count, 0);
 
     const row = (it) => h_flex().id(`su-${it.id}`).px(8).py(5).gap(8).flex_none().items_start().rounded(8).cursor_pointer()

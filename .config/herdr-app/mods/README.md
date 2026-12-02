@@ -11,7 +11,51 @@ Repo-wide rules are in `AGENTS.md`.
 edge they go to the previous / next tab. The app does not say whether
 `pane.go` moved, so the mod looks at the focused pane a moment later. It
 needs the `agents-tree` mod to be running (sidebar shown).
-`alt-[` and `alt-]` still move between tabs only.
+`alt-[` and `alt-]` (and `ctrl-pageup` / `ctrl-pagedown`, `ctrl-shift-tab`
+and the wheel over the tab bar) move between tabs only. All of them go in the
+order the tab bar draws, terminals, then agents, then apps, and wrap around
+(`tab-groups.next` / `.prev`, `mods/tab-groups/`), not in the order the tabs
+were made. `agents-tree` calls the same commands from the pane at the edge, so
+it needs the `tab-groups` mod in the tab bar too.
+
+## Tab bar groups (`mods/tab-groups/`)
+
+The tab bar sorts the tabs of the shown space by how you reach them:
+
+- **Terminals** (`prefix j`): plain shells and tabs `herdr-run` opened for a
+  job (bolt icon). Named after the tab, else the job's command, else the
+  folder. No numbers.
+- **Agents**: tabs with an agent in them, numbered `1`-`9`; `ctrl-1`..`ctrl-9`
+  (`tab-groups.agent-N` in `keys.json`) jump to them. `tab-groups.agent-next`
+  / `.agent-prev` step through the agents of the space (not bound).
+- **Apps**: one icon each at the right edge, hover for the name and folder.
+  Their own keys (`prefix n`, `b`, ...) go to them.
+
+Every agent has its own colour, in every space, to tell the chats apart at a
+glance. The tab bar gives each agent tab a slot when it first sees it (the
+least used of six theme hues, the lowest on a tie), keeps it for as long as the
+tab lives and saves the map in shared state (`tab-groups.agent-colors`). The
+colour is on the agent's number badge, its tab (border and tint when shown)
+and its chat's header (`mods/pane-header/`: a mark, a tint and the name).
+Red is the last slot, since it is also "blocked". With more agents than hues,
+colours repeat.
+
+The same header also shows, after the folder: the repo and branch (the repo is
+looked up with git once per folder, on the pane's machine), a badge with the
+machine's name for a pane on a connected machine, an agent's state with how
+long it has been so (`Working` with its run time, `Needs you 40s`, `done 3m
+ago`, `idle 1h`; from the tab's own clocks) and, as the last item, `↓ N lines`
+when the terminal is scrolled up: click it to go back to the bottom.
+
+A job (typed in a shell or run by `herdr-run`) shows a spinner and its run
+time while it runs, then a dot (done, or failed), as agents do. The app sees
+only the `bash` wrapper `herdr-run` starts a program in, so `herdr-app-run`
+labels the terminal `app=<name>` the moment the app creates it (the wrapper
+repeats it once zsh has started, which also covers connected machines) and
+the bar reads that (also the `nvim`
+label of the neovim config). The table of known apps and their icons is
+`APPS` in `main.js`. A tab started before the label existed stays among the
+terminals until it is reopened (neovim excepted).
 
 ## Tab history (`mods/tab-history/`)
 
@@ -26,6 +70,9 @@ A tab counts as visited once focus stays on it for 300 ms, so tabs passed on
 the way by a multi-step jump (`herdr-app-run` selects the space, then the tab)
 are not recorded. The list holds 20 tabs and is kept in memory (not on disk),
 so saving the mod's files empties it.
+
+Each row shows the icon of what runs in the tab (agent, app or shell,
+`lib/tab-kind.js`).
 
 Optional panel: the `tab-history-panel` block of the layout (hidden; show it
 with the command palette entry "Toggle Tab history panel") lists the history
@@ -61,7 +108,7 @@ layout that uses the `agents-tree` mod (ours, not the shipped ones).
 
 ## Neovim panel
 
-Every open neovim shows in the right panel (`rightbar`), at the top
+Every open neovim shows in the left panel (`sidebar`), below the tab history
 (`mods/nvim/`, a block of the layout): the directory's name, the current file
 and, on the right, the machine (for a connected one) and the number of buffers
 with unsaved changes. Click a row to go to its terminal.
@@ -653,7 +700,8 @@ of this kind uses them too and does not pick its own:
 
 | Constant | Value | Used for |
 | --- | --- | --- |
-| `PANEL_HEAD` | 24 | A panel's header row, and a block folded to it |
+| `PANEL_HEAD` | 20 | A panel's header row, and a block folded to it |
+| `IDLE_HEAD` | 16 | A panel with nothing to show: one dim line (`Jobs: nothing running`) |
 | `LIST_ROW` | 20 | A row (an agent, a job, a neovim, a tab-history entry, a group header); a space row is `LIST_ROW + 2` |
 | `LIST_SUB_ROW` | 16 | A row nested under another (a tab or pane of a space, a sub-agent) |
 | `LIST_GAP` | 6 | Space between the parts of a row |

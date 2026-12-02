@@ -36,6 +36,7 @@ first sight of a job), it says so at the top, and each mod's copy has its own.
 | `sidebar.js` | Sidebar layout: rail detection, folding a panel to its header |
 | `input.js` | Editing a text field of ours: caret, keys, vim normal mode |
 | `textbox.js` | Drawing it: a one-line field, a wrapped multi-line box |
+| `tab-kind.js` | What a tab holds (agent, app, terminal) and its icon; the app table `APPS` and the agent names `AGENTS`; the colour of each agent (`syncAgentColors` assigns, only the tab bar calls it; `agentColorOfTab` reads). Used by the tab bar, the tab history panel, the pane header and the agents list |
 | `jobs.js` | The jobs of the app (labels on terminals): the list, the clock, the tags of who ran them, a job as an agent-like status (`jobStatus`, `jobStatusBy`, `topStatus`) |
 | `shell-history.js` | Commands typed in a folder, from atuin's history |
 | `util.js` | Small pure helpers: paths, durations, machine ids, a space's folder |

@@ -17,7 +17,7 @@ layouts, state, sockets, `.d.ts` files). That state is not tracked;
 | `keys.json` | All key bindings: the app's, and each mod's own in a `mod:<name>` section (see "Keys") |
 | `settings.json` | Theme and other personal settings |
 | `themes/tokyo-night.json` | The Tokyo Night theme |
-| `layouts/main-copy.json` | Our layout (copy of `main`): left `sidebar` (files, spaces, agents, jobs), right `rightbar` (review, neovims, Slack, pipelines, usage, footer) |
+| `layouts/main-copy.json` | Our layout (copy of `main`): left `sidebar` (files, spaces, agents, jobs, tab history, neovims), right `rightbar` (review, Slack, pipelines, usage, footer) |
 | `mods/prefix/` | Prefix key mod; program keys use herdr-app-run |
 | `mods/status-bar/` | Status bar at the bottom of the layout |
 | `mods/sidebar-footer/` | Footer of the right panel: no "Add machine", has date and time |
@@ -26,7 +26,9 @@ layouts, state, sockets, `.d.ts` files). That state is not tracked;
 | `lib/`, `bin/herdr-app-libs` | Code shared by the mods, see `lib/README.md` |
 | `mods/file-tree/` | File tree of the focused folder, opens in neovim; `prefix e` focuses it, Esc goes back |
 | `mods/keys-help/` | Key list popup for any mod, filtered as you type; opened with `openOverlay` and `groups` |
-| `mods/nvim/` | Open neovims (all tabs, machines) in the right panel |
+| `mods/nvim/` | Open neovims (all tabs, machines) in the left panel, below the tab history |
+| `mods/pane-header/` | Pane header; an agent's pane is drawn in its colour (see `mods/README.md`, "Tab bar groups") |
+| `mods/tab-groups/` | Tab bar grouped into terminals, agents (`ctrl-1`..`9`) and apps (icons at the right); see `mods/README.md` |
 | `mods/tab-history/` | Back/forward through visited tabs (`alt-o` / `alt-i`), return on close, optional history panel |
 | `mods/jobs/` | Long-running commands in the sidebar, below the agents |
 | `zsh/jobs.zsh` | zsh hook that publishes slow commands for `mods/jobs/` |
@@ -59,6 +61,8 @@ The first lines of each file say what was changed.
 | `mods/agents-tree/` | `agents` | Sub-agents and background commands below, row sizes, compact header |
 | `mods/sidebar-footer/` | `workspace-chrome` (footer) | No "Add machine", date and time |
 | `mods/status-bar/` | `workspace-status` | Date and time at the right edge |
+| `mods/pane-header/` | `pane` | An agent's pane in that agent's colour: stripe, tint, name; repo and branch, machine badge, state time, scrolled-up button |
+| `mods/tab-groups/` | `tabs` | Tabs sorted into terminals, agents and apps; job spinner and status dot; no numbers |
 
 To check one, for example the spaces mod:
 
@@ -78,6 +82,8 @@ a diff is done:
 | `mods/agents-tree/` | not yet |
 | `mods/sidebar-footer/` | not yet |
 | `mods/status-bar/` | not yet |
+| `mods/pane-header/` | not yet |
+| `mods/tab-groups/` | not yet |
 
 ## Third-party mods
 

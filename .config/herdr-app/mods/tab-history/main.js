@@ -12,14 +12,15 @@ import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { spaces, panes, focused, run, nextCommand, checking, props, shared, setShared } from "herdr";
 import { panelHeader } from "./shared-ui.js";
-import { panelTheme as theme, PANEL_HEAD as HEAD, LIST_ROW, LIST_GAP, ROW_RADIUS } from "./shared-theme.js";
+import { agentColorOfTab, tabContext, classifyTab, kindSig, tabIcon } from "./shared-tab-kind.js";
+import { panelTheme as theme, PANEL_HEAD as HEAD, IDLE_HEAD, LIST_ROW, LIST_GAP, ROW_RADIUS } from "./shared-theme.js";
 
 const MAX = 20; // entries kept; the oldest go first
 // A tab counts as visited once focus has stayed on it this long (ms). Commands that go somewhere in several steps
 // (herdr-app-run's space.select, tab.select, pane.focus) pass through tabs on the way that were never meant.
 const SETTLE = 300;
 // the panel: ROW px per entry, at most SHOWN entries, IDLE_H tall when the history is empty
-const ROW = LIST_ROW + 1, PAD = 6, SHOWN = 5, IDLE_H = HEAD;
+const ROW = LIST_ROW + 1, PAD = 6, SHOWN = 5, IDLE_H = IDLE_HEAD;
 
 // The state of the history. Module level on purpose: every copy of the mod (the tracker, the panel) shares it, so
 // there is no shared-state traffic between them (the app writes shared state to disk). A reload of the mod makes a
@@ -220,7 +221,13 @@ export default class TabHistory extends View {
     // Cheap (a number); the height is a command, so it is set here and not in render().
     cx.timer.every(400, (cx) => {
       core.touch(); // step, jump and prune change the history without it
-      const seen = `${core.version}:${this.panelRows().length}`; // the rows also shrink when a tab closes
+      // the rows also shrink when a tab closes, and a row's icon changes when its tab turns out to be an agent or app
+      const rows = this.panelRows(), ps = panes(), ctx = tabContext();
+      const kinds = rows.map((r) => {
+        const tab = spaces().flatMap((sp) => sp.tabs ?? []).find((x) => x.id === r.id);
+        return tab ? kindSig(classifyTab(tab, ps, ctx)) + (agentColorOfTab(theme(), tab.id) ?? "") : "";
+      }).join("|");
+      const seen = `${core.version}:${rows.length}:${kinds}`;
       if (seen === this.seen) return;
       this.seen = seen;
       this.sizePanel();
@@ -278,18 +285,17 @@ export default class TabHistory extends View {
     const names = new Map();
     // The title like the spaces list: the tab's name without a leading "1 · " number; a tab nobody named (its name
     // is its position) is called after the program in it.
-    const all = panes();
+    const all = panes(), ctx = tabContext();
     for (const sp of spaces()) {
       for (const tab of sp.tabs ?? []) {
-        const ps = all.filter((p) => p.tab === tab.id);
-        const lead = ps.find((p) => p.program?.agent) ?? ps[0];
-        const title = (tab.named ? tab.name : lead?.program?.name || "Tab").replace(/^\d+ \u00b7 /, "");
-        names.set(tab.id, { title, space: sp.name });
+        const it = classifyTab(tab, all, ctx);
+        const title = (tab.named ? tab.name : it.lead?.program?.name || "Tab").replace(/^\d+ \u00b7 /, "");
+        names.set(tab.id, { title, space: sp.name, it, hue: it.kind === "agent" ? agentColorOfTab(t, tab.id) : null });
       }
     }
     const frame = (el) => el.size_full().min_h(0).bg(t.chrome).border_t(1).border_color(t.border);
     if (!hist.length) {
-      return frame(h_flex()).px(16).items_center().text_size(11.5).text_color(t.dim).child("Tab history: empty");
+      return frame(h_flex()).px(14).items_center().text_size(10.5).text_color(t.dim).child("Tab history: empty");
     }
     // newest first, like the list of a browser's history; entries after the cursor (alt-i goes there) are dimmer
     const row = ({ id, i }) => {
@@ -301,7 +307,11 @@ export default class TabHistory extends View {
         .hover((s) => s.bg(here ? t.selected : t.hover))
         .tooltip(`${n?.space ?? ""} · ${n?.title ?? id}\nClick: go to it`)
         .on_click((_e, cx) => { core.goto(id); cx.notify(); })
-        .child(div().size(6).flex_none().rounded(3).bg(here ? t.accent : i > cur ? t.border : t.dim))
+        // an agent's mark, its colour everywhere (tab bar, chat header, agents list)
+        // (the other rows get a dark grey one of the same size, so the icons line up)
+        .child(div().flex_none().w(3).h(14).rounded(2).bg(n?.hue ?? t.border))
+        // what runs there: the agent's, the app's or the shell's icon, lit for the current entry
+        .child(n?.it ? tabIcon(n.it, t, { size: 14, color: here ? t.accent : i > cur ? t.dim : t.muted }) : div().size(14).flex_none())
         // the title takes all the room there is; the space is a small tag that gives way first
         .child(div().flex_1().min_w(0).truncate().text_size(12.5).font_medium()
           .text_color(here ? t.foreground : i > cur ? t.dim : t.muted).child(n?.title ?? "?"))

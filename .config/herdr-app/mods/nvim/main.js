@@ -11,14 +11,14 @@
 // wrapping around; from a terminal that is no nvim, next goes to the first and prev to the last.
 // Props (on the layout block): block, the block's id, so it grows and shrinks with its list.
 import { panelHeader } from "./shared-ui.js";
-import { View, div, image, svg } from "gpui-kit";
+import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { props, terminals, focused, run, shared, setShared, nextCommand, openOverlay, closeOverlay, spaces, window as appWindow } from "herdr";
 import { panelTheme as theme } from "./shared-theme.js";
 import { qualify, baseName as base, nowSec as now } from "./shared-util.js";
-import { PANEL_HEAD as HEAD, LIST_ROW, LIST_GAP } from "./shared-theme.js";
+import { PANEL_HEAD as HEAD, IDLE_HEAD, LIST_ROW, LIST_GAP } from "./shared-theme.js";
 
-const ROW = LIST_ROW, GROUP_H = LIST_ROW, PAD = 6, IDLE_H = HEAD;
+const ROW = LIST_ROW, GROUP_H = LIST_ROW, PAD = 6, IDLE_H = IDLE_HEAD;
 // The block never grows past this many rows; more editors scroll inside it.
 const MAX_ROWS = 5;
 const MAX_H = PAD + HEAD + MAX_ROWS * ROW + 8 + 2 * GROUP_H;
@@ -159,11 +159,10 @@ export default class Nvim extends View {
     return div().size(14).flex_none().flex().items_center().justify_center().child(div().size(7).rounded(4).bg(t.dim + "80"));
   }
 
-  // The program's own icon from the app's table (the tab bar and agents list draw the same), small beside the dot.
-  logo(e, t) {
-    const p = e.program;
-    if (!p?.icon) return null;
-    return p.tint ? svg(p.icon).size(13).flex_none().text_color(t.muted) : image(p.icon).w(13).h(13).flex_none();
+  // Neovim's icon, small beside the dot. Every row is a neovim, so it is not read from the terminal's program: a
+  // neovim that herdr-run started in its wrapper shell reports "bash" there.
+  logo(_e, t) {
+    return svg("icons/nvim.svg").size(13).flex_none().text_color(t.muted);
   }
 
   // The popup of the group button: the same look as the agents' sort menu.
@@ -185,7 +184,7 @@ export default class Nvim extends View {
     const list = this.entries(false);
     const frame = (el) => el.size_full().min_h(0).bg(t.chrome).border_t(1).border_color(t.border);
     if (!list.length) {
-      return frame(h_flex()).px(16).items_center().text_size(11.5).text_color(t.dim).child("Neovim: none open");
+      return frame(h_flex()).px(14).items_center().text_size(10.5).text_color(t.dim).child("Neovim: none open");
     }
     const here = focused()?.terminal;
     const row = (e) => { const logo = this.logo(e, t); return h_flex().id(`nvim-${e.address}`).px(8).h(ROW).gap(LIST_GAP).flex_none().items_center().rounded(6).cursor_pointer()

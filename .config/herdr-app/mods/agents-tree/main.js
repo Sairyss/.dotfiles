@@ -10,6 +10,7 @@ import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, run, shared, setShared, setAgentOrder, nextCommand, openOverlay, closeOverlay, props, window, layout } from "herdr";
 import { panelTheme as theme } from "./shared-theme.js";
+import { agentColorOfTab } from "./shared-tab-kind.js";
 import { findBlock as find, isNarrow, collapsiblePanel } from "./shared-sidebar.js";
 import { PANEL_HEAD as HEAD, LIST_ROW, LIST_SUB_ROW, LIST_GAP, ROW_RADIUS } from "./shared-theme.js";
 import { listJobs } from "./shared-jobs.js";
@@ -136,7 +137,7 @@ export default class Agents extends View {
     run("pane.go", { direction });
     cx.timer.after(60, () => {
       const now = focused()?.pane;
-      if (!before || now === before) run(direction === "right" ? "tab.next" : "tab.prev");
+      if (!before || now === before) run(direction === "right" ? "tab-groups.next" : "tab-groups.prev");
     });
   }
 
@@ -402,6 +403,7 @@ export default class Agents extends View {
 
     const row = (a, i, subs = []) => {
       const pic = icon(a.program, 16, t.foreground);
+      const hue = agentColorOfTab(t, a.tab); // the colour of this agent everywhere (tab bar, pane header)
       const more = detail.get(a.address);
       // An agent on another machine (`vps/t7`) says which.
       const machine = a.address.includes("/") ? a.address.split("/")[0] : null;
@@ -418,7 +420,7 @@ export default class Agents extends View {
           .when(a.focused, (el) => el.bg(t.selected))
           .hover((s) => s.bg(t.hover))
           .on_click(() => run("pane.focus", { pane: a.pane }))
-          .child(div().flex_1().min_w(0).whitespace_nowrap().text_right().text_color(a.focused ? t.foreground : t.muted).child(String(i + 1)))
+          .child(div().flex_1().min_w(0).whitespace_nowrap().text_right().text_color(hue ?? (a.focused ? t.foreground : t.muted)).child(String(i + 1)))
           .child(h_flex().w(14).flex_none().items_center().justify_center().child(this.status(t, a, true)));
       }
       const when = this.since(a);
@@ -462,6 +464,10 @@ export default class Agents extends View {
           cx.notify();
         })
         .on_click(() => run("pane.focus", { pane: a.pane }))
+        // the agent's mark (its colour, as in its tab and its chat's header), icon and title, closer together than the
+        // rest of the row
+        .child(h_flex().flex_1().min_w(0).gap(4).items_center()
+        .when(Boolean(hue), el => el.child(div().flex_none().w(3).h(14).rounded(2).bg(hue)))
         .when(Boolean(pic), el => el.child(div().id(`agent-fold-${a.address}`)
           .when(subs.length > 0, el => el.on_click((_e, cx) => {
             cx.stop_propagation();
@@ -470,7 +476,7 @@ export default class Agents extends View {
           })).child(pic)))
         .child(h_flex().flex_1().min_w(0).gap(5).items_center()
           .child(div().min_w(0).max_w(full && more ? 120 : 200).truncate().text_color(idle ? t.muted : t.foreground).child(name))
-          .when(full && Boolean(more), el => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`\u00b7 ${more}`))))
+          .when(full && Boolean(more), el => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`\u00b7 ${more}`)))))
         .when(Boolean(machine), el => el.child(div().text_size(10).text_color(t.dim).child(machine)))
         .when(subs.length > 0, el => el.child(fold(a, subs)))
         .when(this.hovered === a.address, el => el.child(pin))
@@ -492,28 +498,28 @@ export default class Agents extends View {
     const header = (g) => {
       const open = !this.folded.has(g.id);
       const top = g.members.reduce((m, a) => ((RANK[a.status] ?? 0) > (RANK[m] ?? 0) ? a.status : m), null);
+      // A slim separator instead of a text row, for both views: the name in a small font (the state, in its colour,
+      // or the space), the count (always by priority, only when folded by space) and a hairline. Click folds the group.
       return h_flex()
         .id(g.id)
         .px(8)
-        .pt(2)
-        .h(LIST_ROW)
+        .h(16)
         .flex_none()
-        .gap(6)
+        .gap(5)
         .items_center()
-        .text_size(11)
-        .font_medium()
+        .text_size(10)
         .cursor_pointer()
-        .hover((s) => s.text_color(t.foreground))
+        .tooltip(`${g.label || "Space"} · ${g.members.length}${open ? "" : " (folded)"}`)
         .on_click((_e, cx) => {
           open ? this.folded.add(g.id) : this.folded.delete(g.id);
           cx.notify();
         })
-        .child(div().truncate().text_color(t[g.status] ?? t.dim).child(g.label))
-        .when(byPriority || !open, (el) => el.child(div().text_color(t.dim).child(String(g.members.length))))
-        .child(div().flex_1())
-        .when(!open, (el) => el
-          .when(!byPriority && top && top !== "idle", (el) => el.child(this.status(t, { status: top }, true)))
-          .child(svg("mods/workspace-chrome/chevron-right.svg").size(11).flex_none().text_color(t.dim)));
+        .child(div().min_w(0).max_w(160).truncate().font_medium()
+          .text_color(byPriority ? t[g.status] ?? t.dim : g.id === "pinned" ? t.dim : t.muted).child(g.label))
+        .when(byPriority || !open, (el) => el.child(div().flex_none().text_color(t.dim).child(String(g.members.length))))
+        .child(div().flex_1().h(1).bg(t.border))
+        .when(!open && !byPriority && top && top !== "idle", (el) => el.child(this.status(t, { status: top }, true)))
+        .when(!open, (el) => el.child(svg("mods/workspace-chrome/chevron-right.svg").size(10).flex_none().text_color(t.dim)));
     };
     const rows = collapsed
       ? list.flatMap(withKids)
@@ -551,7 +557,7 @@ export default class Agents extends View {
                 .cursor_pointer()
                 .tooltip(open ? "Collapse" : "Expand")
                 .on_click((_e, cx) => { setOpen(!open); cx.notify(); })
-                .child(div().flex_none().text_size(12.5).text_color(t.muted).child("Agents")),
+                .child(div().flex_none().text_size(11.5).text_color(t.muted).child("Agents")),
             )
             .child(
               div()

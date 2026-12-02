@@ -11,13 +11,13 @@ import { v_flex, h_flex } from "gpui-base";
 import { props, focused, hc, run, shared, setShared, notify, checking, window as appWindow } from "herdr";
 import { panelTheme as theme } from "./shared-theme.js";
 import { nowSec as now, dur } from "./shared-util.js";
-import { PANEL_HEAD as HEAD, LIST_ROW, LIST_GAP, ROW_RADIUS } from "./shared-theme.js";
+import { PANEL_HEAD as HEAD, IDLE_HEAD, LIST_ROW, LIST_GAP, ROW_RADIUS } from "./shared-theme.js";
 import { listJobs as jobs, jobClock, jobKey, SRC, JOB_KEYS as KEYS, JobTracker, initHistory, recordHistory, historySettled, jobGone } from "./shared-jobs.js";
 
 // How often a "running" job is checked for being one that nothing runs for any more, and how many idle answers in a row
 // clear it: a transient idle moment between two commands of a line must not.
 const IDLE_CHECK_EVERY = 10, IDLE_CLEARS_AFTER = 2;
-const ROW = LIST_ROW, PAD = 6, MAX_H = 260, IDLE_H = HEAD; // ROW: one line per job
+const ROW = LIST_ROW, PAD = 6, MAX_H = 260, IDLE_H = IDLE_HEAD; // ROW: one line per job
 // Header row: panelHeader in lib/ui.js (the same in every sidebar mod).
 const header = panelHeader;
 
@@ -136,7 +136,7 @@ export default class Jobs extends View {
     const list = jobs();
     const frame = (el) => el.size_full().min_h(0).bg(t.chrome).border_t(1).border_color(t.border);
     if (!list.length) {
-      return frame(h_flex()).px(16).items_center().text_size(11.5).text_color(t.dim).child("Jobs: nothing running");
+      return frame(h_flex()).px(14).items_center().text_size(10.5).text_color(t.dim).child("Jobs: nothing running");
     }
     const running = list.filter((j) => j.state === "working").length;
     const row = (j) => h_flex().id(`job-${j.address}`).h(ROW).px(8).gap(LIST_GAP).flex_none().items_center().rounded(ROW_RADIUS).cursor_pointer()

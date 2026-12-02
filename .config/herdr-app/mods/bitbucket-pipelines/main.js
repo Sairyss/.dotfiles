@@ -199,7 +199,7 @@ export default class BitbucketPipelines extends View {
     // nothing to fold yet (or an error without a list from before): one line, with the message
     if (!this.items.length) {
       const msg = this.error ?? (this.loading ? "loading…" : "none of yours in the last 100");
-      return frame().child(bar("bp-head").child(div().flex_none().text_color(t.muted).child("Pipelines"))
+      return frame().child(bar("bp-head").child(div().flex_none().text_size(11.5).text_color(t.muted).child("Pipelines"))
         .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).tooltip(this.error ?? "").child(msg)).child(reload()));
     }
 
@@ -231,7 +231,7 @@ export default class BitbucketPipelines extends View {
         .child(h_flex().id("bp-toggle").flex_1().min_w(0).h_full().gap(6).items_center().cursor_pointer()
           .tooltip(this.error ? `${this.error}\n${this.open ? "Collapse" : "Expand"}` : this.open ? "Collapse" : "Expand")
           .on_click((_e, cx) => this.toggle(cx))
-          .child(div().flex_none().text_color(t.muted).child("Pipelines"))
+          .child(div().flex_none().text_size(11.5).text_color(t.muted).child("Pipelines"))
           .child(h_flex().flex_1().min_w(0).justify_end().gap(6).items_center().overflow_hidden()
             // folded: the newest pipeline's state is the summary (dot, word, age)
             .when(!this.open, (el) => el.child(div().size(7).flex_none().rounded_full().bg(colour(top)))

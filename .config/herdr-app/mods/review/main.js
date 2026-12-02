@@ -713,8 +713,8 @@ export default class Review extends View {
       .on_key_down((e, cx2) => this.key(e, cx2))
       // a click gives the panel the keyboard, unless it was a click that moved to a terminal
       .on_click(() => { if (!this.leaving || Date.now() - this.leaving > 400) this.handle.focus(); })
-      .child(h_flex().h(34).px(10).items_center().gap(8)
-        .child(div().text_size(14).font_semibold().child("Review"))
+      .child(h_flex().h(28).px(10).items_center().gap(8)
+        .child(div().text_size(12.5).font_semibold().child("Review"))
         .child(div().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(spaces().find((sp) => sp.active)?.name ?? ""))
         .when(list.length > 0, (el) => el.child(div().px(8).h(18).flex().items_center().rounded(9).bg(t.selected).text_size(11).font_medium().text_color(t.muted).child(String(list.length))))
         .child(div().flex_1())

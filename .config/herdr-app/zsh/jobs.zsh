@@ -29,7 +29,7 @@ autoload -Uz add-zsh-hook
 typeset -g _hj_hc=${HC_BIN:-hc}
 typeset -gi _hj_threshold=${HERDR_APP_JOBS_THRESHOLD:-5}
 # default list: keep in step with JOBS_IGNORE in bin/herdr-app-run
-typeset -ga _hj_ignore=(${=HERDR_APP_JOBS_IGNORE:-nvim vim vi emacs nano less more man ssh mosh tmux screen zellij htop top btop lazygit lazydocker tig fzf yazi ranger broot k9s herdr claude zsh bash sh fish dash su python python3 node psql mysql sqlite3})
+typeset -ga _hj_ignore=(${=HERDR_APP_JOBS_IGNORE:-nvim vim vi emacs nano less more man ssh mosh tmux screen zellij htop top btop lazygit lazydocker tig fzf yazi ranger broot k9s herdr claude zsh bash sh fish dash su python python3 node psql mysql sqlite3 codex gemini opencode amp copilot crush pi cursor goose helix hx bottom btm nnn lf gitui lnav})
 typeset -ga _hj_wrappers=(sudo doas command builtin exec nohup time nice env caffeinate)
 typeset -g _hj_cmd= _hj_label= _hj_cwd= _hj_flag=${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/herdr-app-job-$$
 typeset -gF _hj_start=0

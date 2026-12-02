@@ -9,7 +9,9 @@
 import { theme, settings } from "herdr";
 
 // The height of a panel's header row, and of a one-line block folded to its header.
-export const PANEL_HEAD = 24;
+export const PANEL_HEAD = 20;
+// The height of a panel with nothing to show: one dim line ("Jobs: nothing running"), lower than a header.
+export const IDLE_HEAD = 16;
 // Size of the rows of the sidebar lists (agents, spaces, jobs, neovim, tab history), so they all have the same
 // rhythm: a list row, a row nested under it (a tab or pane of a space, a sub-agent), and the gap between the parts
 // of a row. A new list panel takes these, it doesn't pick its own. A space row is LIST_ROW + 2 (it has an avatar).
