@@ -397,7 +397,7 @@ go_to() {
   do_app pane.focus --pane "${T_PANE[$1]}"
 }
 
-# go_to_space INDEX: show the terminal's space only, on the tab it last showed (like alt-j / alt-k do), not on the
+# go_to_space INDEX: show the terminal's space only, on the tab it last showed (like going to a space by key does), not on the
 # tab of that terminal. For callers that only want to be in the space, where resetting its tab would be a surprise.
 go_to_space() {
   do_app space.select --id "${T_SPACE[$1]}"

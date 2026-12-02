@@ -24,7 +24,7 @@ layouts, state, sockets, `.d.ts` files). That state is not tracked;
 | `mods/spaces-tree/` | Spaces with their tabs nested below, tab count, the key (`prefix M`) in each square |
 | `mods/agents-tree/` | Agents with sub-agents and background commands below |
 | `lib/`, `bin/herdr-app-libs` | Code shared by the mods, see `lib/README.md` |
-| `mods/file-tree/` | File tree of the focused folder, opens in neovim; `prefix a` focuses it, Esc goes back |
+| `mods/file-tree/` | File tree of the focused folder, opens in neovim; `prefix e` focuses it, Esc goes back |
 | `mods/keys-help/` | Key list popup for any mod, filtered as you type; opened with `openOverlay` and `groups` |
 | `mods/nvim/` | Open neovims (all tabs, machines) in the left panel, below the tab history |
 | `mods/pane-header/` | Pane header; an agent's pane is drawn in its colour (see `mods/README.md`, "Tab bar groups") |
@@ -35,9 +35,9 @@ layouts, state, sockets, `.d.ts` files). That state is not tracked;
 | `claude/`, `bin/herdr-app-claude` | Claude Code plugin with the hooks for `mods/jobs/` and `mods/file-tree/` (see "Claude Code hooks") |
 | `claude/jobs.mjs` | Claude Code hook that publishes Claude's slow Bash commands for `mods/jobs/` |
 | `claude/statusline.sh` | Claude Code status line; also saves the rate limits for the over9k-usage mod |
-| `mods/jobs-popup/`, `bin/herdr-app-jobs` | `prefix b`: every job with its details, and buttons to stop a running one |
+| `mods/jobs-popup/`, `bin/herdr-app-jobs` | `prefix o`: every job with its details, and buttons to stop a running one |
 | `mods/slack-unread/` | New Slack messages in the right panel, read-only |
-| `mods/over9k-prompts/` | Timeline panel, ✕ hides it, `alt-t` shows it (herdr-over9k fork) |
+| `mods/over9k-prompts/` | Timeline panel, ✕ hides it (herdr-over9k fork) |
 | `mods/bitbucket-pipelines/` | Your last 3 Bitbucket pipelines in the right panel |
 | `mods/tv/` | Television channels as a native picker |
 | `mods/copy-mode/` | Vim-style copy mode on the native selection |
@@ -166,7 +166,7 @@ app arrives as a command without the layer it was pressed in. An entry is
 `"key": "prefix.<action>"` (`prefix.tv:<channel>` opens that television
 channel) or `"key": { "_name": "Find", ... }`, a layer that waits for the next
 key and lists its keys (nesting works). The agent keys `1`-`9` are listed as one
-first entry, `1-9`, of the other keys. The space keys `q`..`p`
+first entry, `1-9`, of the other keys. The space keys `r` `t` `y` `u`
 (`prefix.space-<key>` goes to the space marked on it) are a block of their own
 above them, listed only when a space is marked on them, with a line between
 (`ROOT_GROUPS` in `mods/prefix/main.js`, not in `keys.json`: the app drops the

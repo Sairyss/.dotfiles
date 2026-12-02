@@ -31,7 +31,7 @@ const ENTER = {
 const MAX = 20; // entries kept; the oldest go first
 // A tab counts as visited once focus has stayed on it this long (ms). Commands that go somewhere in several steps
 // (herdr-app-run's space.select, tab.select, pane.focus) pass through tabs on the way that were never meant.
-const SETTLE = 300;
+const SETTLE = 1000;
 // the panel: ROW px per entry, at most SHOWN entries, IDLE_H tall when the history is empty
 const ROW = LIST_ROW + 1, PAD = 6, SHOWN = 5, IDLE_H = IDLE_HEAD;
 
@@ -51,6 +51,7 @@ class Core {
     this.last = null; // { tab, terminal }: the focus as observe() last saw it (nothing is focused while a popup closes)
     this.goingTo = null; // { id, until }: the tab toggle() just selected; focus may not have moved there yet
     this.pending = null; // a tab focus moved to that is not in the history yet
+    this.timed = false; // a commit() timer runs for the pending tab
     this.pendingAt = 0;
     this.seen = { tracker: [], panel: [] }; // key commands run, to pair duplicates (see command())
   }
@@ -98,12 +99,18 @@ class Core {
     }
     this.prune(live);
     if (now === this.hist[this.cur]) return;
-    // a new visit, once focus stays: see commit(). Without a cx (a key press) step() flushes it itself.
+    // a new visit, once focus stays: see commit(). Without a cx (a key press) there is no timer: step() and goto()
+    // flush it themselves, and the next render (with a cx) starts the timer if none runs for it (`timed`), so a tab
+    // that a key press found pending, and that you then stay on, is recorded too.
     // (also when it has been pending for long: its timer died with a copy that was reloaded or closed)
     if (this.pending !== now || Date.now() - this.pendingAt > 2 * SETTLE) {
       this.pending = now;
       this.pendingAt = Date.now();
-      cx?.timer.after(SETTLE, () => this.commit(now));
+      this.timed = false;
+    }
+    if (cx && !this.timed) {
+      this.timed = true;
+      cx.timer.after(SETTLE, () => this.commit(now));
     }
   }
 
@@ -115,6 +122,9 @@ class Core {
   }
 
   // Record the pending tab as a visit: drop what was ahead of the cursor, and an older entry for the same tab.
+  // This skips the SETTLE wait, so only a command that works from the tab you are on on purpose (back / forward, a
+  // click on the panel) may call it. A key that moves on right away (toggle, enter) must not: skimming through
+  // tabs would put every one of them in the history (see "Tab history" in mods/README.md).
   flush() {
     const id = this.pending;
     this.pending = null;
@@ -172,8 +182,7 @@ class Core {
   // so the next press comes back (tab 1, 3, toggle: 1, toggle: 3, ...), unlike back(), which goes on further. It goes
   // by recency, so after back() it may go to a tab ahead of the cursor.
   toggle() {
-    this.observe();
-    this.flush();
+    this.observe(); // no flush(): a tab you only passed through (under SETTLE ms) must not become a visit
     // a second press right after the first: focus may still be on the old tab, but we are on our target
     const here = this.goingTo && Date.now() < this.goingTo.until ? this.goingTo.id : this.focusNow()?.tab;
     const live = this.liveTabs();
@@ -190,7 +199,8 @@ class Core {
     const fallback = ENTER[kind];
     if (!fallback) return;
     this.observe(); // be current first: the focus may have changed since the last render
-    this.flush();
+    // no flush() here (nor in toggle()): a tab you only passed through, e.g. the one a space key lands on just before
+    // this key moves on, stays out of the history; only back() / forward() count the tab you are on
     const f = this.focusNow();
     const space = spaces().find((s) => s.active);
     const here = f?.tab;

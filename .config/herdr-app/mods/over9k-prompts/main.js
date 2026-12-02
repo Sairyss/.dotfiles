@@ -1,6 +1,6 @@
 // The Timeline: your prompts in all Claude Code agents (every machine), or just the one you're in, the right panel's "Timeline"
 // (its own layout block "timeline": ✕ in its header hides it and stops all
-// reading; alt-t shows it again). Newest first, on a line with a dot each: the
+// reading; the palette entry "Toggle Timeline" shows it again). Newest first, on a line with a dot each: the
 // prompt, when you sent it, how long the agent worked on it and when it finished
 // (or that it's still working), the tokens it wrote (↓, as the CLI counts them:
 // while it works, the CLI's own counter, read off its screen, since the transcript
@@ -61,7 +61,7 @@ function summary(p) {
 const isClaude = (a) => a.app === "claude-code" || a.program?.key === "claude" || /claude/i.test(a.program?.name ?? "");
 const where = (addr) => { const i = addr.indexOf("/"); return i > 0 ? { machine: addr.slice(0, i), term: addr.slice(i + 1) } : { machine: null, term: addr }; };
 // The layout block that holds this mod (layouts/main-copy.json). Hiding it
-// (close button, or alt-t = layout.toggle:timeline) pauses all reading.
+// (close button, or the palette entry "Toggle Timeline" = layout.toggle:timeline) pauses all reading.
 const BLOCK = "timeline";
 const hidden = () => {
   const walk = (n) => (n?.id === BLOCK ? n : (n?.children ?? []).map(walk).find(Boolean));
@@ -337,7 +337,7 @@ export default class Prompts extends View {
         .child(div().flex_1())
         .child(button("mode-one", "This agent", "one"))
         .child(button("mode-all", "All agents", "all"))
-        // Hides the panel and stops tracking; alt-t brings it back.
+        // Hides the panel and stops tracking; the palette entry "Toggle Timeline" brings it back.
         .child(h_flex().id("timeline-close").flex_none().items_center().justify_center().size(22).rounded(5).text_size(13).cursor_pointer()
           .text_color(t.dim).hover((x) => x.bg(t.hover))
           .on_click((_e, cx) => { cx.stop_propagation(); run("layout.hide", { id: BLOCK }); })

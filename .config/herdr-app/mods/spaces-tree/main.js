@@ -3,7 +3,7 @@
 // its tabs below it like a tree (with guide lines), and a tab with several panes
 // lists them under it. The row shows how many tabs it has. Click the count to
 // fold or unfold the tree; a click on a tab or pane switches to it.
-// Workspace spaces: stable colored squares (with the key the space is marked on, empty without one; see
+// Workspace spaces: stable colored squares (with the key the space is marked on, a dot without one; see
 // mods/prefix), worktrees under their checkout,
 // grouped by machine when more than one is known. After a space's name, from its second tab on:
 // the repo its first terminal is in (a folder icon on master/main, else the branch with a git
@@ -720,7 +720,8 @@ export default class Spaces extends View {
           .when(Boolean(tree), el => el.pl(22).child(svg("mods/workspace-chrome/branch.svg").size(11).flex_none().text_color(t.dim)))
           .when(!tree, el => el.child(h_flex().size(16).flex_none().rounded(5).when(Boolean(mk), (b) => b.bg(fill + "2e")).border_1().border_color(fill + "66").items_center().justify_center().text_size(10).font_bold().text_color(fill)
             .tooltip(mk ? `prefix ${mk}` : "No key: prefix M, then a key, marks this space")
-            .child(mk?.toUpperCase() ?? "")))
+            // no key: a small dot in the space's color, so the square isn't an empty outline
+            .child(mk ? mk.toUpperCase() : div().size(6).rounded(3).bg(fill + "99"))))
           // a worktree row has no square: its key comes after the branch icon
           .when(Boolean(tree && mk), el => el.child(div().flex_none().text_size(10).font_bold().text_color(fill).child(mk.toUpperCase())))
           .child(div().flex_none().max_w(NAME_MAX).truncate().text_color(t.foreground).child(w.name))

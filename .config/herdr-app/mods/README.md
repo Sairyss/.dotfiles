@@ -6,17 +6,17 @@ Repo-wide rules are in `AGENTS.md`.
 
 ## Panes and tabs on one key
 
-`alt-h` / `alt-l` (`agents-tree.left` / `.right` in `keys.json`, handled by
-`mods/agents-tree/`) go to the pane on the left / right. From the pane at the
-edge they go to the previous / next tab. The app does not say whether
-`pane.go` moved, so the mod looks at the focused pane a moment later. It
-needs the `agents-tree` mod to be running (sidebar shown).
-`alt-[` and `alt-]` (and `ctrl-pageup` / `ctrl-pagedown`, `ctrl-shift-tab`
-and the wheel over the tab bar) move between tabs only. All of them go in the
-order the tab bar draws, terminals, then agents, then apps, and wrap around
-(`tab-groups.next` / `.prev`, `mods/tab-groups/`), not in the order the tabs
-were made. `agents-tree` calls the same commands from the pane at the edge, so
-it needs the `tab-groups` mod in the tab bar too.
+`agents-tree.left` / `.right` (handled by `mods/agents-tree/`, not bound at the
+moment) go to the pane on the left / right.
+From the pane at the edge they go to the previous / next tab. The app does not
+say whether `pane.go` moved, so the mod looks at the focused pane a moment
+later. It needs the `agents-tree` mod to be running (sidebar shown). `alt-[` and
+`alt-]` (and `ctrl-pageup` / `ctrl-pagedown`, `ctrl-shift-tab` and the wheel
+over the tab bar) move between tabs only. All of them go in the order the tab
+bar draws, terminals, then agents, then apps, and wrap around (`tab-groups.next`
+/ `.prev`, `mods/tab-groups/`), not in the order the tabs were made.
+`agents-tree` calls the same commands from the pane at the edge, so it needs the
+`tab-groups` mod in the tab bar too.
 
 ## Tab bar groups (`mods/tab-groups/`)
 
@@ -31,7 +31,7 @@ The tab bar sorts the tabs of the shown space by how you reach them:
   `prefix j` (`prefix.agent-cycle`) and `tab-groups.agent-next` / `.agent-prev`
   step through the agents of the space (`.agent-prev` is not bound).
 - **Apps**: one icon each at the right edge, hover for the name and folder.
-  Their own keys (`prefix n`, `B`, ...) go to them.
+  Their own keys (`prefix n`, `b`, ...) go to them.
 
 Every agent has its own colour, in every space, to tell the chats apart at a
 glance. The tab bar gives each agent tab a slot when it first sees it (the
@@ -68,10 +68,16 @@ tab appears once in the list (its older entry goes). Closing the focused tab,
 by any means, returns to the last tab you were in in the same space instead
 of its neighbour (when the space closes with it, to the previous tab of any
 space).
-A tab counts as visited once focus stays on it for 300 ms, so tabs passed on
+A tab counts as visited once focus stays on it for 1 second, so tabs passed on
 the way by a multi-step jump (`herdr-app-run` selects the space, then the tab)
 are not recorded. The list holds 20 tabs and is kept in memory (not on disk),
 so saving the mod's files empties it.
+
+Keep that wait for every key that moves you on: a space key followed at once by
+`prefix j` must leave the tab the space key landed on out of the history, or
+going back stops at a tab you only skimmed. Only `alt-o` / `alt-i` and a click
+on the panel record the tab you are on before they leave it (`flush()` in
+`mods/tab-history/main.js`); `toggle` and `enter-*` must not call it.
 
 `prefix v` (`prefix.tab-toggle`, `tab-history.toggle`) toggles between the
 last two tabs: the same key again comes back (1, 3, `v`: 1, `v`: 3). It goes
@@ -107,18 +113,21 @@ provides with a zero-size block (`tab-history` in `layouts/main-copy.json`).
 It follows the focused tab in `render()`, which the app calls on every focus
 or tab change, so there is no polling. A key command may be handed to the
 panel copy when that is shown, or to both copies; it runs once either way.
-`alt-i` used to be `agent.next`; that moved to `alt-y` / `alt-u` (and
-`agents-tree.waiting` lost its own key).
+`alt-i` used to be `agent.next`; `alt-up` / `alt-down` do that now.
 
-## Spaces on keys (`prefix q`..`p`)
+## Spaces on keys (`prefix r` `t` `y` `u`)
 
-Like neovim's harpoon: `prefix M` then one of `q w e r t y u i o p` marks the
-current space on that key, and `prefix q` (and so on) goes to the space marked
-on it. A space has one key and a key one space: marking moves an older mark
-away. A key with no space only shows a short notice. The marks are the shared
-state `space.marks` (`{ key: space id }`, `prefix.space-<key>` and
+Like neovim's harpoon, for four spaces: `prefix M` then one of `r t y u` marks
+the current space on that key, and `prefix r` (and so on) goes to the space
+marked on it. A space has one key and a key one space: marking moves an older
+mark away. A key with no space only shows a short notice. The marks are the
+shared state `space.marks` (`{ key: space id }`, `prefix.space-<key>` and
 `prefix.space-mark-<key>` in `keys.json`), so they survive a restart as long as
-the space does; a mark of a closed space is simply ignored.
+the space does; a mark of a closed space is simply ignored. Only the prefix keys
+go to a marked space (there are no alt keys for them). `alt-j` / `alt-k` go to
+the next / previous space by position (`space.next` / `space.prev`), `alt-l` /
+`alt-h` (and `alt-down` / `alt-up`) to the next / previous agent in any space
+(`agent.next` / `agent.prev`).
 
 The spaces list (`mods/spaces-tree/`) shows the key in the square before a
 space's name (it replaces the first letter or emoji; a worktree row shows it
@@ -150,10 +159,10 @@ The button in the header (as the agents' sort button) groups the list by
 machine, by space or not at all; the choice is remembered. A single group gets
 no header.
 
-Keys: `alt-,` / `alt-m` go to the next / previous neovim in the list
-(`nvim.next`, `nvim.prev` in `keys.json`), wrapping around; `prefix l`
-(`prefix.nvim-next`) also goes to the next one; `alt-y` / `alt-u`
-do the same for agents.
+Keys: `prefix l` (`prefix.nvim-next`, which runs `nvim.next`) goes to the next
+neovim in the list, wrapping around. `nvim.next` / `nvim.prev` can be bound in
+`keys.json` too (no key has `nvim.prev` now). `alt-up` / `alt-down` and `alt-l`
+/ `alt-h` go through the agents.
 
 The app cannot see inside an nvim terminal buffer, so the claude running in
 claudecode.nvim is reported through the same labels (`nvim.claude`, the state
@@ -372,14 +381,14 @@ In copy mode press `c` on a selection (or a row): a dialog shows the quote and
 asks for the comment (Enter saves, Shift+Enter is a new line, Esc cancels).
 The comment lands in the Review panel in the right panel (half of it) (`ctrl-g P` shows and
 hides it; it opens by itself on the first comment).
-`ctrl-g C` and `ctrl-g E` deliver them (`review.paste`, `review.send`); they
+`ctrl-g R` and `ctrl-g E` deliver them (`review.paste`, `review.send`); they
 need the panel's block alive, so show it once after a start. Each card has
 the quote, the comment, where it came from (click to go to that terminal; for
 a neovim comment also to open the file at that line in that neovim), a tag,
 and buttons to move it up or down, paste or send just that comment, edit and
 delete.
 
-Comments belong to a space: the panel (and `ctrl-g C` / `E`, history, Undo)
+Comments belong to a space: the panel (and `ctrl-g R` / `E`, history, Undo)
 works on the shown space's comments, and switching space shows that space's
 review. The space's name is in the panel header. A card has one header (its
 number, the file and line or the folder, and the tag) and shows up to 5 lines
@@ -390,7 +399,7 @@ comment dialog or click the tag on a card (it cycles); the message names it
 (`## 1. [Bug]`). The order of the cards is the order of the message. "History"
 in the header lists the last 20 batches that went out, with Restore.
 
-Keys when the panel has the keyboard (`ctrl-g R` shows the panel and focuses
+Keys when the panel has the keyboard (`ctrl-g p` shows the panel and focuses
 it; clicking it or `pane.go` onto it work too): `j` `k`
 select a card, `J` `K` move it, `e` edit, `v` view its code or text in a popup
 (the arrows button on a card does the same; `ctrl-g V` opens the selected, else
@@ -404,7 +413,7 @@ terminal you came from.
 "Deliver to" picks the agent: the one you chose, else an agent in the tab of the
 newest comment, else one in its space, else the focused one. Two actions (text links under the cards):
 
-- **Paste to chat** (`ctrl-g C`, the default): puts one Markdown message into
+- **Paste to chat** (`ctrl-g R`, the default): puts one Markdown message into
   the agent's prompt as a paste, without pressing Enter, and focuses it, so you
   read it, add to it and send it yourself. Use it for agents that are running; a
   program that never asked for bracketed paste would run each line. It goes
@@ -517,7 +526,7 @@ lines included); the rows cut it for display.
 
 ### Jobs popup (`mods/jobs-popup/`)
 
-`ctrl-g b` (`prefix.jobs` in `keys.json`, `mod.open:jobs-popup` also works)
+`ctrl-g o` (`prefix.jobs` in `keys.json`, `mod.open:jobs-popup` also works)
 opens a popup with every job and all that is known about it: the full command,
 who ran it (zsh, herdr-run or Claude), where (space, tab, terminal, folder),
 when it started and ended, and for a running one the process behind it. It

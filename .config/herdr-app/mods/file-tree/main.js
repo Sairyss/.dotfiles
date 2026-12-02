@@ -8,15 +8,16 @@
 // toggle, keyboard navigation. Needs: git, find, stat (GNU or BSD) on the machine of the folder.
 // Keys (list focused): j/k or arrows, ctrl-u/ctrl-d half a page, PgUp/PgDn, Home/End, l/h open or close a folder, Enter or double-click
 // opens a file in nvim (a folder toggles), Space toggles a folder, y copies the relative path, Y the absolute
-// one, ]/[ next/previous git-changed file (opens folders, wraps round), . dotfiles, / filter, Esc clears, ? shows
-// this list in a popup (mods/keys-help).
+// one, d deletes the row after a y/n question, ]/[ next/previous git-changed file (opens folders, wraps round), .
+// dotfiles, / filter (Enter moves to the matches, Enter again opens one), Esc clears, ? shows this list in a popup
+// (mods/keys-help).
 // Claude: `a` (or the @ button) types "@path " into the agent of the shown tab and gives it the keyboard.
 // With the hook (bridge.mjs, in the Claude Code plugin claude/hooks/hooks.json) the files Claude reads light up purple, writes
 // orange, commits green, and the tree opens to them (follow); an @path in a prompt selects that file.
 // Neovim: the tree selects the file of the nvim you are in (its terminal's nvim.file label, published by the nvim
 // config, see nvim/lua/plugins/herdr/app-labels.lua), else of an nvim in the shown tab, opening its folders. It
 // moves when that file (or the nvim) changes (seen as soon as the app reports the label), so the tree stays free to browse in between.
-// Focus: `prefix a` (mods/prefix) gives the tree the keyboard; Esc (with nothing to clear) gives it back to the
+// Focus: `prefix e` (mods/prefix) gives the tree the keyboard; Esc (with nothing to clear) gives it back to the
 // terminal that had it, like the review panel does.
 // config.json (next to this file, read at start): { "highlights": true | false, "colors": { ... } }.
 // highlights: the Claude highlights (default off; off, the activity file is not read at all, the hook may still
@@ -78,8 +79,9 @@ const ACTIONS = {
   toggle: { keys: ["space"], desc: "toggle a folder", group: "ON THE ROW" },
   "copy-rel": { keys: ["y"], desc: "copy the relative path", group: "ON THE ROW" },
   "copy-abs": { keys: ["shift-y"], desc: "copy the absolute path", group: "ON THE ROW" },
+  delete: { keys: ["d"], desc: "delete the file or folder (asks first)", group: "ON THE ROW" },
   send: { keys: ["a"], desc: "send @path to the agent of the shown tab", group: "ON THE ROW" },
-  filter: { keys: ["/"], desc: "filter (also finds files in closed folders)", group: "VIEW" },
+  filter: { keys: ["/"], desc: "filter (also finds files in closed folders); Enter moves to the matches", group: "VIEW" },
   dotfiles: { keys: ["."], desc: "show or hide dotfiles", group: "VIEW" },
   back: { keys: ["escape"], desc: "clear the filter, then back to the terminal", group: "VIEW" },
   help: { keys: ["?"], desc: "this help", group: "VIEW" },
@@ -214,7 +216,8 @@ export default class FileTree extends View {
     this.width = 240; this.query = ""; this.hits = null; this.searchSeq = 0;
     this.input = InputState.new({ placeholder: "Filter files" });
     this.input.on("change", (_e, cx) => this.search(this.input.value(), cx));
-    this.input.on("submit", (_e, cx) => this.jump(cx));
+    // Enter in the filter hands the keyboard to the list, which keeps the matches: j/k pick one, Enter opens it
+    this.input.on("submit", (_e, cx) => { this.submittedAt = Date.now(); this.handle.focus(); cx.notify(); });
     this.input.on("focus", (_e, cx) => { this.typing = true; cx.notify(); });
     this.input.on("blur", (_e, cx) => { this.typing = false; cx.notify(); });
     this.reset(null, null);
@@ -260,9 +263,9 @@ export default class FileTree extends View {
     this.ctx = { key, root, on }; this.root = root; this.on = on;
     this.entries = new Map(); this.folders = new Set(s?.folders); this.pending = new Set();
     this.cursor = s?.cursor ?? ""; this.git = emptyGit(); this.index = null; this.hits = null;
-    this.error = null; this.limited = false;
+    this.error = null; this.limited = false; this.confirm = null;
     this.loading = false; this.again = false; this.watched = null; this.scrollTo = this.cursor || null;
-    if (this.query) { this.query = ""; this.input?.set_value(""); }
+    this.query = "";
   }
 
   current(ctx) { return this.ctx === ctx; }
@@ -278,7 +281,10 @@ export default class FileTree extends View {
     if (w.cwd === undefined && w.root === undefined) return;
     const root = w.root ?? w.cwd ?? null, on = w.on ?? null;
     if (root === this.root && on === this.on) return;
+    const had = this.query;
     this.reset(root, on);
+    // set_value fires the input's change event (search -> notify), which must not happen while rendering
+    if (had) cx.timer.after(0, () => this.input.set_value(""));
     this.refresh(cx);
   }
 
@@ -407,7 +413,7 @@ export default class FileTree extends View {
     cx.notify();
   }
 
-  // Enter in the filter: show the chosen match in the tree; a file is also opened.
+  // Enter on a match (the list has the keyboard): show the chosen match in the tree; a file is also opened.
   jump(cx) {
     const target = this.hits?.includes(this.cursor) ? this.cursor : this.hits?.[0];
     const isDir = target ? this.index?.dirs.has(target) : false;
@@ -637,8 +643,41 @@ export default class FileTree extends View {
     notify({ title: "Copied", body: text, level: "info", timeout: 2000 });
   }
 
+  // Deleting: `d` only asks (this.confirm); y or Enter deletes, any other key cancels. Folders go with everything in
+  // them (rm -rf), so the banner says so. Nothing else is bound while the question is open.
+  askDelete(cx, row) {
+    this.confirm = { rel: row.rel, dir: row.e.dir, ctx: this.ctx };
+    cx.notify();
+  }
+
+  async doDelete(cx) {
+    const { rel, ctx } = this.confirm;
+    this.confirm = null; cx.notify();
+    if (!this.current(ctx)) return;
+    try {
+      const r = await exec("rm", ["-rf", "--", join(ctx.root, rel)], { on: ctx.on });
+      if (r.code !== 0) throw new Error((r.stderr || `rm exited with ${r.code}`).trim());
+      notify({ title: "Deleted", body: rel, level: "info", timeout: 2000 });
+    } catch (e) {
+      notify({ title: "Could not delete", body: String(e?.message ?? e), level: "error", timeout: 4000 });
+    }
+    // keep the cursor near where it was: the next row, else the previous one
+    const rows = this.rows(), at = rows.findIndex((x) => x.rel === rel);
+    const near = rows.slice(at + 1).find((x) => !x.rel.startsWith(`${rel}/`)) ?? rows[at - 1];
+    if (near) this.cursor = near.rel;
+    this.folders.delete(rel); this.index = null;
+    if (this.hits) this.hits = this.hits.filter((h) => h !== rel && !h.startsWith(`${rel}/`));
+    this.refresh(cx);
+  }
+
   key(e, cx) {
     const k = e.key, rows = this.rows(), cur = rows.find((r) => r.rel === this.cursor);
+    // the same Enter that submitted the filter bubbles up here once the list has the keyboard: it must not open a match
+    if (k === "enter" && Date.now() - (this.submittedAt ?? 0) < 200) { cx.stop_propagation(); return; }
+    if (this.confirm) {
+      if (k === "y") this.doDelete(cx); else this.confirm = null;
+      cx.stop_propagation(); cx.notify(); return;
+    }
     if (this.typing) {
       if (k === "escape") this.escape(cx);
       else if (k === "down" || k === "up") this.move(rows, k === "down" ? 1 : -1);
@@ -657,6 +696,7 @@ export default class FileTree extends View {
   act(act, cx) {
     if (!Object.hasOwn(ACTIONS, act)) return;
     // Esc is a bound key, so it comes here (not to key()) even while the filter has the keyboard
+    if (act === "back" && this.confirm) { this.confirm = null; cx.stop_propagation(); cx.notify(); return; }
     if (act === "back") { this.escape(cx); cx.stop_propagation(); cx.notify(); return; }
     if (this.typing) return;
     const rows = this.rows(), cur = rows.find((r) => r.rel === this.cursor);
@@ -679,6 +719,7 @@ export default class FileTree extends View {
     else if (act === "close") { if (cur.e.dir && cur.open && !this.hits) this.toggle(cur.rel, cx); else if (dirOf(cur.rel) || cur.depth) { this.cursor = dirOf(cur.rel); this.scrollTo = this.cursor; } }
     else if (act === "enter") { if (this.hits) this.jump(cx); else if (cur.e.dir) this.toggle(cur.rel, cx); else this.edit(cur.rel); }
     else if (act === "toggle") { if (cur.e.dir) this.toggle(cur.rel, cx); }
+    else if (act === "delete") this.askDelete(cx, cur);
     else if (act === "send") this.sendToAgent(cx, cur.rel);
     else if (act === "copy-rel") this.copy(cx, cur.rel);
     else if (act === "copy-abs") this.copy(cx, join(this.root, cur.rel));
@@ -729,7 +770,7 @@ export default class FileTree extends View {
     // The app redraws when a terminal's labels change, so neovim's file is seen the moment it is published
     // (state changes only here, as for the focus request below; the folders load in a task).
     this.followNvim(cx);
-    // `prefix a` asks for the keyboard through shared state (the popup it comes from cannot wait for us)
+    // `prefix e` asks for the keyboard through shared state (the popup it comes from cannot wait for us)
     const asked = shared("file-tree.focus");
     if (asked?.at && asked.at !== this.askedAt && Date.now() - asked.at < 4000) {
       this.askedAt = asked.at;
@@ -775,6 +816,9 @@ export default class FileTree extends View {
           .on_item_click((rel, cx) => this.press(rel, cx)))
         .child(Scrollbar.vertical("ft-rows").viewport_from_layout().absolute().inset_0())
         .when(Boolean(note), (el) => el.child(div().absolute().top(4).left(0).right(0).px(10).text_size(12).text_color(t.dim).child(note))))
+      .when(Boolean(this.confirm), (el) => el.child(div().flex_none().mx(8).mb(6).px(8).py(4).rounded(6).text_size(11.5)
+        .bg(alpha(gitColor(t, this.colors, "D"), 0.13)).text_color(gitColor(t, this.colors, "D"))
+        .child(`Delete ${this.confirm.dir ? "folder and its contents" : "file"} ${baseOf(this.confirm.rel)}? y = yes, any other key = no`)))
       .when(this.limited, (el) => el.child(div().px(16).py(3).text_size(11).text_color(t.dim).child(`Folders show their first ${PER_FOLDER} entries`)))
       .when(Boolean(this.hits?.length >= FIND_LIMIT), (el) => el.child(div().px(16).py(3).text_size(11).text_color(t.dim).child(`First ${FIND_LIMIT} matches`)));
   }

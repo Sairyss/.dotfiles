@@ -56,7 +56,7 @@ exit 1
 `;
 
 // The keys that spaces can be marked on (keys.json binds prefix <key> to go there).
-const SPACE_KEYS = "qwertyuiop";
+const SPACE_KEYS = "rtyu";
 // The live space marked on a key (shared "space.marks"), or null.
 const markedSpace = (key) => {
   const id = (shared("space.marks") ?? {})[key];
@@ -163,8 +163,8 @@ const label = (spec) => (/^shift-[a-z]$/.test(spec) ? spec.slice(6).toUpperCase(
 // What an entry shows next to its key, which-key style: a layer as its name, an action in words ("tab-new" ->
 // "tab new", "tv:fff-files" -> "fff files").
 const describe = (en) => (en.layer ? en.layer.name : en.action.replace(/^prefix\./, "").replace(/^tv:/, "").replace(/[-_]/g, " "));
-// The text of a space key: the name of the space on it ("prefix.space-q"), or what marking it would replace
-// ("prefix.space-mark-q"); null for any other entry.
+// The text of a space key: the name of the space on it ("prefix.space-r"), or what marking it would replace
+// ("prefix.space-mark-r"); null for any other entry.
 const spaceLabel = (en) => {
   const m = /^prefix\.space-(mark-)?([a-z])$/.exec(en.action ?? "");
   if (!m) return null;
