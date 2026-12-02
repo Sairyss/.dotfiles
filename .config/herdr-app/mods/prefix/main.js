@@ -93,12 +93,13 @@ const ACTIONS = {
   settings: ["app.settings"],
   help: ["app.help"],
   // programs (were herdr-run / tv popups in the TUI config)
-  yazi: appWith(["--reuse"], "yazi", "yazi"),
-  // --reuse: one already open in this directory (of the focused space) is shown instead of starting another
-  nvim: appWith(["--reuse"], "nvim", "nvim", "."),
+  // --reuse: one already open in this directory (of the focused space) is shown instead of starting another;
+  // --tab: else a new tab, even when the focused shell is idle (a program gets a tab of its own)
+  yazi: appWith(["--reuse", "--tab"], "yazi", "yazi"),
+  nvim: appWith(["--reuse", "--tab"], "nvim", "nvim", "."),
   // The regular Claude Code CLI, always in a new tab (--tab), even when the focused shell is idle.
   claude: appWith(["--tab"], "claude", "claude", "--permission-mode", "auto"),
-  btop: appWith(["--reuse"], "btop", "btop"),
+  btop: appWith(["--reuse", "--tab"], "btop", "btop"),
   lazygit: popup("lazygit", "env", "LAZYGIT_POPUP=1", "lazygit"),
   // television channels, natively (mods/tv): tv lists them; "prefix.tv:<channel>" starts in one channel
   tv: ["tv", {}],

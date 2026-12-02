@@ -59,7 +59,10 @@ _hj_preexec() {
   (( _hj_marked )) && _hj_clear
   _hj_program "$1"
   [[ ${_hj_ignore[(Ie)$REPLY]} -eq 0 ]] || return 0
-  _hj_label=$REPLY _hj_cmd=${1[1,4000]} _hj_cwd=$PWD _hj_start=$EPOCHREALTIME
+  # without leading spaces (herdr-app-run types its commands with one, to keep them out of the history)
+  local line=$1
+  while [[ $line == ' '* ]]; do line=${line# }; done
+  _hj_label=$REPLY _hj_cmd=${line[1,4000]} _hj_cwd=$PWD _hj_start=$EPOCHREALTIME
   local start=${_hj_start%.*}
   # after the threshold, in the background; precmd kills it for commands that end sooner
   # (the flag file is there once the command is over: a watcher that wakes up late sets nothing)

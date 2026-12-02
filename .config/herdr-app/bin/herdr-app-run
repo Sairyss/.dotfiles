@@ -12,8 +12,11 @@
 #              in the focused terminal if it is there and idle; else in a space that has a terminal exactly there
 #              (an idle one runs the command, a busy one gets a new tab); else in a new space
 #   --work-dir DIR  like --workspace for DIR. Without a command it only goes there
-#   --idle     no command: go to the first idle terminal (a shell at its prompt) of the focused space, else open
-#              a new tab. Stays put when the focused terminal is idle
+#   --idle     the first idle terminal (a shell at its prompt) of the focused space: the focused one if it is idle,
+#              else the first idle one there (it goes on screen), else a new tab. The command is typed into that
+#              terminal, after a line `cd -- DIR` when --cwd DIR is given and the terminal is elsewhere; a new tab
+#              opens in DIR and runs it there. Without a command it only goes there. With --from a terminal of another
+#              space, that space is the one: its terminal first, and it goes on screen
 #   --here     run in this very terminal (e.g. in a popup)
 #   --job      shortcut: --tab --linger default (HERDR_RUN_LINGER, else 1m)
 #   --background, --bg  start it without taking you there (no focus change). Not with --here/--split
@@ -36,7 +39,9 @@
 #              or Ctrl-C closes it now
 #   --ask, --ask-if R  prompt for extra arguments (R: only when the command matches this bash ERE)
 #
-# Other: --dry-run prints the mode and the exact herdr-app/hc calls without doing anything; -h, --help; -- ends
+# Other: --history types the command into an idle shell as it is, so it goes to the shell's history (atuin) like one
+# you typed; without it the line starts with a space, which keeps what a key binding typed out of it.
+# --dry-run prints the mode and the exact herdr-app/hc calls without doing anything; -h, --help; -- ends
 # the options. Not in the app: done/failed marks in the sidebar and the "Started in background" toast.
 # Outside the app (no window reachable) the command just runs as is.
 # Failures are appended to ${XDG_STATE_HOME:-~/.local/state}/herdr/herdr-run.log, the same file as herdr-run.
@@ -70,7 +75,7 @@ dbg() {
 
 usage() { sed -n '2,/^set -/{/^#/s/^# \{0,1\}//p;}' "${BASH_SOURCE[0]}"; }
 
-from=${HERDR_APP_RUN_FROM:-} mode= mode_flag= keep= linger= bg= reuse= dry= ask= ask_if= opt_cwd= workdir= edit_file= edit_line=
+from=${HERDR_APP_RUN_FROM:-} history= pre= mode= mode_flag= keep= linger= bg= reuse= dry= ask= ask_if= opt_cwd= workdir= edit_file= edit_line=
 cmd_args=()
 
 # set_mode MODE FLAG: the options that pick where to run exclude each other
@@ -99,6 +104,7 @@ while (($#)); do
     --edit) (($# > 1)) || fail "--edit needs a file" 2; edit_file=$2; shift ;;
     --line) (($# > 1)) || fail "--line needs a number" 2; edit_line=$2; shift
       [[ $edit_line =~ ^[0-9]*$ ]] || fail "bad --line: $edit_line" 2 ;;
+    --history) history=1 ;;
     --dry-run) dry=1 ;;
     -h|--help) usage; exit 0 ;;
     --) shift; cmd_args+=("$@"); break ;;
@@ -127,7 +133,6 @@ if [[ -n $edit_file ]]; then
   fi
   mode=tab reuse=
 fi
-[[ $mode != idle || -z $cmd ]] || fail "--idle takes no command" 2
 [[ -n $cmd || $mode == workdir || $mode == workspace || $mode == idle ]] || fail "no command given (see --help)" 2
 [[ -z $edit_line || -n $edit_file ]] || fail "--line only works with --edit" 2
 [[ $linger != default || ${HERDR_RUN_LINGER:-1m} =~ ^[0-9]+[smhd]?$ ]] ||
@@ -309,11 +314,11 @@ for s in tree["spaces"]:
                              "1" if s.get("machine") or "/" in t["terminal"] else "0"]))
 '
 rows=$(python3 -I -c "$PY" "$app_status" "$("$app" ls)" "$("$hc" ls --json)" "$hc")
-T_ID=() T_PROG=() T_CWD=() T_SPACE=() T_TAB=() T_PANE=() T_REMOTE=() fi=-1
+T_ID=() T_PROG=() T_CWD=() T_SPACE=() T_TAB=() T_PANE=() T_REMOTE=() fi=-1 app_fi=-1
 while IFS=$'\t' read -r id prog cwd space tab pane foc remote; do
   [[ -n $id ]] || continue
   T_ID+=("$id") T_PROG+=("$prog") T_CWD+=("$cwd") T_SPACE+=("$space") T_TAB+=("$tab") T_PANE+=("$pane") T_REMOTE+=("$remote")
-  [[ $foc == 1 ]] && fi=$((${#T_ID[@]} - 1))
+  [[ $foc == 1 ]] && fi=$((${#T_ID[@]} - 1)) app_fi=$fi
 done <<<"$rows"
 
 # --from: the caller knows better than the app which terminal was focused (no terminal is while a popup is open)
@@ -354,11 +359,13 @@ go_to() {
 # typing isn't mixed up with theirs), so a command typed right after quitting a program lagged by seconds. A
 # client attached to the terminal types like a person: no wait. So a local terminal gets the line through a short
 # `hc attach` under a pty (size = the terminal's own, so nothing is resized; ctrl+\ detaches). Anything that goes
-# wrong falls back to `hc send`, which is slow but sure. With half-typed text at the prompt, the line is appended
-# to it, where `hc send` would wait for you.
+# wrong falls back to `hc keys ctrl+c` and `hc send`, which are slow but sure. Half-typed text at the prompt is
+# dropped first with Ctrl-C (the terminal is idle, so nothing runs that it could stop); an empty prompt gets a
+# new line for it.
 TYPE_PY='
 import fcntl, json, os, pty, select, struct, subprocess, sys, termios, time
-term, text, hc = sys.argv[1:4]
+term, hc = sys.argv[1:3]
+lines = sys.argv[3:]  # typed one after the other, each when the shell is back at its prompt
 g = json.loads(subprocess.run([hc, "get", term, "--json"], capture_output=True, text=True, timeout=5).stdout)
 pid, fd = pty.fork()
 if pid == 0:
@@ -401,7 +408,21 @@ try:
         sys.exit(1)
     if r == "da1" and wait(2) != "data":  # the first paint: the attach is up
         sys.exit(1)
-    os.write(fd, text.encode() + b"\r")
+    # Ctrl-C first: drops what is half typed at the prompt (and leaves vi normal mode). The terminal is at its shell
+    # prompt, so nothing runs that it could stop. The tty throws away input that follows an interrupt, so the line
+    # waits for the new prompt: its first output, then a short quiet (bounded).
+    def settle(first):
+        """Waits for the answer of the shell (up to `first` seconds), then for a short quiet (bounded)."""
+        if wait(first) == "data":
+            end = time.time() + 1
+            while time.time() < end and wait(0.1) == "data":
+                pass
+    os.write(fd, b"\x03")
+    settle(1)
+    for line in lines[:-1]:  # a cd first: the command must start once it is done
+        os.write(fd, line.encode() + b"\r")
+        settle(2)
+    os.write(fd, lines[-1].encode() + b"\r")
     try:  # typed: from here on any error still exits 0, or the caller would type it again
         wait(2)  # the shell echoes
         wait(0.05)
@@ -428,14 +449,24 @@ finally:
             if not gone:
                 time.sleep(0.01)
 '
+# The line starts with a space: what a key binding or popup types is not something you typed, so atuin (and zsh with
+# HIST_IGNORE_SPACE) keep it out of the history; zsh/jobs.zsh drops the space from the job's command. --history
+# types it as it is: a command you run again on purpose goes to the history like one you typed.
+# $pre (a cd that --idle needs) is typed first as a line of its own, always with the space: it is never history.
 type_into() {
   [[ -n $final ]] || return 0
+  [[ -n $history ]] || local final=" $final"
+  local lines=(${pre:+" $pre"} "$final")
   # control characters (a newline, ctrl+\ that would detach) are not typed raw
-  if [[ -z $dry && ${T_REMOTE[$1]} == 0 && $final != *[[:cntrl:]]* ]] && python3 -I -c "$TYPE_PY" "${T_ID[$1]}" "$final" "$hc" 2>/dev/null; then
+  if [[ -z $dry && ${T_REMOTE[$1]} == 0 && "${lines[*]}" != *[[:cntrl:]]* ]] && python3 -I -c "$TYPE_PY" "${T_ID[$1]}" "$hc" "${lines[@]}" 2>/dev/null; then
     dbg "typed into ${T_ID[$1]} by attach"
     return 0
   fi
-  do_hc send "${T_ID[$1]}" "$final"
+  # Ctrl-C drops what is half typed (see TYPE_PY), only on this computer: a connected machine's terminal is taken
+  # for idle from `hc ls`, which may say zsh while a program runs, and must not be interrupted on that guess
+  [[ ${T_REMOTE[$1]} == 1 ]] || do_hc keys "${T_ID[$1]}" ctrl+c
+  local l
+  for l in "${lines[@]}"; do do_hc send "${T_ID[$1]}" "$l"; done
 }
 
 # new_tab SPACE FOLDER: a tab running the command (or a plain shell without one); unfocused with --background
@@ -517,10 +548,16 @@ case ${mode:-default} in
     # terminal's program is not known, so it never counts
     for i in "$fi" "${!T_ID[@]}"; do
       ((i >= 0)) && [[ ${T_SPACE[i]} == "$f_space" && ${T_REMOTE[i]} == 0 ]] && is_shell "${T_PROG[i]}" || continue
-      ((i == fi)) || go_to "$i"
+      # the one on screen stays; any other goes on screen (with --from, the "focused" one may be in another space)
+      ((i == app_fi)) || [[ -n $bg ]] || go_to "$i"
+      # a cd of its own line first: the command then runs (and is kept in the history) in that folder, by itself
+      if [[ -n $cmd && -n $opt_cwd && $(dir_real "$opt_cwd") != "${T_CWD[i]}" ]]; then
+        printf -v pre 'cd -- %q' "$opt_cwd"
+      fi
+      type_into "$i"
       exit 0
     done
-    new_tab "$f_space" "$f_cwd"
+    new_tab "$f_space" "${opt_cwd:-$f_cwd}"
     ;;
   default) default_in_focus "$opt_cwd" ;;
   tab) new_tab "$f_space" "${opt_cwd:-$f_cwd}" ;;

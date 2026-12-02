@@ -414,24 +414,40 @@ command's output in `job.tail` (control characters and terminal escapes
 removed). The terminal of an agent job is never read, even when its tail is
 empty.
 
-Two views, `h` switches (not `tab`: the app uses it to move the keyboard
-focus, which takes it out of the popup): the jobs, and the history. A card is
-compact (state, name, who ran it, timer, buttons; the command and details cut
-to one line each); `space`, its chevron or a click on the card opens it to show
-the whole command and every detail. The command and the output are blocks you
-can select with the pointer (a click inside one is for selecting, it does not
-close the card) that scroll on their own when they are long (the list around
-them waits), each with a Copy button.
+Two tabs, `h` and `l` go to the one on the left and on the right, round from the
+last to the first (not `tab`: the app uses it to move the keyboard focus, which
+takes it out of the popup): the commands, which open first, and the jobs. The
+jobs are one list: the running ones on top, newest first, then everything that
+finished, newest first, whether its terminal still shows it (it has Go, Dismiss
+and Close tab) or it is only in the history (below). A finished job is listed
+once: its history entry has the same key and takes its place when the job leaves
+its terminal. Only the focused space's jobs are listed; `a` shows every space's.
+A job belongs to the space of its terminal; a history entry whose terminal is
+closed belongs to the space whose folder holds the folder it ran in (the
+deepest; a space at a home folder doesn't count). A card is compact (state,
+name, who ran it, timer, buttons; the command and details cut to one line each);
+`space`, its chevron or a click on the card opens it to show the whole command
+and every detail. The command and the output are blocks you can select with the
+pointer (a click inside one is for selecting, it does not close the card) that
+scroll on their own when they are long (the list around them waits), each with a
+Copy button.
 
-Keys (`mod:jobs-popup` in `keys.json`): `j`/`k` move, `x` sends SIGTERM,
-`shift-x` SIGKILL, `y` copies the command and `shift-y` the output to the
-clipboard, `r` runs a finished job's command again (it is typed into the
-job's own terminal, which goes on screen; not for Claude's commands, nor while
-a herdr-run tab counts down to closing), `enter` goes to the terminal, `d`
-dismisses a finished job, `shift-d` dismisses it and closes the tab it ran in
-(only for what you ran in a terminal, not Claude's commands; a tab with other
-panes only loses that pane, and the last tab of a space is never closed),
-`q` or Esc closes. Each card has the same as buttons.
+Keys (`mod:jobs-popup-keys` in `keys.json`, matched by the popup itself so that
+the search field gets every letter; only Esc is in `mod:jobs-popup`, see
+`lib/README.md`): `j`/`k` move, `/` searches (words that the command or its
+folder all contain, any case, in both tabs; while you type, the arrows still
+move, Enter goes back to the list with the search kept, Esc leaves the field,
+then clears the search, then closes the popup), `h`/`l` switch tabs, `x` sends
+SIGTERM, `shift-x` SIGKILL, `a` switches the jobs between this space's and every
+space's, and the commands between today's and all, `y` copies the command and
+`shift-y` the output to the clipboard, `r` runs a finished job's command again
+(it is typed into the job's own terminal, which goes on screen; not for Claude's
+commands, nor while a herdr-run tab counts down to closing), `b` does the same
+in the background (nothing comes on screen and the popup stays open), `enter`
+goes to the terminal, `d` dismisses a finished job, `shift-d` dismisses it and
+closes the tab it ran in (only for what you ran in a terminal, not Claude's
+commands; a tab with other panes only loses that pane, and the last tab of a
+space is never closed), `q` closes. Each card has the same as buttons.
 
 Restart and `shift-d` only act when the terminal is back at its shell prompt
 (`bin/herdr-app-jobs idle`): a job's labels stay until you look at it, and
@@ -441,10 +457,31 @@ A "running" job whose process is gone (a killed wrapper, a Claude that ended)
 gets a Dismiss button.
 
 History: the commands of finished jobs, whoever ran them (typed, `herdr-run`
-or Claude), newest first, a command once per folder, at most 30 shown. `f`
-shows only what one source ran (zsh, run, claude, then all again). `r` (or Run
-again) starts it in a new tab in the folder it ran in, like
-`herdr-run --job`.
+or Claude), a command once per folder, at most 30, listed with the jobs. `f`
+shows only what one source ran (zsh, run, claude, then all again).
+
+Commands: everything typed in a shell in the focused space's folder or below it,
+however short, from atuin's history (`lib/shell-history.js`). Today's by
+default, `a` shows all of them (the newest 500 of the git repo around the
+folder, cut to the folder). One line per command, newest first (state, the
+command, the folder it ran in, how long it took, how long ago, a failed exit
+status, Run again); `space` opens it as a card. No output is kept. Moving around
+and listing (`cd`, `z`, `ls`, ...: `SKIP` in the lib), what atuin's
+`history_filter` drops, and commands that look secret are not listed. atuin is
+asked when the view opens and every 5 seconds while it shows (about 15 ms a
+call). atuin is `$ATUIN_BIN`, else on `PATH`, else `~/.atuin/bin/atuin`; on a
+connected machine's space it runs there.
+
+`r` (or Run again) on a history entry or a command runs it in its space: the
+space of the terminal it ran in while that is open, else the space whose
+folder holds the folder it ran in (the deepest; a space at a home folder
+doesn't count). There it goes like `herdr-app-run --idle`: that space comes on
+screen, and the command is typed into its focused terminal (the one it ran in,
+for another space) if it is at its prompt, else into its first idle terminal,
+after a `cd` to the folder it ran in when that terminal is elsewhere; with no
+idle terminal, a new tab in that folder that lingers like `herdr-run --job`.
+Without such a space it goes like `herdr-run --work-dir`: a terminal exactly
+in that folder, else a new space there.
 
 It is a file of its own, `jobs-history.json` in `$XDG_RUNTIME_DIR/herdr-app`
 (a RAM disk, private to the user; without it, a private folder in `$TMPDIR`),

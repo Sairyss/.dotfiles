@@ -57,8 +57,10 @@ const collator = {
   },
 };
 
-// Keys of the list. Bound in the "mod:file-tree" section of keys.json (the app sends each key as the command
-// "file-tree.<action>"); the defaults here are only for the help when that section is missing.
+// Keys of the list, in the "mod:file-tree-keys" section of keys.json, which the app doesn't bind: this mod matches them
+// in key(), so that the filter field gets every letter (a key the app binds never reaches it, see lib/keys.js, "A text
+// field in a mod"). Only Esc (back) is in "mod:file-tree" and comes as the command "file-tree.back", so that it works
+// while the field has the keyboard. The defaults here only apply when the section is missing.
 const ACTIONS = {
   down: { keys: ["j", "down"], desc: "next row", group: "MOVE" },
   up: { keys: ["k", "up"], desc: "previous row", group: "MOVE" },
@@ -199,7 +201,7 @@ function parseStatus(stdout, git) {
 export default class FileTree extends View {
   init(_props, cx) {
     this.handle = cx.focus_handle();
-    this.keys = new Keymap(NAME, ACTIONS);
+    this.keys = new Keymap(NAME, ACTIONS, { section: [`mod:${NAME}-keys`, `mod:${NAME}`] });
     this.colors = COLORS;
     cx.spawn(async (cx) => { await this.keys.load(); cx.notify(); });
     this.scroll = VirtualListScrollHandle.new();
@@ -643,13 +645,15 @@ export default class FileTree extends View {
       else return;
       cx.stop_propagation(); cx.notify(); return;
     }
+    const action = this.keys.match(e);
+    if (action) this.act(action, cx); // it stops the event when it acts
   }
 
   // Esc: clear the filter, else give the keyboard back to the terminal
   escape(cx) { if (this.query) this.clearSearch(cx); else { this.handle.focus(); this.leave(); } }
 
-  // A key bound in the "mod:file-tree" section of keys.json arrives as the command "file-tree.<action>"
-  // (nextCommand() gives "<action>"). While the filter field has the keyboard only Esc (back) is ours.
+  // An action: from key() (the keys of "mod:file-tree-keys"), or a command (Esc from "mod:file-tree", or another mod's
+  // "file-tree.<action>"). While the filter field has the keyboard only Esc (back) is ours.
   act(act, cx) {
     if (!Object.hasOwn(ACTIONS, act)) return;
     // Esc is a bound key, so it comes here (not to key()) even while the filter has the keyboard
@@ -683,8 +687,8 @@ export default class FileTree extends View {
   }
 
   // ── help ─────────────────────────────────────────────────────────────────────────────
-  // The popup is the generic keys-help mod (mods/keys-help): the keys of this mod are bound in keys.json, so a copy
-  // of this mod could not take them as filter text.
+  // The popup is the generic keys-help mod (mods/keys-help): a popup of its own, which takes every key as filter text
+  // (see lib/keys.js, "A text field in a mod").
   openHelp() {
     openOverlay({ mod: "keys-help", kind: "dialog", width: 460, modal: true, props: { title: "File tree keys", groups: this.keys.groups(),
       footer: "Type to filter; Esc clears it, then closes. Prefix e focuses the tree. Keys are in keys.json." } });

@@ -158,6 +158,12 @@ to the mod as that command. The mod's code says what each action does. Some
 mods still handle part of their keys themselves. How a mod reads them:
 `lib/README.md`.
 
+A key the app binds never reaches a text field inside that mod (it arrives as
+a command), so a mod with a search or filter field keeps its letters out of
+`mod:<name>`: its keys are in `mod:<name>-keys`, which the app binds to
+nothing and the mod matches itself (the jobs popup, the file tree), or the
+field is a mod of its own (`mods/keys-help`). See `lib/README.md`, "Keys".
+
 The prefix mod is the exception: only `ctrl-g` is in `mod:prefix`, and the keys
 after it are a tree in the `mod:prefix-tree` section, because a key bound in the
 app arrives as a command without the layer it was pressed in. An entry is
@@ -202,9 +208,21 @@ Differences:
 - The command is typed through a short `hc attach` (under a pty, the terminal's
   own size). `hc send` and `hc keys` wait ~3 s for quiet, which made a command
   typed right after quitting a program lag. If the attach fails it falls back to
-  `hc send`. Half-typed text at the prompt gets the command appended.
+  `hc send`. Half-typed text at the prompt is dropped first with Ctrl-C (only an
+  idle terminal is typed into, so nothing running is stopped; not on a connected
+  machine, whose terminals are only taken for idle from `hc ls`). The line
+  starts with a space, so atuin (and zsh with `HIST_IGNORE_SPACE`) doesn't keep
+  what a key binding typed in the history. `--history` types it as it is (the
+  jobs popup's Run again: the command goes to the top of the history).
 - A focused terminal on a connected machine is never typed into (its program is
   not visible from here), so the command opens in a new tab there.
+- `--idle` is the app's own: the focused terminal if it is idle, else the first
+  idle one of the focused space (it goes on screen), else a new tab. With a
+  command it is typed there, after a line `cd -- DIR` when `--cwd DIR` is given
+  and that terminal is elsewhere (typed with a leading space, so it is never in
+  the history); a new tab opens in DIR. With `--from` a terminal of another
+  space, that space is the one and it comes on screen. The jobs popup's Run
+  again uses it.
 - `--from TERMINAL` takes that terminal as the focused one. The prefix mod uses
   it for the programs it starts (nvim, Claude, yazi, btop): the app reports no
   focused terminal while the popup has the keyboard, so the mod passes the one

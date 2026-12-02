@@ -132,21 +132,28 @@
     "o": "prefix.jobs"
   },
   "mod:jobs-popup": {
+    "escape": "jobs-popup.back"
+  },
+  "mod:jobs-popup-keys": {
     "j": "jobs-popup.down",
     "down": "jobs-popup.down",
     "k": "jobs-popup.up",
     "up": "jobs-popup.up",
     "x": "jobs-popup.term",
     "shift-x": "jobs-popup.kill",
-    "h": "jobs-popup.view",
+    "h": "jobs-popup.left",
+    "l": "jobs-popup.right",
     "f": "jobs-popup.filter",
+    "a": "jobs-popup.range",
     "space": "jobs-popup.expand",
     "r": "jobs-popup.restart",
+    "b": "jobs-popup.restart-bg",
     "y": "jobs-popup.copy",
     "shift-y": "jobs-popup.copy-output",
     "enter": "jobs-popup.go",
     "d": "jobs-popup.dismiss",
     "shift-d": "jobs-popup.discard",
+    "/": "jobs-popup.search",
     "q": "jobs-popup.close"
   },
   "mod:tv": {
@@ -159,6 +166,9 @@
     "ctrl-g": "terminal"
   },
   "mod:file-tree": {
+    "escape": "file-tree.back"
+  },
+  "mod:file-tree-keys": {
     "j": "file-tree.down",
     "down": "file-tree.down",
     "k": "file-tree.up",
@@ -182,7 +192,6 @@
     "a": "file-tree.send",
     "/": "file-tree.filter",
     ".": "file-tree.dotfiles",
-    "escape": "file-tree.back",
     "?": "file-tree.help"
   },
   "mod:over9k-switcher": {

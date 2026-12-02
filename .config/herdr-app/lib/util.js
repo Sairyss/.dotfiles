@@ -10,6 +10,13 @@ export const baseName = (path) => path.replace(/\/+$/, "").split("/").pop() || p
 // Folder part of a relative path ("a/b/c" -> "a/b", "c" -> "").
 export const dirOf = (rel) => (rel.includes("/") ? rel.slice(0, rel.lastIndexOf("/")) : "");
 
+// Where a space is now: its first terminal's live folder, else where it was made. `s` is one of spaces(), `ps`
+// panes() read once by the caller (each read copies every pane).
+export function spaceFolder(s, ps) {
+  const tabs = new Set((s.tabs ?? []).map((c) => c.id));
+  return ps.find((p) => tabs.has(p.tab) && p.cwd)?.cwd || s.folder;
+}
+
 // Now in seconds.
 export const nowSec = () => Date.now() / 1000;
 // A duration in seconds: "5s", "3m 05s", "1h 02m".

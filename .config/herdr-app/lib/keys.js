@@ -14,12 +14,22 @@
 //
 // The user's file is `keys.json` in the app folder, in the format of keys.json: one section per mod,
 // key -> action, the action written `<mod>.<action>` like a mod command there:
-//   { "mod:file-tree": { "j": "file-tree.down", "down": "file-tree.down", "shift-y": "file-tree.copy-abs" } }
+//   { "mod:example": { "j": "example.down", "down": "example.down", "shift-y": "example.copy-abs" } }
 // A mod's section replaces its defaults as a whole (as keys.json does for the app): what is not listed is
 // unbound. No section for the mod: the defaults in code apply.
 // Key specs: a key name as the app reports it ("j", "down", "enter", "escape", "/", "?"), with optional
 // "ctrl-", "alt-" and "shift-" in front ("ctrl-u", "shift-y"); a capital letter ("Y") means shift too. Shift is
 // ignored for symbols ("?", "/"), which shift themselves.
+
+// A text field in a mod. The app binds every key of a `mod:<name>` section in the mod's key context and sends it as
+// a command (nextCommand()) before anything else sees it: a native Input inside the mod never gets those keys, so
+// bound letters (j, k, h, ...) can't be typed into it, and on_key_down doesn't see them either. Two ways out:
+//   - the field lives in a mod of its own with no section (mods/keys-help: the `?` help of the file tree), or
+//   - the mod's keys go in a section no element declares as its context, which the app binds to nothing
+//     (`mod:<name>-keys`, as `mod:prefix-tree` does), read here with { section } and matched in on_key_down with
+//     match(e), which the mod skips while its field has the keyboard. Keys that never type text and must beat the
+//     app (Esc, which otherwise closes a popup) stay in `mod:<name>`. mods/jobs-popup and
+//     mods/file-tree do this.
 
 import { readTextFile, appHome, notify } from "herdr";
 
@@ -53,8 +63,12 @@ export function eventKey(e) {
 
 export class Keymap {
   // actions: { name: { keys: string[], desc: string, group?: string } }, in the order the help lists them.
-  constructor(mod, actions) {
+  // section: the keys.json section to read (default `mod:<mod>`), or several, merged. A mod with a text field of its
+  // own reads the one the app doesn't bind and the bound one: [`mod:<mod>-keys`, `mod:<mod>`] (see "A text field in
+  // a mod" above), so that its help lists Esc too. A key the app binds never reaches match(): it comes as a command.
+  constructor(mod, actions, { section = `mod:${mod}` } = {}) {
     this.mod = mod;
+    this.sections = [section].flat();
     this.actions = actions;
     this.keysOf = {};
     for (const [name, a] of Object.entries(actions)) this.keysOf[name] = a.keys ?? [];
@@ -67,10 +81,11 @@ export class Keymap {
     try { text = await readTextFile(`${appHome()}/keys.json`); } catch {}
     if (!text) return;
     try {
-      const mine = JSON.parse(text)?.[`mod:${this.mod}`];
-      if (mine && typeof mine === "object") {
+      const json = JSON.parse(text);
+      const mine = this.sections.map((s) => json?.[s]).filter((m) => m && typeof m === "object");
+      if (mine.length) {
         for (const name of Object.keys(this.keysOf)) this.keysOf[name] = [];
-        for (const [key, action] of Object.entries(mine)) {
+        for (const [key, action] of mine.flatMap((m) => Object.entries(m))) {
           const name = String(action).replace(`${this.mod}.`, "");
           if (name in this.actions) this.keysOf[name].push(key);
         }

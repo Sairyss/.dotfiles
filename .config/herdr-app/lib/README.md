@@ -37,7 +37,8 @@ first sight of a job), it says so at the top, and each mod's copy has its own.
 | `input.js` | Editing a text field of ours: caret, keys, vim normal mode |
 | `textbox.js` | Drawing it: a one-line field, a wrapped multi-line box |
 | `jobs.js` | The jobs of the app (labels on terminals): the list, the clock, the tags of who ran them |
-| `util.js` | Small pure helpers: paths, durations, machine ids |
+| `shell-history.js` | Commands typed in a folder, from atuin's history |
+| `util.js` | Small pure helpers: paths, durations, machine ids, a space's folder |
 | `secrets.js` | Secrets on demand (environment, keyring, login shell) |
 | `run.js` | Starting programs through `herdr-app-run`, error toasts |
 
@@ -59,5 +60,18 @@ mod as that command, which the mod reads with `nextCommand()` (it gets
 `down`). A mod lists its actions in code (`{ keys, desc, group }`) so that
 `keys.js` can build its help from the section; the defaults in code only show
 in the help when the section is missing. A key the app doesn't bind still
-reaches the mod's `on_key_down`. While a text field has the keyboard, a mod
-should ignore these commands.
+reaches the mod's `on_key_down`.
+
+A key the app binds never reaches a text field inside the mod: the app takes it
+first and sends the command, so bound letters (`j`, `k`, `h`, ...) can't be
+typed into a native `Input` there, and `on_key_down` doesn't see them either. A
+mod with a text field keeps its keys out of the app: either the field is a mod
+of its own with no section (`mods/keys-help`, the `?` help of the file tree), or
+the mod's keys go in a section that no element has as its context,
+`mod:<name>-keys` (the app accepts it and binds it to nothing, like
+`mod:prefix-tree`), read through the `section` option of `Keymap`, set to both
+`mod:<name>-keys` and `mod:<name>` (so that its help lists Esc too), and matched
+in `on_key_down` with `match(e)`, skipped while the field has the keyboard. A
+key that never types text and has to beat the app (Esc, which otherwise closes a
+popup) stays in `mod:<name>`. `mods/jobs-popup` and `mods/file-tree` do this;
+the comment at the top of `keys.js` says the same.

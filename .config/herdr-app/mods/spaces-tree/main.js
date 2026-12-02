@@ -15,7 +15,7 @@ import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { spaces, machines, panes, terminals, run, openOverlay, exec, hc, shared, setShared, watchFolder, window, layout } from "herdr";
 import { panelTheme as theme } from "./shared-theme.js";
 import { isNarrow, collapsiblePanel } from "./shared-sidebar.js";
-import { baseName as base } from "./shared-util.js";
+import { baseName as base, spaceFolder as place } from "./shared-util.js";
 import { PANEL_HEAD as HEAD } from "./shared-theme.js";
 import { listJobs } from "./shared-jobs.js";
 
@@ -23,12 +23,6 @@ import { listJobs } from "./shared-jobs.js";
 // The sidebar's rail goes by its width, not a flag: dragging its edge narrows it too.
 const narrow = () => isNarrow("sidebar");
 
-// Where a space is now: its first terminal's live folder, else where it was made.
-// `ps`: panes(), read once by the caller (each read copies every pane).
-function place(s, ps) {
-  const tabs = new Set((s.tabs ?? []).map((c) => c.id));
-  return ps.find((p) => tabs.has(p.tab) && p.cwd)?.cwd || s.folder;
-}
 const rowHeight = ({ tree }) => (tree ? 22 : 24);
 const RAIL_CELL = 32;
 // Tab and pane rows of the tree, and the width of one level's guide lines.
