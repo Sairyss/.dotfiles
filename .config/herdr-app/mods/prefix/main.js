@@ -76,6 +76,8 @@ const ACTIONS = {
   "review-view": ["review.view"],
   // show the sidebar if hidden and give the file tree (mods/file-tree) the keyboard; Esc there goes back
   "file-tree-focus": ["file-tree.focus"],
+  // the latest agent or job that is done or waiting for input (mods/agents-tree)
+  waiting: ["agents-tree.waiting"],
   // tabs, spaces, app
   "tab-new": ["tab.new"],
   // the first idle terminal of the space (a new tab when every one is busy)

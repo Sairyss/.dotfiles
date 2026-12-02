@@ -84,7 +84,7 @@
     "shift-v": "prefix.review-view",
     "e": "prefix.file-tree-focus",
     "x": "prefix.pane-close",
-    "h": "agents-tree.waiting",
+    "h": "prefix.waiting",
     "j": "prefix.terminal-idle",
     "c": "prefix.tab-new",
     "n": "prefix.nvim",
