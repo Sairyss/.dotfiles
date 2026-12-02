@@ -25,6 +25,12 @@ _zsh_scripts="${XDG_CONFIG_HOME:-$HOME/.config}/.zsh/scripts"
 [ -d "$_zsh_scripts" ] && export PATH="$_zsh_scripts:$PATH"
 unset _zsh_scripts
 
+# user-level tools (pipx, uv, claude, ...)
+[ -d "$HOME/.local/bin" ] && export PATH="$HOME/.local/bin:$PATH"
+
+# LM Studio CLI (lms), only on machines that have it
+[ -d "$HOME/.lmstudio/bin" ] && export PATH="$PATH:$HOME/.lmstudio/bin"
+
 source $CONFIG_DIR/functions.sh
 source $CONFIG_DIR/aliases.sh
 
