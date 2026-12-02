@@ -10,12 +10,30 @@ Repo-wide rules are in `AGENTS.md`.
 `mods/agents-tree/`) go to the pane on the left / right. From the pane at the
 edge they go to the previous / next tab. The app does not say whether
 `pane.go` moved, so the mod looks at the focused pane a moment later. Like
-`alt-y`, it needs the `agents-tree` mod to be running (sidebar shown).
+`alt-p`, it needs the `agents-tree` mod to be running (sidebar shown).
 `alt-[` and `alt-]` still move between tabs only.
+
+## Tab history (`mods/tab-history/`)
+
+`alt-o` goes back and `alt-i` forward through the tabs you visited, like
+neovim's `ctrl-o` / `ctrl-i` (`tab-history.back` / `.forward` in `keys.json`).
+It works across spaces. A new visit drops what was ahead of the cursor, and a
+tab appears once in the list (its older entry goes). Closing the focused tab,
+by any means, returns to the tab you were in before instead of its neighbour.
+A tab counts as visited once focus stays on it for 300 ms, so tabs passed on
+the way by a multi-step jump (`herdr-app-run` selects the space, then the tab)
+are not recorded. The list holds 20 tabs and is kept in the mod, so reloading
+the mod (saving a file, switching layout) empties it.
+
+The mod draws nothing; it needs a running copy, which the layout provides
+with a zero-size block (`tab-history` in `layouts/main-copy.json`). It follows
+the focused tab in `render()`, which the app calls on every focus or tab
+change, so there is no polling. `alt-i` used to be `agent.next`; that moved to
+`alt-y` / `alt-u` (and `agents-tree.waiting` from `alt-y` to `alt-p`).
 
 ## Jump to what is waiting
 
-`alt-y` (`agents-tree.waiting` in `keys.json`, handled by `mods/agents-tree/`)
+`alt-p` (`agents-tree.waiting` in `keys.json`, handled by `mods/agents-tree/`)
 goes to the most recent agent that is done or needs input, or job that
 finished or failed. The focused terminal is skipped. Each press takes one it
 has not gone to yet, newest first, and starts over when all were visited. It
@@ -34,7 +52,7 @@ machine, by space or not at all; the choice is remembered. A single group gets
 no header.
 
 Keys: `alt-,` / `alt-m` go to the next / previous neovim in the list
-(`nvim.next`, `nvim.prev` in `keys.json`), wrapping around; `alt-i` / `alt-u`
+(`nvim.next`, `nvim.prev` in `keys.json`), wrapping around; `alt-y` / `alt-u`
 do the same for agents.
 
 The app cannot see inside an nvim terminal buffer, so the claude running in

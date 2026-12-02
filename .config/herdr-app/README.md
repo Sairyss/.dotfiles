@@ -27,6 +27,7 @@ layouts, state, sockets, `.d.ts` files). That state is not tracked;
 | `mods/file-tree/` | File tree of the focused folder, opens in neovim; `prefix e` focuses it, Esc goes back |
 | `mods/keys-help/` | Key list popup for any mod, filtered as you type; opened with `openOverlay` and `groups` |
 | `mods/nvim/` | Open neovims (all tabs, machines) in the right panel |
+| `mods/tab-history/` | Back/forward through visited tabs (`alt-o` / `alt-i`); closing a tab returns to the previous one |
 | `mods/jobs/` | Long-running commands in the sidebar, below the agents |
 | `zsh/jobs.zsh` | zsh hook that publishes slow commands for `mods/jobs/` |
 | `claude/jobs.mjs` | Claude Code hook that publishes Claude's slow Bash commands for `mods/jobs/` |

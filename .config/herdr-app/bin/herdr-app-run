@@ -11,7 +11,8 @@
 #   --workspace  where the command has to run in --cwd (or the focused terminal's directory), matched exactly:
 #              in the focused terminal if it is there and idle; else in a space that has a terminal exactly there
 #              (an idle one runs the command, a busy one gets a new tab); else in a new space
-#   --work-dir DIR  like --workspace for DIR. Without a command it only goes there
+#   --work-dir DIR  like --workspace for DIR. Without a command it only goes there: to the space, on the tab it
+#              last showed
 #   --idle     the first idle terminal (a shell at its prompt) of the focused space: the focused one if it is idle,
 #              else the first idle one there (it goes on screen), else a new tab. The command is typed into that
 #              terminal, after a line `cd -- DIR` when --cwd DIR is given and the terminal is elsewhere; a new tab
@@ -354,6 +355,12 @@ go_to() {
   do_app pane.focus --pane "${T_PANE[$1]}"
 }
 
+# go_to_space INDEX: show the terminal's space only, on the tab it last showed (like alt-j / alt-k do), not on the
+# tab of that terminal. For callers that only want to be in the space, where resetting its tab would be a surprise.
+go_to_space() {
+  do_app space.select --id "${T_SPACE[$1]}"
+}
+
 # type_into INDEX: type the command into an idle terminal (the shell's own prompt, so aliases work)
 # Both `hc send` and `hc keys` deliver only after ~3 s of quiet in the terminal (made for agents, so a person's
 # typing isn't mixed up with theirs), so a command typed right after quitting a program lagged by seconds. A
@@ -587,10 +594,11 @@ case ${mode:-default} in
     done
     if ((pick >= 0)); then
       if is_shell "${T_PROG[pick]}"; then
-        [[ -n $bg ]] || go_to "$pick"
+        # a command is typed into that terminal, so its tab has to be on screen; just going there keeps the space's tab
+        if [[ -n $bg ]]; then :; elif [[ -n $cmd ]]; then go_to "$pick"; else go_to_space "$pick"; fi
         [[ -z $cmd ]] || type_into "$pick"
       elif [[ -z $cmd ]]; then
-        [[ -n $bg ]] || go_to "$pick"
+        [[ -n $bg ]] || go_to_space "$pick"
       else
         new_tab "${T_SPACE[pick]}" "$want"
       fi

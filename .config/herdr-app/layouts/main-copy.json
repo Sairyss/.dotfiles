@@ -71,6 +71,17 @@
                 "px": 28
               },
               "min": 0
+            },
+            {
+              "id": "tab-history",
+              "type": "block",
+              "content": {
+                "mod": "tab-history"
+              },
+              "size": {
+                "px": 0
+              },
+              "min": 0
             }
           ]
         }
