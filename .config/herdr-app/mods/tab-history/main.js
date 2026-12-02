@@ -1,38 +1,42 @@
 // Tab history: a back/forward list of the tabs you visited, like neovim's jumplist (ctrl-o / ctrl-i).
 //   tab-history.back / .forward   (keys.json: alt-o / alt-i) go to the previous / next tab of the history
-// When the focused tab is closed, focus goes back to the tab you were in before instead of the app's choice (the
-// neighbour). Works across spaces, and for every way a tab can go away (key, click, program exit).
+// When the focused tab is closed, focus goes back to the last tab you were in in the same space instead of the app's
+// choice (the neighbour); when its space closes with it, to the previous tab of any space. Works across spaces, and
+// for every way a tab can go away (key, click, program exit).
 // Needs a copy running: the layout has a block for it (id "tab-history", draws nothing).
-// The list lives in this copy, so a reload of the mod (saving a file, switching layout) starts it empty.
+// Optional panel: a second block with props { view: "panel", block: "<its id>" } lists the history in the sidebar
+// (collapsible, click a row to go there). The history is one object at module level (Core) that both copies use, so
+// nothing goes through shared state, which the app saves to disk; only the panel's fold state does. Saving the mod's
+// files makes a new module and the history starts empty; a layout switch may keep it (it is not in a copy).
 import { View, div } from "gpui-kit";
-import { spaces, focused, run, nextCommand, checking } from "herdr";
+import { v_flex, h_flex } from "gpui-base";
+import { spaces, panes, focused, run, nextCommand, checking, props, shared, setShared } from "herdr";
+import { panelHeader } from "./shared-ui.js";
+import { panelTheme as theme, PANEL_HEAD as HEAD, LIST_ROW, LIST_GAP, ROW_RADIUS } from "./shared-theme.js";
 
 const MAX = 20; // entries kept; the oldest go first
 // A tab counts as visited once focus has stayed on it this long (ms). Commands that go somewhere in several steps
 // (herdr-app-run's space.select, tab.select, pane.focus) pass through tabs on the way that were never meant.
 const SETTLE = 300;
+// the panel: ROW px per entry, at most SHOWN entries, IDLE_H tall when the history is empty
+const ROW = LIST_ROW + 1, PAD = 6, SHOWN = 5, IDLE_H = HEAD;
 
-export default class TabHistory extends View {
-  init(_props, cx) {
+// The state of the history. Module level on purpose: every copy of the mod (the tracker, the panel) shares it, so
+// there is no shared-state traffic between them (the app writes shared state to disk). A reload of the mod makes a
+// new one, empty. The panel copy reads it and asks it to go somewhere; only the tracker's render follows the focus
+// (observe()).
+class Core {
+  constructor() {
     this.hist = []; // tab ids, oldest first
     this.cur = -1; // index of the tab being shown
+    this.version = 0; // grows when hist or cur change, so a copy can tell it has to redraw
+    this.sig = "";
     this.expectUntil = 0;
     this.expect = null; // the tab a jump of ours is going to; seeing it is not a new visit
-    if (checking()) return;
+    this.spaceOf = new Map(); // tab id -> space id, kept for closed tabs too (their space is needed after they go)
     this.pending = null; // a tab focus moved to that is not in the history yet
-    this.observe(cx);
-    cx.spawn(async (cx) => {
-      try {
-        for (;;) {
-          const c = await nextCommand();
-          if (c === "back") this.step(-1);
-          else if (c === "forward") this.step(1);
-          cx.notify();
-        }
-      } catch {
-        // the view was torn down: stop listening
-      }
-    });
+    this.pendingAt = 0;
+    this.seen = { tracker: [], panel: [] }; // key commands run, to pair duplicates (see command())
   }
 
   // The live tabs, id -> space id.
@@ -46,6 +50,7 @@ export default class TabHistory extends View {
   // there is no polling. It only changes state when the focused tab differs from the history's current entry.
   observe(cx) {
     const live = this.liveTabs();
+    for (const [id, space] of live) this.spaceOf.set(id, space);
     const now = focused()?.tab ?? null;
     if (!now || !live.has(now)) return;
     // a render between our jump and the focus actually moving still shows the old tab: wait (briefly) for it
@@ -58,25 +63,38 @@ export default class TabHistory extends View {
       return this.prune(live);
     }
 
-    // The tab we were on is gone and focus fell to some neighbour: go back to the one before it instead, and
-    // don't record the neighbour as a visit. Not when we jumped there ourselves.
+    // The tab we were on is gone and focus fell to some neighbour: go back to the last tab of the same space
+    // instead, and don't record the neighbour as a visit. Not when we jumped there ourselves. When the whole space
+    // went with it (its last tab), the previous tab of any space.
     if (here && !live.has(here) && now !== expected) {
+      const space = this.spaceOf.get(here);
       this.prune(live);
-      const back = this.hist[Math.min(this.cur, this.hist.length - 1)];
+      const spaceLives = [...live.values()].includes(space);
+      let back;
+      for (let i = Math.min(this.cur, this.hist.length - 1); i >= 0; i--) {
+        if (!spaceLives || live.get(this.hist[i]) === space) {
+          back = this.hist[i];
+          break;
+        }
+      }
       if (back && back !== now) return this.jump(back);
     }
     this.prune(live);
     if (now === this.hist[this.cur]) return;
     // a new visit, once focus stays: see commit(). Without a cx (a key press) step() flushes it itself.
-    if (this.pending !== now) {
+    // (also when it has been pending for long: its timer died with a copy that was reloaded or closed)
+    if (this.pending !== now || Date.now() - this.pendingAt > 2 * SETTLE) {
       this.pending = now;
+      this.pendingAt = Date.now();
       cx?.timer.after(SETTLE, () => this.commit(now));
     }
   }
 
   commit(id) {
-    if (this.pending !== id || focused()?.tab !== id) return; // focus moved on, or already recorded
+    // focus moved on, or already recorded, or it left and came back and this timer is an older one (30 ms of slack)
+    if (this.pending !== id || focused()?.tab !== id || Date.now() - this.pendingAt < SETTLE - 30) return;
     this.flush();
+    this.touch();
   }
 
   // Record the pending tab as a visit: drop what was ahead of the cursor, and an older entry for the same tab.
@@ -101,6 +119,7 @@ export default class TabHistory extends View {
       else if (i <= this.cur) cur--;
     });
     this.hist = kept;
+    for (const id of this.spaceOf.keys()) if (!live.has(id) && !kept.includes(id)) this.spaceOf.delete(id);
     this.cur = Math.max(Math.min(cur, kept.length - 1), kept.length ? 0 : -1);
   }
 
@@ -125,8 +144,181 @@ export default class TabHistory extends View {
     if (i >= 0) this.cur = i;
   }
 
+  // A key command (alt-o / alt-i), `how`: "tracker" or "panel", the copy the app gave it to. The app may give a key to
+  // one shown copy or to all of them; if to all, the same press arrives once each way. So a command is skipped when it
+  // pairs with one of the other copy that ran in the last second (each pairs once: two quick presses still make two
+  // steps); otherwise it runs and waits to be paired.
+  command(c, how) {
+    const now = Date.now();
+    const other = how === "tracker" ? "panel" : "tracker";
+    for (const k of ["tracker", "panel"]) this.seen[k] = this.seen[k].filter((x) => now - x.at < 1000);
+    const i = this.seen[other].findIndex((x) => x.c === c);
+    if (i >= 0) {
+      this.seen[other].splice(i, 1);
+      return;
+    }
+    this.seen[how].push({ c, at: now });
+    try {
+      if (c === "back") this.step(-1);
+      else if (c === "forward") this.step(1);
+    } catch (e) {
+      console.log("tab-history:", e); // a failed command must not end the listener
+    }
+  }
+
+  touch() {
+    const sig = JSON.stringify([this.hist, this.cur]);
+    if (sig === this.sig) return;
+    this.sig = sig;
+    this.version++;
+  }
+
+  // A click on a row of the panel: go to that entry of the history, moving the cursor there (not a new visit).
+  goto(id) {
+    try {
+      this.observe();
+      this.flush(); // a tab you just arrived on counts before you leave it
+      const i = this.hist.indexOf(id);
+      if (i < 0) return;
+      this.cur = i;
+      this.jump(id);
+      this.touch();
+    } catch (e) {
+      console.log("tab-history:", e);
+    }
+  }
+}
+
+const core = new Core();
+
+export default class TabHistory extends View {
+  init(p, cx) {
+    this.opts = props() ?? p ?? {};
+    if (this.opts.view === "panel") return this.initPanel(cx);
+    if (checking()) return;
+    core.observe(cx);
+    cx.spawn(async (cx) => {
+      try {
+        for (;;) {
+          core.command(await nextCommand(), "tracker");
+          cx.notify();
+        }
+      } catch {
+        // the view was torn down: stop listening
+      }
+    });
+  }
+
+  // ---- the panel copy ----
+
+  initPanel(cx) {
+    this.panel = true;
+    this.px = null;
+    this.seen = null;
+    this.open = shared("tab-history.open") !== false; // list shown or only the header; remembered (the one thing saved)
+    // The tracker changes the history, not this copy, and a copy redraws only when told to: look whether it changed.
+    // Cheap (a number); the height is a command, so it is set here and not in render().
+    cx.timer.every(400, (cx) => {
+      core.touch(); // step, jump and prune change the history without it
+      const seen = `${core.version}:${this.panelRows().length}`; // the rows also shrink when a tab closes
+      if (seen === this.seen) return;
+      this.seen = seen;
+      this.sizePanel();
+      cx.notify();
+    });
+    if (checking()) return;
+    this.sizePanel();
+    // the app may hand the keys to this copy instead of the tracker (or to both: Core.command() pairs them)
+    cx.spawn(async (cx) => {
+      try {
+        for (;;) {
+          core.command(await nextCommand(), "panel");
+          cx.notify();
+        }
+      } catch {
+        // the view was torn down: stop listening
+      }
+    });
+  }
+
+  // The entries the panel lists: the newest SHOWN, newest first; further back when the cursor is (after alt-o presses)
+  // so the current tab always shows.
+  panelRows() {
+    const { hist, cur } = { hist: core.hist, cur: core.cur };
+    // only tabs that exist (the tracker prunes on its next render, which may be a moment away)
+    const live = new Set(spaces().flatMap((sp) => (sp.tabs ?? []).map((tab) => tab.id)));
+    const all = hist.map((id, i) => ({ id, i })).filter((r) => live.has(r.id)).reverse();
+    const at = all.findIndex((r) => r.i === cur);
+    const start = at < SHOWN ? 0 : at - SHOWN + 1;
+    return all.slice(start, start + SHOWN);
+  }
+
+  panelPx() {
+    const n = this.panelRows().length;
+    return n ? (this.open ? PAD + HEAD + n * ROW + 8 : PAD + HEAD) : IDLE_H;
+  }
+
+  sizePanel() {
+    const px = this.panelPx();
+    if (!this.opts.block || px === this.px) return;
+    this.px = px;
+    run("layout.resize", { id: this.opts.block, px });
+  }
+
+  togglePanel(cx) {
+    this.open = !this.open;
+    setShared("tab-history.open", this.open);
+    this.sizePanel();
+    cx.notify();
+  }
+
+  renderPanel() {
+    const t = theme();
+    const { hist, cur } = { hist: core.hist, cur: core.cur };
+    const names = new Map();
+    // The title like the spaces list: the tab's name without a leading "1 · " number; a tab nobody named (its name
+    // is its position) is called after the program in it.
+    const all = panes();
+    for (const sp of spaces()) {
+      for (const tab of sp.tabs ?? []) {
+        const ps = all.filter((p) => p.tab === tab.id);
+        const lead = ps.find((p) => p.program?.agent) ?? ps[0];
+        const title = (tab.named ? tab.name : lead?.program?.name || "Tab").replace(/^\d+ \u00b7 /, "");
+        names.set(tab.id, { title, space: sp.name });
+      }
+    }
+    const frame = (el) => el.size_full().min_h(0).bg(t.chrome).border_t(1).border_color(t.border);
+    if (!hist.length) {
+      return frame(h_flex()).px(16).items_center().text_size(11.5).text_color(t.dim).child("Tab history: empty");
+    }
+    // newest first, like the list of a browser's history; entries after the cursor (alt-i goes there) are dimmer
+    const row = ({ id, i }) => {
+      const n = names.get(id);
+      const here = i === cur;
+      return h_flex().id(`th-${id}`).h(LIST_ROW).px(8).gap(LIST_GAP).flex_none().items_center().rounded(ROW_RADIUS)
+        .cursor_pointer()
+        .when(here, (el) => el.bg(t.selected))
+        .hover((s) => s.bg(here ? t.selected : t.hover))
+        .tooltip(`${n?.space ?? ""} · ${n?.title ?? id}\nClick: go to it`)
+        .on_click((_e, cx) => { core.goto(id); cx.notify(); })
+        .child(div().size(6).flex_none().rounded(3).bg(here ? t.accent : i > cur ? t.border : t.dim))
+        // the title takes all the room there is; the space is a small tag that gives way first
+        .child(div().flex_1().min_w(0).truncate().text_size(12.5).font_medium()
+          .text_color(here ? t.foreground : i > cur ? t.dim : t.muted).child(n?.title ?? "?"))
+        .child(div().flex_none().max_w(80).truncate().px(5).rounded(4).bg(t.hover).text_size(10).text_color(t.dim)
+          .child(n?.space ?? ""));
+    };
+    return frame(v_flex()).pt(3).text_size(13)
+      .child(panelHeader(t, "tabhist-head", this.open, (_e, cx) => this.togglePanel(cx), "Tab history",
+        div().text_size(11).text_color(t.dim)
+          .child(hist.length > SHOWN ? `${SHOWN} of ${hist.length}` : `${hist.length}`)))
+      .when(this.open, (el) =>
+        el.child(v_flex().id("tabhist-list").flex_1().min_h(0).px(8).gap(1).children(this.panelRows().map(row))));
+  }
+
   render(cx) {
-    this.observe(cx);
+    if (this.panel) return this.renderPanel();
+    core.observe(cx);
     return div().id("tab-history");
   }
 }

@@ -11,8 +11,8 @@ machine = "host"
 # Two sources, ctrl-s (cycle_sources) switches: your open issues, then everybody's recently updated ones (the last
 # 100 each). Settings (site, account, token, project, days) are described at the top of the script.
 command = [
-  "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/jira-issues list mine",
-  "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/jira-issues list all",
+  { name = "My open issues", run = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/jira-issues list mine" },
+  { name = "Recently updated", run = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/jira-issues list all" },
 ]
 display = "{split:\\t:8}"
 no_sort = true

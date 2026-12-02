@@ -11,13 +11,13 @@ import { v_flex, h_flex } from "gpui-base";
 import { props, focused, hc, run, shared, setShared, notify, checking, window as appWindow } from "herdr";
 import { panelTheme as theme } from "./shared-theme.js";
 import { nowSec as now, dur } from "./shared-util.js";
-import { PANEL_HEAD as HEAD } from "./shared-theme.js";
+import { PANEL_HEAD as HEAD, LIST_ROW, LIST_GAP, ROW_RADIUS } from "./shared-theme.js";
 import { listJobs as jobs, jobClock, jobKey, SRC, JOB_KEYS as KEYS, JobTracker, initHistory, recordHistory, historySettled, terminalIdle } from "./shared-jobs.js";
 
 // How often a "running" job is checked for being one that nothing runs for any more, and how many idle answers in a row
 // clear it: a transient idle moment between two commands of a line must not.
 const IDLE_CHECK_EVERY = 10, IDLE_CLEARS_AFTER = 2;
-const ROW = 26, PAD = 6, MAX_H = 260, IDLE_H = HEAD; // ROW: one line per job
+const ROW = LIST_ROW, PAD = 6, MAX_H = 260, IDLE_H = HEAD; // ROW: one line per job
 // Header row: panelHeader in lib/ui.js (the same in every sidebar mod).
 const header = panelHeader;
 
@@ -138,7 +138,7 @@ export default class Jobs extends View {
       return frame(h_flex()).px(16).items_center().text_size(11.5).text_color(t.dim).child("Jobs: nothing running");
     }
     const running = list.filter((j) => j.state === "working").length;
-    const row = (j) => h_flex().id(`job-${j.address}`).px(8).py(3).gap(8).flex_none().items_center().rounded(8).cursor_pointer()
+    const row = (j) => h_flex().id(`job-${j.address}`).h(ROW).px(8).gap(LIST_GAP).flex_none().items_center().rounded(ROW_RADIUS).cursor_pointer()
       .hover((s) => s.bg(t.hover))
       // a running job can't be dismissed: its shell sets the labels again when it ends
       .tooltip(`${j.cmd}\nClick: go to it${j.state === "working" ? "" : " · Right-click: dismiss"}`)
@@ -146,8 +146,8 @@ export default class Jobs extends View {
       .on_mouse_down("right", () => { if (j.state !== "working") this.clear(j.address); })
       .child(this.icon(j, t))
       // one line: name, who ran it, then the command in what is left of the width
-      .child(div().flex_none().max_w(120).truncate().text_size(13).font_medium().text_color(t.foreground).child(j.name))
-      .when(j.src, (el) => el.child(div().flex_none().px(5).rounded(4).bg(t.hover).text_size(10).text_color(t.dim).child(SRC[j.src]?.tag ?? j.src)))
+      .child(div().flex_none().max_w(120).truncate().text_size(12.5).font_medium().text_color(t.foreground).child(j.name))
+      .when(j.src, (el) => el.child(div().flex_none().px(5).h(14).flex().items_center().rounded(4).bg(t.hover).text_size(10).text_color(t.dim).child(SRC[j.src]?.tag ?? j.src)))
       .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(j.line))
       .child(div().flex_none().text_size(11).text_color(j.state === "failed" ? t.blocked : t.dim).child(this.clock(j)));
     return frame(v_flex()).pt(3).text_size(13)

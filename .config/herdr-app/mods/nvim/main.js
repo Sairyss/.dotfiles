@@ -16,9 +16,9 @@ import { v_flex, h_flex } from "gpui-base";
 import { props, terminals, focused, run, shared, setShared, nextCommand, openOverlay, closeOverlay, spaces, window as appWindow } from "herdr";
 import { panelTheme as theme } from "./shared-theme.js";
 import { qualify, baseName as base, nowSec as now } from "./shared-util.js";
-import { PANEL_HEAD as HEAD } from "./shared-theme.js";
+import { PANEL_HEAD as HEAD, LIST_ROW, LIST_GAP } from "./shared-theme.js";
 
-const ROW = 26, GROUP_H = 22, PAD = 6, IDLE_H = HEAD;
+const ROW = LIST_ROW, GROUP_H = LIST_ROW, PAD = 6, IDLE_H = HEAD;
 // The block never grows past this many rows; more editors scroll inside it.
 const MAX_ROWS = 5;
 const MAX_H = PAD + HEAD + MAX_ROWS * ROW + 8 + 2 * GROUP_H;
@@ -188,7 +188,7 @@ export default class Nvim extends View {
       return frame(h_flex()).px(16).items_center().text_size(11.5).text_color(t.dim).child("Neovim: none open");
     }
     const here = focused()?.terminal;
-    const row = (e) => { const logo = this.logo(e, t); return h_flex().id(`nvim-${e.address}`).px(8).h(ROW).gap(8).flex_none().items_center().rounded(6).cursor_pointer()
+    const row = (e) => { const logo = this.logo(e, t); return h_flex().id(`nvim-${e.address}`).px(8).h(ROW).gap(LIST_GAP).flex_none().items_center().rounded(6).cursor_pointer()
       .when(e.address === here, (el) => el.bg(t.selected)) // the focused editor, highlighted like the agents list
       .hover((s) => s.bg(t.hover))
       .tooltip(`${e.cwd}${e.file ? `\n${e.file}` : ""}\nClick: go to it`)

@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
-# Usage: claude-sessions list | list-all | preview <id> | resume <id> | delete <id>
-# `list`/`list-all` print: id, title, directory, display label (the title, for list-all padded to one width
-# and followed by the directory).
+# Usage: claude-sessions list | list-space | list-all | preview <id> | resume <id> | running <id> | delete <id>
+# `list`/`list-space`/`list-all` print: id, title, directory, state (empty, or what the session is doing when it is
+# open in a terminal: the agent's status there, else "open"), display label (the title, for the lists of several
+# directories padded to one width and followed by the directory). `list`: this directory; `list-space`: the
+# directories of the herdr space of the focused terminal ($HERDR_APP_RUN_FROM, set by herdr-app's tv mod), their
+# subdirectories included, and `list` when there is no such space; `list-all`: every project.
+# `resume` goes to the session's terminal when it is running in the herdr desktop app (see `running`), else it starts
+# `claude --resume` in the session's directory.
 # Browses Claude Code sessions stored in ~/.claude/projects/<project>/<id>.jsonl.
 set -euo pipefail
 
@@ -12,33 +17,137 @@ dir=${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects
 
 find_file() { ls -- "$dir"/*/"$1".jsonl 2>/dev/null | head -n 1; }
 
-# prints: title, cwd, nothing for sessions without prompts (title = custom title, else AI title, else the first prompt)
-meta() {
-  jq -rs '
+# metas FILE...: one line per session file that has a prompt: path, title, directory. The title is the custom title,
+# else the AI title, else the first prompt; the directory is the first one in the file (where the session started,
+# which names its project folder). A session file can be tens of MB (tool output) and a list has hundreds, so nothing
+# is parsed per file: three greps (each with -H, and -m per file) pull out just the title records, the first "cwd" and
+# the first prompt-like user records, and one jq reads their combined output. A user record whose content starts
+# with a string or a text block is a prompt candidate (tool results start with something else); jq then drops the
+# meta ones and the ones that start with "<" (commands, system reminders).
+metas() {
+  [[ $# -gt 0 ]] || return 0
+  # (xargs: a long list of files must not hit the limit of the command line)
+  {
+    printf '%s\0' "$@" | xargs -0 grep -a -o -H -E '"(customTitle|aiTitle)":"([^"\\]|\\.)*"' -- || true
+    printf '%s\0' "$@" | xargs -0 grep -a -o -H -m1 '"cwd":"[^"]*"' -- || true
+    printf '%s\0' "$@" | xargs -0 grep -a -H -m20 -E '"role":"user","content":("|\[\{"type":"text")' -- || true
+  } | jq -Rrn '
     def text: if type == "string" then . else (map(.text? // empty) | join(" ")) end;
-    ([.[] | select(.type == "custom-title") | .customTitle] | last) as $custom
-    | ([.[] | select(.type == "ai-title") | .aiTitle] | last) as $ai
-    | ([.[] | select(.type == "user" and (.isMeta | not)) | .message.content | text
-        | select(length > 0 and (startswith("<") | not))] | first) as $prompt
-    | ([.[] | .cwd? // empty] | first) as $cwd
-    | select($prompt != null)
-    | "\($custom // $ai // $prompt | gsub("\\s+"; " ") | .[:100])\t\($cwd // "")"' -- "$1"
+    reduce inputs as $l ({};
+      ($l | index(".jsonl:")) as $i
+      | if $i == null then . else
+        ($l[:$i + 6]) as $f | ($l[$i + 7:]) as $r
+        | if ($r | startswith("\"customTitle\":")) then .[$f].custom = ("{" + $r + "}" | fromjson | .customTitle)
+          elif ($r | startswith("\"aiTitle\":")) then .[$f].ai = ("{" + $r + "}" | fromjson | .aiTitle)
+          elif ($r | startswith("\"cwd\":")) then .[$f].cwd //= ("{" + $r + "}" | fromjson | .cwd)
+          elif ($r | startswith("{")) then
+            if .[$f].prompt != null then . else
+              (try ($r | fromjson) catch null) as $j
+              | if $j != null and $j.type == "user" and ($j.isMeta | not) then
+                  ($j.message.content | text) as $t
+                  | if ($t | length) > 0 and ($t | startswith("<") | not) then .[$f].prompt = $t else . end
+                else . end
+            end
+          else . end
+        end)
+    | to_entries[] | select(.value.prompt != null)
+    | [.key, ((.value.custom // .value.ai // .value.prompt) | gsub("\\s+"; " ") | sub(" $"; "") | .[:100]),
+       (.value.cwd // "")] | @tsv'
 }
 
+# meta FILE: title and directory of one session file (see metas), nothing for one without prompts
+meta() { metas "$1" | cut -f2-; }
+
+# space_dirs: the live directories of the terminals in the herdr space of $HERDR_APP_RUN_FROM, one per line (none
+# outside the app or when the terminal is unknown)
+space_dirs() {
+  [[ -n ${HERDR_APP_RUN_FROM:-} ]] || return 0
+  local term
+  while IFS= read -r term; do
+    "${HC_BIN:-hc}" get "$term" --json 2>/dev/null | jq -r '.foreground.cwd // .cwd // empty' || true
+  done < <("${HERDR_APP_BIN:-herdr-app}" ls 2>/dev/null | jq -r --arg t "$HERDR_APP_RUN_FROM" '
+    .spaces[] | select(any(.tabs[].terminals[]; .terminal == $t)) | .tabs[].terminals[].terminal' || true) | sort -u
+}
+
+# live: prints one line per interactive session that runs in a terminal of this computer in the herdr desktop app:
+# session id, terminal address, the agent's status there (working, blocked, done, idle or empty). Claude Code lists its
+# live sessions in $CLAUDE_CONFIG_DIR/sessions/<pid>.json (session id, pid, start time); the session's process is found
+# under the terminal's own process (`hc get` pid) by walking up its parents. A stale file (pid gone or reused) is
+# ignored by comparing the start time. A background session has no terminal of its own (it runs under the one that
+# started it), so it is left out. Prints nothing outside the app.
+live() {
+  [[ $(herdr_target) == app ]] || return 0
+  local sess=${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions id pid start stat p term status
+  shopt -s nullglob
+  local files=("$sess"/*.json)
+  [[ ${#files[@]} -gt 0 ]] || return 0
+  declare -A terms=() states=()
+  while IFS=$'\t' read -r term status; do
+    p=$("${HC_BIN:-hc}" get "$term" --json 2>/dev/null | jq -r '.pid // empty') || p=
+    [[ -z $p ]] || { terms[$p]=$term; states[$term]=$status; }
+  done < <("${HERDR_APP_BIN:-herdr-app}" ls 2>/dev/null |
+    jq -r '.spaces[] | select(.machine == null) | .tabs[].terminals[] | [.terminal, (.status // "")] | @tsv')
+  while IFS=$'\t' read -r id pid start; do
+    # (the 22nd field of /proc/PID/stat, counted after the last ")": the command name may hold spaces)
+    stat=$(cat "/proc/$pid/stat" 2>/dev/null) || continue
+    stat=${stat##*) }; read -ra f <<<"$stat"; [[ ${f[19]} == "$start" ]] || continue
+    for ((p = pid; p > 1; )); do
+      if [[ -n ${terms[$p]:-} ]]; then printf '%s\t%s\t%s\n' "$id" "${terms[$p]}" "${states[${terms[$p]}]}"; break; fi
+      stat=$(cat "/proc/$p/stat" 2>/dev/null) || break; stat=${stat##*) }; read -ra f <<<"$stat"; p=${f[1]}
+    done
+  done < <(jq -r 'select(.kind == "interactive") | [.sessionId, .pid, .procStart] | @tsv' -- "${files[@]}" 2>/dev/null)
+}
+
+# running ID: the terminal that runs the session (see live), if any
+running() { live | awk -F'\t' -v id="$1" '$1 == id && !done { print $2; done = 1 }'; }
+
 case ${1:-} in
-  list|list-all)
-    # sessions whose directory no longer exists are skipped (they could not be resumed).
-    # list: only sessions of the current directory; list-all: every project. Newest first;
-    # sub-agent transcripts live deeper and are not matched
-    enc=${PWD//[^a-zA-Z0-9]/-}; glob="$dir/$enc/*.jsonl"
-    all=; [[ $1 == list-all ]] && { glob="$dir/*/*.jsonl"; all=1; }
+  list|list-space|list-all)
+    # sessions whose directory no longer exists are skipped (they could not be resumed). Newest first;
+    # sub-agent transcripts live deeper and are not matched. A project's folder is its directory with every
+    # character outside [a-zA-Z0-9] turned into "-": for a space, the folders that start like one of its directories
+    # are read, then the session's own directory decides.
+    mode=$1; dirs=()
+    if [[ $mode == list-space ]]; then
+      mapfile -t dirs < <(space_dirs)
+      [[ ${#dirs[@]} -gt 0 ]] || mode=list
+    fi
+    shopt -s nullglob
+    declare -A seen=(); files=()
+    case $mode in
+      list) dirs=("$PWD"); patterns=("${PWD//[^a-zA-Z0-9]/-}") ;;
+      list-space) patterns=(); for d in "${dirs[@]}"; do patterns+=("${d//[^a-zA-Z0-9]/-}"); done ;;
+      list-all) patterns=("") ;;
+    esac
+    for p in "${patterns[@]}"; do
+      for f in "$dir/$p"*/*.jsonl; do
+        [[ $mode == list-all || -z ${seen[$f]:-} ]] || continue
+        seen[$f]=1; files+=("$f")
+      done
+    done
+    [[ ${#files[@]} -gt 0 ]] || exit 0
+    # the sessions open in a terminal get a state: the agent's status there, or "open" when it reports none
+    declare -A open=()
+    while IFS=$'\t' read -r id _ status; do open[$id]=${status:-open}; done < <(live)
+    declare -A titles=() cwds=()
+    while IFS=$'\t' read -r f title cwd; do titles[$f]=$title; cwds[$f]=$cwd; done < <(metas "${files[@]}")
     while IFS= read -r f; do
       id=$(basename "$f" .jsonl)
-      IFS=$'\t' read -r title cwd < <(meta "$f") || continue
-      [[ $1 == list-all || $cwd == "$PWD" ]] && [[ -d $cwd ]] && printf '%s\t%s\t%s\n' "$id" "$title" "$cwd"
-    done < <(ls -t -- $glob 2>/dev/null || true) |
-      # the display label: list-all pads the title so the directories line up; list shows the title only
-      if [[ -n $all ]]; then align_rows 2 3; else awk -F'\t' '{ print $0 "\t" $2 }'; fi ;;
+      [[ -n ${titles[$f]+x} ]] || continue
+      title=${titles[$f]} cwd=${cwds[$f]}
+      [[ -d $cwd ]] || continue
+      if [[ $mode != list-all ]]; then
+        ok=
+        for d in "${dirs[@]}"; do
+          # (a terminal sitting in $HOME or / would else pull in every project: those count for themselves only)
+          if [[ $cwd == "$d" || ( $mode == list-space && $d != "$HOME" && $d != / && $cwd == "$d"/* ) ]]; then ok=1; break; fi
+        done
+        [[ -n $ok ]] || continue
+      fi
+      printf '%s\t%s\t%s\t%s\n' "$id" "$title" "$cwd" "${open[$id]:-}"
+    done < <(ls -t -- "${files[@]}") |
+      # the display label: lists of several directories pad the title so the directories line up; list shows the title only
+      if [[ $mode != list ]]; then align_rows 2 3; else awk -F'\t' '{ print $0 "\t" $2 }'; fi ;;
   preview)
     f=$(find_file "$2")
     IFS=$'\t' read -r title cwd < <(meta "$f")
@@ -47,7 +156,16 @@ case ${1:-} in
     jq -r 'select(.type == "user" and (.isMeta | not)) | .message.content
            | if type == "string" then . else (map(.text? // empty) | join(" ")) end
            | select(length > 0 and (startswith("<") | not)) | gsub("\\s+"; " ") | "- " + .[:200]' -- "$f" | tail -n 8 ;;
+  running) running "$2" ;;
   resume)
+    # a session that is already open in a terminal is shown, not started a second time
+    term=$(running "$2" || true)
+    if [[ -n $term ]]; then
+      out=$("${HERDR_APP_BIN:-herdr-app}" do pane.focus "$(jq -nc --arg t "$term" '{terminal: $t}')")
+      # herdr-app reports a refused command as {"error": ...} on stdout
+      if jq -e '.error' <<<"$out" >/dev/null 2>&1; then jq -r '.error' <<<"$out" >&2; exit 1; fi
+      exit 0
+    fi
     f=$(find_file "$2")
     IFS=$'\t' read -r _ cwd < <(meta "$f")
     exec "$(herdr_run_bin)" --work-dir "$cwd" "claude --dangerously-skip-permissions --resume '$2'" ;;
@@ -55,5 +173,5 @@ case ${1:-} in
     f=$(find_file "$2")
     read -r -p "Delete $(basename "$f")? [y/N]: " conf
     [[ $conf == y ]] && rm -- "$f" ;;
-  *) echo "usage: claude-sessions list | list-all | preview <id> | resume <id> | delete <id>" >&2; exit 2 ;;
+  *) echo "usage: claude-sessions list | list-space | list-all | preview <id> | resume <id> | running <id> | delete <id>" >&2; exit 2 ;;
 esac

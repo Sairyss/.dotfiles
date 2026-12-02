@@ -11,8 +11,8 @@ machine = "host"
 # Two sources, ctrl-s (cycle_sources) switches: the PRs you wrote, then everybody's (the last 50 each).
 # Settings (repository, account, tokens) are described at the top of the script.
 command = [
-  "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/bitbucket-prs list mine",
-  "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/bitbucket-prs list all",
+  { name = "My PRs", run = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/bitbucket-prs list mine" },
+  { name = "All PRs", run = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/bitbucket-prs list all" },
 ]
 display = "{split:\\t:8}"
 no_sort = true

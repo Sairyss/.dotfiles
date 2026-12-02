@@ -9,7 +9,13 @@
 import { theme, settings } from "herdr";
 
 // The height of a panel's header row, and of a one-line block folded to its header.
-export const PANEL_HEAD = 28;
+export const PANEL_HEAD = 24;
+// Size of the rows of the sidebar lists (agents, spaces, jobs, neovim, tab history), so they all have the same
+// rhythm: a list row, a row nested under it (a tab or pane of a space, a sub-agent), and the gap between the parts
+// of a row. A new list panel takes these, it doesn't pick its own. A space row is LIST_ROW + 2 (it has an avatar).
+export const LIST_ROW = 20;
+export const LIST_SUB_ROW = 16;
+export const LIST_GAP = 6;
 // Corner radius of a list row, and of a larger tile (a space, a card).
 export const ROW_RADIUS = 6;
 export const TILE_RADIUS = 8;

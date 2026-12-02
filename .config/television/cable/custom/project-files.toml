@@ -6,8 +6,8 @@ requirements = ["fd", "bat", "zoxide", "herdr", "git"]
 [source]
 # Output format: see scripts/project-files. Two sources, ctrl-s (cycle_sources) switches: all top zoxide projects, then the current project only
 command = [
-  "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/project-files list global",
-  "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/project-files list project",
+  { name = "Top projects", run = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/project-files list global" },
+  { name = "This project", run = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/project-files list project" },
 ]
 display = "{split:\\t:2}"
 # Used only by herdr-app's tv mod (see mods/README.md, "row decoration"): a bar, the name and a pill in the colour

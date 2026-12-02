@@ -16,17 +16,17 @@ import { spaces, machines, panes, terminals, run, openOverlay, exec, hc, shared,
 import { panelTheme as theme } from "./shared-theme.js";
 import { isNarrow, collapsiblePanel } from "./shared-sidebar.js";
 import { baseName as base, spaceFolder as place } from "./shared-util.js";
-import { PANEL_HEAD as HEAD } from "./shared-theme.js";
+import { PANEL_HEAD as HEAD, LIST_ROW, LIST_SUB_ROW, LIST_GAP, ROW_RADIUS } from "./shared-theme.js";
 import { listJobs } from "./shared-jobs.js";
 
 
 // The sidebar's rail goes by its width, not a flag: dragging its edge narrows it too.
 const narrow = () => isNarrow("sidebar");
 
-const rowHeight = ({ tree }) => (tree ? 22 : 24);
+const rowHeight = ({ tree }) => (tree ? LIST_ROW : LIST_ROW + 2);
 const RAIL_CELL = 32;
 // Tab and pane rows of the tree, and the width of one level's guide lines.
-const TREE_ROW = 18;
+const TREE_ROW = LIST_SUB_ROW;
 const GUIDE_W = 11;
 // Program icons on tab and pane rows (the agents list draws them at 16).
 const ICON = 12;
@@ -669,7 +669,7 @@ export default class Spaces extends View {
       .h(rowHeight({ tree }))
       .flex_none()
       .justify_center()
-      .rounded(8)
+      .rounded(ROW_RADIUS)
       .when(on, (el) => el.bg(t.selected))
       .when(!on, (el) => el.hover((s) => s.bg(t.hover)))
       .when(this.pressed === w.id && this.over !== w.id, (el) => el.opacity(0.5))
@@ -704,10 +704,10 @@ export default class Spaces extends View {
       .on_mouse_down("right", () => this.menu(w))
       .child(
         h_flex()
-          .gap(9)
+          .gap(LIST_GAP)
           .items_center()
           .when(Boolean(tree), el => el.pl(22).child(svg("mods/workspace-chrome/branch.svg").size(11).flex_none().text_color(t.dim)))
-          .when(!tree, el => el.child(h_flex().size(17).flex_none().rounded(5).bg(fill + "2e").border_1().border_color(fill + "66").items_center().justify_center().text_size(10).font_bold().text_color(fill).child(spaceAvatar(w.name))))
+          .when(!tree, el => el.child(h_flex().size(16).flex_none().rounded(5).bg(fill + "2e").border_1().border_color(fill + "66").items_center().justify_center().text_size(10).font_bold().text_color(fill).child(spaceAvatar(w.name))))
           .child(div().flex_none().max_w(NAME_MAX).truncate().text_color(t.foreground).child(w.name))
           // Left to right: the git text and what runs here, both right after the name (so the
           // counts' width never moves them). The running text takes the free room itself, so no
@@ -794,8 +794,10 @@ export default class Spaces extends View {
           return el.child(div().id("space-fold-all").size(20).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
             .tooltip(allHidden ? "Show tabs and panes in all spaces" : "Hide tabs and panes in all spaces")
             .on_click((_e, cx) => {
-              if (allHidden) for (const w of all) this.unlisted.delete(w.id);
-              else for (const w of all) this.unlisted.add(w.id);
+              // Every space is changed, not only the listable ones: a lone-tab space left out would show its
+              // tree as soon as a second tab or pane opens in it.
+              if (allHidden) for (const w of sp) this.unlisted.delete(w.id);
+              else for (const w of sp) this.unlisted.add(w.id);
               try { localStorage.setItem("spaces.tabs.folded", JSON.stringify([...this.unlisted])); } catch {}
               cx.notify();
             })

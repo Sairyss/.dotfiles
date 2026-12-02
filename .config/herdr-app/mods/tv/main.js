@@ -23,6 +23,9 @@
 //   title_max  optional (a number, px): the widest the title gets (default 420); longer is cut with "…"
 //   title  the bold part of the row, and detail: the dim part after it. They replace `display` on screen only:
 //          filtering and highlighting still use `display`, whose characters are mapped onto the two parts
+//   program a program's name or key (an agent's `app`, e.g. the one a terminal reports): the row starts with that
+//          program's icon from the app's program table, as the agents list draws it. Only programs of agents the app lists
+//          right now have one: unknown or not running: no icon, no gap.
 //   badges a list of small pills at the right edge, in this order. Each is a table whose values are templates:
 //            badges = [ { text = "{split:\t:3}", color = "{split:\t:3}", icon = "clock" } ]
 //          text   what it says (empty: the pill is left out)
@@ -54,9 +57,9 @@
 // (not on another machine: see `sh` below), so `herdr-run` in a channel's scripts places the command like it does
 // from a terminal. Not supported (yet):
 // multi-select, tv's remote-control/mode keys, `become`, actions that need a tty of their own.
-import { View, div, svg } from "gpui-kit";
+import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, TextView } from "gpui-base";
-import { exec, hc, appHome, focused, theme, settings, props, closeOverlay, openOverlay, run as runCommand, notify, shared, setShared, checking } from "herdr";
+import { exec, hc, appHome, agents, focused, theme, settings, props, closeOverlay, openOverlay, run as runCommand, notify, shared, setShared, checking } from "herdr";
 import { alpha } from "./shared-ui.js";
 import { tone, popupTheme, focusBg, focusBorder } from "./shared-theme.js";
 import { LineEditor, NONE, CHANGED } from "./shared-input.js";
@@ -395,6 +398,7 @@ class Entry {
   get d() { return (this.dec ??= decorate(this.raw, this.text, this.src)); }
   get status() { return this.d.status; }
   get badges() { return this.d.badges; }
+  get program() { return this.d.program; }
   get title() { return this.d.title; }
   get detail() { return this.d.detail; }
   get tAt() { return this.d.tAt; }
@@ -418,7 +422,7 @@ function decorate(clean, text, src) {
   const badges = (Array.isArray(src.badges) ? src.badges : [])
     .map((b) => ({ text: field(b.text).replace(/_/g, " "), color: field(b.color), icon: b.icon ?? "", max: Number(b.max) || 0 }))
     .filter((b) => b.text);
-  return { status: field(src.color).toLowerCase(), badges, title, detail, tAt, dAt };
+  return { status: field(src.color).toLowerCase(), program: field(src.program).toLowerCase(), badges, title, detail, tAt, dAt };
 }
 
 // ---- The mod ----
@@ -1076,7 +1080,25 @@ export default class Tv extends View {
       .child(div().min_w(0).truncate().child(b.text));
   }
 
-  // One row of an entry list: [status bar] title/text [dim detail] ... [badges]. See "Row decoration" at the top.
+  // The icon of a program named by a row's `program` key, from the program table through the agents the app lists
+  // (the same one its agents list draws); null when no agent runs it or the table has no icon for it.
+  programIcon(t, name) {
+    if (!name) return null;
+    // the table is read once a second, not for every row of every redraw
+    const now = Date.now();
+    if (!this.progs || now - this.progsAt > 1000) {
+      this.progsAt = now;
+      this.progs = new Map();
+      try {
+        for (const a of agents()) for (const k of [a.app?.toLowerCase(), a.program?.key?.toLowerCase()]) if (k && !this.progs.has(k)) this.progs.set(k, a.program);
+      } catch { /* no table: no icons */ }
+    }
+    const p = this.progs.get(name);
+    if (!p?.icon) return null;
+    return p.tint ? svg(p.icon).size(14).flex_none().text_color(t.muted ?? t.dim) : image(p.icon).w(14).h(14).flex_none();
+  }
+
+  // One row of an entry list: [status bar] [program icon] title/text [dim detail] ... [badges]. See "Row decoration" at the top.
   rowBody(t, e, pos, on) {
     const src = this.ch.def.source ?? {}, st = stateOf(t, src.states, e.status), c = st.color;
     const bar = src.color ? this.signBar(c, st.shape, on) : null;
@@ -1088,7 +1110,8 @@ export default class Tv extends View {
         ]
       : [h_flex().flex_1().min_w(0).overflow_hidden().children(this.segs(t, e.text, pos, c))];
     const pills = e.badges.map((b) => this.pill(t, b));
-    return h_flex().flex_1().min_w(0).gap(6).items_center().when(!!bar, (d) => d.child(bar)).children(parts).when(pills.length > 0 && !!e.title && !e.detail, (d) => d.child(div().flex_1().min_w(0))).children(pills);
+    const logo = src.program ? this.programIcon(t, e.program) : null;
+    return h_flex().flex_1().min_w(0).gap(6).items_center().when(!!bar, (d) => d.child(bar)).when(!!logo, (d) => d.child(logo)).children(parts).when(pills.length > 0 && !!e.title && !e.detail, (d) => d.child(div().flex_1().min_w(0))).children(pills);
   }
 
   channelPane(t, rows) {

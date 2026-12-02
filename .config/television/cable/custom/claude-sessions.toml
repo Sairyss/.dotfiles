@@ -1,15 +1,15 @@
 [metadata]
 name = "claude-sessions"
-description = "Browse and resume Claude Code sessions: this directory first, all projects second (with --dangerously-skip-permissions)"
+description = "Browse and resume Claude Code sessions: all projects first, this directory second (with --dangerously-skip-permissions)"
 requirements = ["claude", "jq"]
 
 [source]
-# Output format: id<TAB>title<TAB>directory<TAB>display label
+# Output format: id<TAB>title<TAB>directory<TAB>state (open in a terminal: its status, else empty)<TAB>display label
 command = [
   { name = "All projects", run = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/claude-sessions list-all" },
   { name = "This directory", run = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/claude-sessions list" },
 ]
-display = "{split:\t:3}"
+display = "{split:\t:4}"
 output = "{split:\t:0}"
 
 [preview]
@@ -21,13 +21,14 @@ layout = "landscape"
 size = 60
 header = "Session: {split:\t:1}"
 border_type = "rounded"
+footer = "enter: go to it if open, else resume  ^d: delete  ^s: all projects / this directory"
 
 [keybindings]
 enter = "actions:resume"
 ctrl-d = "actions:delete"
 
 [actions.resume]
-description = "Resume the session from its directory: in this pane if idle (cd first if needed), else in the workspace already open there, else a new workspace"
+description = "Go to the session if it is already open in a herdr terminal; else resume it from its directory: in this pane if idle (cd first if needed), else in the workspace already open there, else a new workspace"
 command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/claude-sessions resume '{split:\t:0}'"
 mode = "execute"
 

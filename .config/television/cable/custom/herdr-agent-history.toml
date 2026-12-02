@@ -1,0 +1,49 @@
+[metadata]
+name = "herdr-agent-history"
+description = "Search Claude Code conversations (the ones /resume lists): this space's directories first, all projects second"
+requirements = ["claude", "jq", "herdr-app", "hc"]
+# Used only by herdr-app's tv mod: the sessions are files of this computer, so run here whatever machine is focused
+machine = "host"
+
+[source]
+# Output format: id<TAB>title<TAB>directory<TAB>state (open in a terminal: the agent's status there, else "open"; empty
+# when closed)<TAB>display label
+# "This space": the directories of the terminals in the space that was focused ($HERDR_APP_RUN_FROM, set by the tv mod)
+# and their subdirectories; without such a space (plain tv) it falls back to the current directory.
+command = [
+  { name = "This space", run = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/claude-sessions list-space" },
+  { name = "All projects", run = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/claude-sessions list-all" },
+]
+display = "{split:\t:4}"
+output = "{split:\t:0}"
+# Used only by herdr-app's tv mod (see mods/README.md, "row decoration"): sessions that are open in a terminal get a bar
+# and a pill in the colour of the agent's status; closed ones are plain
+color = "{split:\t:3}"
+title = "{split:\t:1}"
+detail = "{split:\t:2}"
+states = [
+  { match = "blocked", color = "red" },
+  { match = "done", color = "green" },
+  { match = "working", color = "blue" },
+  { match = "idle|open", color = "dim" },
+]
+badges = [
+  { text = "{split:\t:3}", color = "{split:\t:3}" },
+]
+no_sort = true
+frecency = false
+
+[preview]
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/claude-sessions preview '{split:\t:0}'"
+
+[ui.preview_panel]
+header = "{split:\t:1}"
+footer = "enter: go to it if open (bar and pill), else resume  ^s: this space / all projects"
+
+[keybindings]
+enter = "actions:resume"
+
+[actions.resume]
+description = "Go to the session if it is already open in a terminal, else resume it from its directory (herdr-run: this pane if idle, else the workspace open there, else a new one)"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/claude-sessions resume '{split:\t:0}'"
+mode = "execute"

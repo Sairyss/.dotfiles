@@ -10,7 +10,7 @@
 # In the herdr desktop app (see herdr_target) the workspaces are the app's spaces, found with herdr-app and hc, and
 # the list covers this computer and every connected machine (`hc machine ls`): the machine is the last field of a
 # row (the tv mod shows it as a pill), and open/run/preview/remove take it as their last argument.
-# Needs herdr (or herdr-app and hc in the app), jq and zoxide (the preview needs eza, see dir-preview).
+# Needs herdr (or herdr-app and hc in the app), jq, timeout and zoxide (the preview needs eza, see dir-preview).
 set -euo pipefail
 
 source "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/lib/herdr-run.sh"
@@ -21,9 +21,12 @@ source "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scrip
 workspaces() {
   if [[ $(herdr_target) == app ]]; then
     # the live directory comes from `hc get` (`hc ls` has the one the terminal started in)
-    local id name term dir
+    local id name term dir bound=()
+    [[ -z ${1:-} ]] || bound=(timeout "${HERDR_ZOXIDE_LIST_TIMEOUT:-0.5}")
     while IFS=$'\t' read -r id name term; do
-      dir=$("${HC_BIN:-hc}" get "$term" --json 2>/dev/null | jq -r '.foreground.cwd // .cwd // empty') || dir=
+      # (only another machine's terminals are bounded by the list timeout: a miss on this one would show the
+      # directory as closed, and opening it would start a second workspace)
+      dir=$("${bound[@]}" "${HC_BIN:-hc}" get "$term" --json 2>/dev/null | jq -r '.foreground.cwd // .cwd // empty') || dir=
       [[ -z $dir ]] || printf '%s\t%s\t%s\n' "$dir" "$id" "$name"
     done < <("${HERDR_APP_BIN:-herdr-app}" ls | jq -r --arg m "${1:-}" '
       .spaces[] | select((.machine // "") == $m)
@@ -43,6 +46,10 @@ on_machine() {
   # (a machine that stops answering must not stall the whole list: 10 s per call)
   if [[ -n $m ]]; then "${HC_BIN:-hc}" exec --on "$m" --timeout "${HERDR_ZOXIDE_TIMEOUT:-10}" "$@"; else "$@"; fi
 }
+
+# tilde DIR HOME: sets REPLY to DIR with a leading HOME shown as ~ (unchanged when HOME is unknown). It sets a variable
+# instead of printing: a command substitution per row costs a fork each.
+tilde() { if [[ -n $2 ]]; then REPLY=${1/#"$2"/\~}; else REPLY=$1; fi; }
 
 # machines: this computer ("") and, in the app, every connected machine, one per line
 machines() {
@@ -65,29 +72,49 @@ case ${1:-} in
       current=$("${HERDR_APP_BIN:-herdr-app}" ls 2>/dev/null | jq -r --arg t "$HERDR_APP_RUN_FROM" \
         '[.spaces[] | select(any(.tabs[].terminals[]; .terminal == $t)) | .id][0] // empty') || current=
     fi
-    for m in "${ms[@]}"; do
-      home[${m:-.}]=$HOME
-      [[ -z $m ]] || home[${m:-.}]=$(on_machine "$m" sh -c 'printf %s "$HOME"' 2>/dev/null) || continue
+    # one call per machine (a round trip to a remote one costs ~60 ms), all machines at once: its $HOME on the first
+    # line, then its zoxide directories (none when zoxide is missing)
+    tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+    # A machine that takes longer than HERDR_ZOXIDE_LIST_TIMEOUT seconds (default 0.5, `timeout` syntax) is left out
+    # of the list, so a slow or stuck one never holds the picker up. Its open spaces (the app knows them) still show.
+    script='printf "%s\n" "$HOME"; ! command -v zoxide >/dev/null || zoxide query --list'
+    for i in "${!ms[@]}"; do
+      if [[ -n ${ms[$i]} ]]; then
+        timeout "${HERDR_ZOXIDE_LIST_TIMEOUT:-0.5}" "${HC_BIN:-hc}" exec --on "${ms[$i]}" sh -c "$script" >"$tmp/$i" 2>/dev/null &
+      else
+        sh -c "$script" >"$tmp/$i" 2>/dev/null &
+      fi
+    done
+    # the open workspaces are listed while the machines answer, not after them
+    for i in "${!ms[@]}"; do { workspaces "${ms[$i]}" >"$tmp/ws.$i" 2>/dev/null || true; } & done
+    wait
+    for i in "${!ms[@]}"; do
+      m=${ms[$i]}
+      # (a machine that failed or timed out leaves an empty file: its home is unknown, so no zoxide directories)
+      IFS= read -r h <"$tmp/$i" || h=
+      home[${m:-.}]=$h
     done
     {
-      for m in "${ms[@]}"; do
-        [[ -n ${home[${m:-.}]:-} ]] || continue
+      for i in "${!ms[@]}"; do
+        m=${ms[$i]}
         while IFS=$'\t' read -r dir ws label; do
           [[ -n $dir ]] || continue
           seen["$m:$dir"]=1
           [[ -z $current || $ws != "$current" ]] || continue
-          printf '%s\t%s\t%s\t●\topen\t%s\t%s\n' "$dir" "$ws" "$label" "${dir/#"${home[${m:-.}]}"/\~}" "$m"
-        done < <(workspaces "$m")
+          tilde "$dir" "${home[${m:-.}]}"
+          printf '%s\t%s\t%s\t●\topen\t%s\t%s\n' "$dir" "$ws" "$label" "$REPLY" "$m"
+        done <"$tmp/ws.$i"
       done
-      for m in "${ms[@]}"; do
+      for i in "${!ms[@]}"; do
+        m=${ms[$i]}
         [[ -n ${home[${m:-.}]:-} ]] || continue
-        on_machine "$m" sh -c 'command -v zoxide' >/dev/null 2>&1 || continue
         while IFS= read -r dir; do
           # a directory that is gone is skipped (on a machine that check is left out: one call per row is too slow)
           [[ -n $m || -d $dir ]] || continue
           [[ -z ${seen["$m:$dir"]:-} ]] || continue
-          printf '%s\t\t%s\t \t\t%s\t%s\n' "$dir" "${dir##*/}" "${dir/#"${home[${m:-.}]}"/\~}" "$m"
-        done < <(on_machine "$m" zoxide query --list 2>/dev/null || true)
+          tilde "$dir" "${home[${m:-.}]}"
+          printf '%s\t\t%s\t \t\t%s\t%s\n' "$dir" "${dir##*/}" "$REPLY" "$m"
+        done < <(tail -n +2 "$tmp/$i")
       done
     # the machine is also added to the display text, so typing its name filters by it
     } | align_rows 3 6 20 4 | awk -F'\t' -v OFS='\t' '$7 != "" { $8 = $8 "   " $7 } { print }' ;;

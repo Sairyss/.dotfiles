@@ -11,7 +11,7 @@ import { v_flex, h_flex } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, run, shared, setShared, setAgentOrder, nextCommand, openOverlay, closeOverlay, props, window, layout } from "herdr";
 import { panelTheme as theme } from "./shared-theme.js";
 import { findBlock as find, isNarrow, collapsiblePanel } from "./shared-sidebar.js";
-import { PANEL_HEAD as HEAD } from "./shared-theme.js";
+import { PANEL_HEAD as HEAD, LIST_ROW, LIST_SUB_ROW, LIST_GAP, ROW_RADIUS } from "./shared-theme.js";
 import { listJobs } from "./shared-jobs.js";
 
 
@@ -62,10 +62,10 @@ const tail = (name) => {
   const last = (name ?? "").split("\u203a").pop().trim();
   return last.replace(/^\d+ \u00b7 /, "") || name;
 };
-// Row heights match the spaces mod (its space row is 24, its tab and pane rows 18), so both lists
-// have the same rhythm. The elbow of a sub-agent row ends at the row's middle.
-const ROW_H = 24;
-const SUB_H = 18;
+// Row heights: LIST_ROW and LIST_SUB_ROW of lib/theme.js, the same in every list panel.
+// The elbow of a sub-agent row ends at the row's middle.
+const ROW_H = LIST_ROW;
+const SUB_H = LIST_SUB_ROW;
 // A sub-agent's guide lines start this far from the list's edge and take this much per level, as
 // the tabs under a space do in the spaces mod (its trunk at 8, GUIDE_W 11).
 const SUB_PAD = 8;
@@ -297,7 +297,7 @@ export default class Agents extends View {
     const color = t[a.status] ?? t.dim;
     if (a.status === "working") return svg("mods/workspace-chrome/spinner.svg").size(12).mx(1).flex_none().text_color(t.working).spin(900);
     if (a.status === "blocked" && compact) return div().size(14).flex_none().rounded(4).bg(t.blocked + "26").text_size(10.5).font_bold().text_color(t.blocked).flex().items_center().justify_center().child("!");
-    if (a.status === "blocked") return div().flex_none().px(6).h(18).rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).flex().items_center().child("Needs you");
+    if (a.status === "blocked") return div().flex_none().px(6).h(16).rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).flex().items_center().child("Needs you");
     // Idle: a ring; done: a dot.
     if (a.status === "idle") return div().size(7).mx(3).flex_none().rounded(4).border(1.5).border_color(t.idle ?? t.dim);
     return div().size(7).mx(3).flex_none().rounded(4).bg(a.status === "done" ? color : t.dim + "00");
@@ -346,7 +346,7 @@ export default class Agents extends View {
       const open = !this.folded.has(a.address);
       return div()
         .id(`fold-${a.address}`)
-        .h(18)
+        .h(16)
         .px(3)
         .gap(3)
         .flex()
@@ -434,9 +434,9 @@ export default class Agents extends View {
         .px(8)
         .h(ROW_H)
         .flex_none()
-        .rounded(8)
+        .rounded(ROW_RADIUS)
         .items_center()
-        .gap(8)
+        .gap(LIST_GAP)
         .when(a.focused, (el) => el.bg(t.selected))
         .cursor_pointer()
         .hover((s) => s.bg(t.hover))
@@ -479,8 +479,8 @@ export default class Agents extends View {
       return h_flex()
         .id(g.id)
         .px(8)
-        .pt(3)
-        .h(23)
+        .pt(2)
+        .h(LIST_ROW)
         .flex_none()
         .gap(6)
         .items_center()

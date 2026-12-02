@@ -30,7 +30,7 @@ first sight of a job), it says so at the top, and each mod's copy has its own.
 
 | File | What it is for |
 | --- | --- |
-| `theme.js` | The shared look: hue names, sidebar sizes, the popup theme and focus style, `alpha` |
+| `theme.js` | The shared look: hue names, sidebar sizes (panel header, list rows: see `mods/README.md`, "Sizes of the sidebar lists"), the popup theme and focus style, `alpha` |
 | `ui.js` | Interface pieces: key caps, icon buttons, panel header (the key help popup is `mods/keys-help`) |
 | `keys.js` | A mod's actions and their keys, read from `keys.json` |
 | `sidebar.js` | Sidebar layout: rail detection, folding a panel to its header |

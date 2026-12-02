@@ -110,6 +110,7 @@
       "c": "prefix.tv:zsh-history",
       "e": "prefix.tv:dotenv",
       "a": "prefix.tv:herdr-agents",
+      "r": "prefix.tv:herdr-agent-history",
       "p": "prefix.tv:bitbucket-prs",
       "j": "prefix.tv:jira-issues",
       "b": "prefix.tv:bitbucket-pipelines"
@@ -130,6 +131,7 @@
     },
     "/": "prefix.tv:text",
     "d": "prefix.tv:herdr-zoxide",
+    "a": "prefix.tv:herdr-agents",
     "o": "prefix.jobs"
   },
   "mod:jobs-popup": {

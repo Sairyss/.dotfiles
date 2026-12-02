@@ -1,1 +1,12 @@
-{ "place": "none", "title": "Tab history" }
+{
+  "place": "none",
+  "title": "Tab history",
+  "palette": [
+    {
+      "title": "Toggle Tab history panel",
+      "command": "layout.toggle",
+      "args": { "id": "tab-history-panel" },
+      "words": "tabs back forward visited jumplist"
+    }
+  ]
+}

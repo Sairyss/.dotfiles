@@ -19,17 +19,33 @@ edge they go to the previous / next tab. The app does not say whether
 neovim's `ctrl-o` / `ctrl-i` (`tab-history.back` / `.forward` in `keys.json`).
 It works across spaces. A new visit drops what was ahead of the cursor, and a
 tab appears once in the list (its older entry goes). Closing the focused tab,
-by any means, returns to the tab you were in before instead of its neighbour.
+by any means, returns to the last tab you were in in the same space instead
+of its neighbour (when the space closes with it, to the previous tab of any
+space).
 A tab counts as visited once focus stays on it for 300 ms, so tabs passed on
 the way by a multi-step jump (`herdr-app-run` selects the space, then the tab)
-are not recorded. The list holds 20 tabs and is kept in the mod, so reloading
-the mod (saving a file, switching layout) empties it.
+are not recorded. The list holds 20 tabs and is kept in memory (not on disk),
+so saving the mod's files empties it.
 
-The mod draws nothing; it needs a running copy, which the layout provides
-with a zero-size block (`tab-history` in `layouts/main-copy.json`). It follows
-the focused tab in `render()`, which the app calls on every focus or tab
-change, so there is no polling. `alt-i` used to be `agent.next`; that moved to
-`alt-y` / `alt-u` (and `agents-tree.waiting` from `alt-y` to `alt-p`).
+Optional panel: the `tab-history-panel` block of the layout (hidden; show it
+with the command palette entry "Toggle Tab history panel") lists the history
+in the sidebar, newest first (at most 5; further back only when `alt-o` has
+taken you past them), with the current tab highlighted and the entries
+`alt-i` would go to dimmed. The header folds it to one line, a click on a row
+goes there and moves the cursor to it. It is the same mod with the props
+`view: "panel"` and `block`. Both copies use one history object kept at
+module level in `main.js`, so nothing is sent through shared state (the app
+saves that to disk); only the panel's fold state is saved. The panel looks
+every 400 ms whether the history changed (a number compare). It uses the
+shared panel header (`shared-ui.js`, copied by `herdr-app-libs sync`).
+
+The tracking copy draws nothing; it needs a running copy, which the layout
+provides with a zero-size block (`tab-history` in `layouts/main-copy.json`).
+It follows the focused tab in `render()`, which the app calls on every focus
+or tab change, so there is no polling. A key command may be handed to the
+panel copy when that is shown, or to both copies; it runs once either way.
+`alt-i` used to be `agent.next`; that moved to `alt-y` / `alt-u` (and
+`agents-tree.waiting` from `alt-y` to `alt-p`).
 
 ## Jump to what is waiting
 
@@ -180,6 +196,10 @@ them a row is its `display` text.
 - `title_max`: the widest the title gets in px (default 420, a number, not a
   template); a longer one is cut with "…".
 - `detail`: the dim part after the title.
+- `program`: a program's name or key, e.g. the `app` an agent reports. The
+  row then starts with that program's icon from the app's program table, as
+  the agents list draws it. Only programs of agents the app lists right now
+  have one; unknown or not running: no icon.
 - `badges`: a list of small pills at the right edge, in this order. Each is a
   table of templates: `text` (empty: no pill), `color` (a palette name, or a
   status word run through `states`), an optional `icon` (a name from `ICONS` in
@@ -621,6 +641,26 @@ can't be used, the REST API doesn't take them. Rows open the pipeline in the
 browser. It refreshes every 10 minutes while the window is visible; the
 refresh icon in the header refreshes now. It needs the same layout block as
 Slack (`bitbucket-pipelines`).
+
+## Sizes of the sidebar lists
+
+Every list panel (agents, spaces, jobs, neovim, tab history) takes its sizes
+from `lib/theme.js`, so the lists keep the same rhythm. A new panel with rows
+of this kind uses them too and does not pick its own:
+
+| Constant | Value | Used for |
+| --- | --- | --- |
+| `PANEL_HEAD` | 24 | A panel's header row, and a block folded to it |
+| `LIST_ROW` | 20 | A row (an agent, a job, a neovim, a tab-history entry, a group header); a space row is `LIST_ROW + 2` |
+| `LIST_SUB_ROW` | 16 | A row nested under another (a tab or pane of a space, a sub-agent) |
+| `LIST_GAP` | 6 | Space between the parts of a row |
+| `ROW_RADIUS` | 6 | Corner radius of a row |
+
+To change them for all lists, edit the values in `lib/theme.js` and run
+`bin/herdr-app-libs sync`. The layout's one-line blocks (`jobs`, `nvim`,
+`tab-history-panel`, ...) start at `PANEL_HEAD` px in
+`layouts/main-copy.json`; the panels resize their blocks themselves, so keep
+that number in step with the constant.
 
 ## Shared code
 

@@ -11,8 +11,8 @@ machine = "host"
 # Two sources, ctrl-s (cycle_sources) switches: the pipelines you started, then everybody's (the last 100 each).
 # Settings (repository, account email, token) are described at the top of the script.
 command = [
-  "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/bitbucket-pipelines list mine",
-  "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/bitbucket-pipelines list all",
+  { name = "My pipelines", run = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/bitbucket-pipelines list mine" },
+  { name = "All pipelines", run = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/bitbucket-pipelines list all" },
 ]
 display = "{split:\\t:8}"
 no_sort = true

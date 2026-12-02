@@ -1,7 +1,7 @@
 [metadata]
 name = "herdr-zoxide"
 description = "Sesh-like picker: open herdr workspaces and zoxide directories, with several commands to start in the workspace"
-requirements = ["herdr", "jq", "zoxide"]
+requirements = ["herdr", "jq", "zoxide", "timeout"]
 # Used only by herdr-app's tv mod: run here whatever machine is focused (the script lists this computer and every
 # connected machine itself and acts on the machine of the selected row)
 machine = "host"
