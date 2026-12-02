@@ -30,7 +30,9 @@ layouts, state, sockets, `.d.ts` files). That state is not tracked;
 | `mods/tab-history/` | Back/forward through visited tabs (`alt-o` / `alt-i`), return on close, optional history panel |
 | `mods/jobs/` | Long-running commands in the sidebar, below the agents |
 | `zsh/jobs.zsh` | zsh hook that publishes slow commands for `mods/jobs/` |
+| `claude/`, `bin/herdr-app-claude` | Claude Code plugin with the hooks for `mods/jobs/` and `mods/file-tree/` (see "Claude Code hooks") |
 | `claude/jobs.mjs` | Claude Code hook that publishes Claude's slow Bash commands for `mods/jobs/` |
+| `claude/statusline.sh` | Claude Code status line; also saves the rate limits for the over9k-usage mod |
 | `mods/jobs-popup/`, `bin/herdr-app-jobs` | `prefix o`: every job with its details, and buttons to stop a running one |
 | `mods/slack-unread/` | New Slack messages in the right panel, read-only |
 | `mods/over9k-prompts/` | Timeline panel, ✕ hides it, `alt-t` shows it (herdr-over9k fork) |
@@ -98,66 +100,44 @@ To restore on a new machine: stow the tracked mods, then copy each untracked
 one from its source into `~/.config/herdr-app/mods/<name>/`.
 
 `over9k-usage` offers to turn on its Claude status line. Decline: it replaces
-our `statusLine` (`~/.claude/statusline-command.sh`) in
-`~/.claude/settings.json`. To undo it, run `setup.sh status off` in the mod's
-directory.
+our `statusLine` (`claude/statusline.sh`) in `~/.claude/settings.json`. To
+undo it, run `setup.sh status off` in the mod's directory. Ours is set there
+by `bin/herdr-app-claude install` (a plugin can't set it):
+
+```json
+"statusLine": { "type": "command", "command": "bash \"${HERDR_APP_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr-app}/claude/statusline.sh\"" }
+```
 
 ## Claude Code hooks
 
-`claude/jobs.mjs` makes the slow Bash commands Claude runs show in the jobs
-panel (`mods/jobs/`). `~/.claude/settings.json` is not in this repo, so set it
-up by hand on each machine:
+`claude/` is a Claude Code plugin (and a marketplace holding only it). Its
+hooks (`claude/hooks/hooks.json`) feed two mods: `claude/jobs.mjs` shows the
+slow Bash commands Claude runs in the jobs panel (`mods/jobs/`), and
+`mods/file-tree/bridge.mjs` records the files Claude reads and changes for the
+file tree. A command auto mode refuses (`PermissionDenied`) ends its job as
+failed; one denied at a prompt is dropped once no process of Claude runs it.
 
-1. Needs node and `hc` (the app's CLI) on the machine.
-2. Open `~/.claude/settings.json` (or run `/hooks` in Claude) and add the
-   `hooks` below. If you already have `PreToolUse`, `PostToolUse`,
-   `PostToolUseFailure` or `PermissionDenied`, add the entry to that list
-   instead of replacing it. `PermissionDenied` (a command auto mode refused)
-   ends the job as failed; without it the jobs mod drops the job once no
-   process of Claude runs it.
-3. Start a new Claude session in an app terminal: a running session does not
-   see new hooks. Check with a command that takes more than 5 seconds, such as
-   `sleep 8`.
-
-```json
-{
-  "hooks": {
-    "PreToolUse": [
-      {
-        "matcher": "Bash",
-        "hooks": [{ "type": "command", "timeout": 5, "command": "[ -n \"$HC_TERMINAL_ID\" ] && [ -z \"$HERDR_PANE_ID$HERDR_SOCKET_PATH\" ] && node \"${HERDR_APP_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr-app}/claude/jobs.mjs\" pre || true" }]
-      }
-    ],
-    "PostToolUse": [
-      {
-        "matcher": "Bash",
-        "hooks": [{ "type": "command", "timeout": 5, "command": "[ -n \"$HC_TERMINAL_ID\" ] && [ -z \"$HERDR_PANE_ID$HERDR_SOCKET_PATH\" ] && node \"${HERDR_APP_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr-app}/claude/jobs.mjs\" post || true" }]
-      }
-    ],
-    "PostToolUseFailure": [
-      {
-        "matcher": "Bash",
-        "hooks": [{ "type": "command", "timeout": 5, "command": "[ -n \"$HC_TERMINAL_ID\" ] && [ -z \"$HERDR_PANE_ID$HERDR_SOCKET_PATH\" ] && node \"${HERDR_APP_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr-app}/claude/jobs.mjs\" post || true" }]
-      }
-    ],
-    "PermissionDenied": [
-      {
-        "matcher": "Bash",
-        "hooks": [{ "type": "command", "timeout": 5, "command": "[ -n \"$HC_TERMINAL_ID\" ] && [ -z \"$HERDR_PANE_ID$HERDR_SOCKET_PATH\" ] && node \"${HERDR_APP_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr-app}/claude/jobs.mjs\" post || true" }]
-      }
-    ]
-  }
-}
-```
+`install.sh` sets it up when Claude is installed; run
+`bin/herdr-app-claude install` yourself after installing Claude later (safe to
+run again; `herdr-app-claude status` shows what is set up). It registers this
+folder of the repo as a local marketplace, installs the plugin at user scope
+and sets our status line (`claude/statusline.sh`) when you have none. Stow
+alone can't do it: the plugin has to be registered in
+`~/.claude/settings.json`, and Claude refuses plugin files that are links to
+somewhere outside the plugin folder (stow's), so it is registered from the
+repo, not from `~/.config`. Claude reads the plugin from there, so a change to
+it applies to the next session (or after `/reload-plugins`) without
+reinstalling. Needs node and `hc` (the app's CLI) for the hooks to do
+anything. Check it in a new
+Claude session in an app terminal with a command that takes more than 5
+seconds, such as `sleep 8`.
 
 The shell test at the start of each command runs the hook only for a Claude
 started inside the app: in a plain terminal or the herdr TUI nothing happens,
 not even node starts. Settings and limits: `mods/README.md`, "Jobs panel".
 
-Optional: a `SessionEnd` entry with the same command and `end` instead of `pre`
-removes the job labels when Claude ends mid-command. Without it the sidebar
-mod clears them itself after about 20 seconds, once the terminal is back at its
-shell prompt.
+When Claude ends in the middle of a command, `SessionEnd` removes its job
+labels.
 
 ## Keys
 

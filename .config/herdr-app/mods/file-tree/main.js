@@ -11,7 +11,7 @@
 // one, ]/[ next/previous git-changed file (opens folders, wraps round), . dotfiles, / filter, Esc clears, ? shows
 // this list in a popup (mods/keys-help).
 // Claude: `a` (or the @ button) types "@path " into the agent of the shown tab and gives it the keyboard.
-// With the hook (bridge.mjs, registered in ~/.claude/settings.json) the files Claude reads light up purple, writes
+// With the hook (bridge.mjs, in the Claude Code plugin claude/hooks/hooks.json) the files Claude reads light up purple, writes
 // orange, commits green, and the tree opens to them (follow); an @path in a prompt selects that file.
 // Neovim: the tree selects the file of the nvim you are in (its terminal's nvim.file label, published by the nvim
 // config, see nvim/lua/plugins/herdr/app-labels.lua), else of an nvim in the shown tab, opening its folders. It

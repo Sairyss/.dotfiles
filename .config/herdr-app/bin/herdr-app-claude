@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# Usage: herdr-app-claude install | status
+# Sets up Claude Code for the app on this machine; safe to run again.
+#   install  registers the plugin in claude/ (the hooks for mods/jobs and mods/file-tree) as a local marketplace and
+#            installs it at user scope, and sets ~/.claude/settings.json's statusLine to claude/statusline.sh when no
+#            status line is set yet (one of your own is left alone, and said so)
+#   status   shows what is set up, exit 1 when something is missing (a status line of your own counts as set up)
+# The plugin is registered from the repo's folder, not its stowed copy: stow's links point outside the plugin folder,
+# and Claude refuses such plugin files. The folder is found through the link of claude/jobs.mjs in the app folder.
+# App folder: $HERDR_APP_HOME, else ${XDG_CONFIG_HOME:-$HOME/.config}/herdr-app. Claude's folder: $CLAUDE_CONFIG_DIR,
+# else ~/.claude. Needs: bash, claude, jq, readlink -f (GNU coreutils, or macOS 12.3+).
+set -euo pipefail
+
+app=${HERDR_APP_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr-app}
+settings=${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json
+name=herdr-app
+plugin=$name@$name
+# what settings.json's statusLine runs: through the variables, so the same line works on every machine
+statusline='bash "${HERDR_APP_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr-app}/claude/statusline.sh"'
+
+usage() { sed -n 2p "$0" | sed 's/^# //' >&2; exit 2; }
+die() { echo "herdr-app-claude: $*" >&2; exit 1; }
+
+command -v claude >/dev/null 2>&1 || die "claude is not installed"
+command -v jq >/dev/null 2>&1 || die "jq is not installed"
+[[ -e $app/claude/jobs.mjs ]] || die "no $app/claude/jobs.mjs: stow the dotfiles first"
+dir=$(dirname -- "$(readlink -f -- "$app/claude/jobs.mjs")")
+[[ -f $dir/.claude-plugin/marketplace.json ]] || die "no plugin manifest in $dir"
+
+# claude's commands run from $HOME: in a project folder they could pick up that project's settings
+in_home() { (cd -- "$HOME" && "$@"); }
+# the folder the marketplace is registered from, empty when it isn't
+market_path() {
+  in_home claude plugin marketplace list --json | jq -r --arg n "$name" '.[] | select(.name == $n) | .path // ""' ||
+    die "claude plugin marketplace list failed"
+}
+# "enabled" when the plugin loads without errors, else what is wrong, empty when it isn't installed
+plugin_state() {
+  in_home claude plugin list --json | jq -r --arg id "$plugin" '.[] | select(.id == $id)
+    | if (.errors // []) != [] then (.errors | join("; ")) elif .enabled then "enabled" else "disabled" end' ||
+    die "claude plugin list failed"
+}
+current_statusline() { [[ -f $settings ]] && jq -r '.statusLine.command // ""' "$settings" 2>/dev/null || true; }
+
+case ${1:-} in
+  install)
+    have=$(market_path)
+    if [[ -n $have && $have != "$dir" ]]; then
+      echo "marketplace $name: moving from $have to $dir"
+      in_home claude plugin marketplace remove "$name" >/dev/null
+      have=
+    fi
+    # always: it is a no-op when the marketplace is known, except that it declares it in settings.json again when
+    # that entry went missing (the plugin is still listed then, but disabled)
+    in_home claude plugin marketplace add "$dir" --scope user
+    state=$(plugin_state)
+    case $state in
+      enabled) echo "plugin $plugin: already installed" ;;
+      disabled) in_home claude plugin enable "$plugin" --scope user ;;
+      "") in_home claude plugin install "$plugin" --scope user ;;
+      *) die "plugin $plugin: $state" ;;
+    esac
+    cur=$(current_statusline)
+    if [[ -z $cur ]]; then
+      mkdir -p -- "$(dirname -- "$settings")"
+      [[ -s $settings ]] || echo '{}' >"$settings"
+      tmp=$(mktemp "$settings.XXXXXX")
+      jq --arg c "$statusline" '.statusLine = {type: "command", command: $c}' "$settings" >"$tmp" ||
+        { rm -f -- "$tmp"; die "could not update $settings"; }
+      mv -- "$tmp" "$settings"
+      echo "statusLine: set to claude/statusline.sh"
+    elif [[ $cur != "$statusline" ]]; then
+      echo "statusLine: left as it is ($cur)"
+    else
+      echo "statusLine: already set"
+    fi
+    echo "Start a new Claude session (or /reload-plugins) for the hooks to apply."
+    ;;
+  status)
+    ok=0
+    have=$(market_path)
+    if [[ $have == "$dir" ]]; then echo "marketplace $name: $dir"; else echo "marketplace $name: ${have:-not registered}"; ok=1; fi
+    state=$(plugin_state)
+    echo "plugin $plugin: ${state:-not installed}"
+    [[ $state == enabled ]] || ok=1
+    cur=$(current_statusline)
+    if [[ $cur == "$statusline" ]]; then echo "statusLine: claude/statusline.sh"
+    elif [[ -n $cur ]]; then echo "statusLine: your own ($cur)"
+    else echo "statusLine: not set"; ok=1; fi
+    exit "$ok"
+    ;;
+  *) usage ;;
+esac

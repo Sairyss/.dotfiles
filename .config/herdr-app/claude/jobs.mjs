@@ -9,7 +9,7 @@
 //   PermissionDenied (Bash)                    -> post  (state failed: auto mode refused it after `pre` ran. A denial
 //                                                        at a permission prompt sends nothing: mods/jobs drops that job
 //                                                        once no process of Claude runs it, see lib/jobs.js jobGone)
-//   SessionEnd (optional)                      -> end   (removes the job labels: Claude is gone, nothing runs for it)
+//   SessionEnd                                 -> end   (removes the job labels: Claude is gone, nothing runs for it)
 // Settings (environment): HERDR_APP_JOBS_THRESHOLD seconds before a command counts as a job (5);
 // HERDR_APP_JOBS_IGNORE programs that never do; HC_BIN the hc program. Needs node and hc; does nothing outside
 // the app (no HC_TERMINAL_ID, or the herdr TUI: HERDR_PANE_ID / HERDR_SOCKET_PATH, as in zsh/jobs.zsh). Commands

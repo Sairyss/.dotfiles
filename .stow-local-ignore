@@ -6,3 +6,5 @@ screenshot.png
 AGENTS.md
 ^/scripts$
 ^/install\.sh$
+^/\.config/herdr-app/claude/\.claude-plugin$
+^/\.config/herdr-app/claude/hooks$

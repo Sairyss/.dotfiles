@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Usage: curl -fsSL https://raw.githubusercontent.com/Sairyss/.dotfiles/master/install.sh | bash
 # One-command setup: installs git and stow if missing, clones the dotfiles
-# into ~/.dotfiles (or updates an existing clone) and stows them into $HOME.
+# into ~/.dotfiles (or updates an existing clone) and stows them into $HOME,
+# then sets up Claude Code when it is installed (bin/herdr-app-claude).
 # Overrides: DOTFILES_REPO (clone URL), DOTFILES_DIR (clone location).
 # Supports Fedora, Arch, Debian/Ubuntu and macOS. On immutable (ostree) systems
 # git and Homebrew must already be installed; stow is then installed with brew.
@@ -68,3 +69,10 @@ fi
 # overwrite existing real files and reports them as conflicts.
 stow --no-folding --dir="$(dirname "$DEST")" --target="$HOME" "$(basename "$DEST")"
 echo "Dotfiles stowed into $HOME."
+
+# Claude Code: the herdr-app plugin (hooks) and status line. Only where Claude is installed; a failure here is
+# reported but leaves the dotfiles installed. Run it again any time: herdr-app-claude install.
+claude_setup="${HERDR_APP_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr-app}/bin/herdr-app-claude"
+if have claude && [[ -x "$claude_setup" ]]; then
+  "$claude_setup" install || echo "Claude setup failed; run $claude_setup install later." >&2
+fi
