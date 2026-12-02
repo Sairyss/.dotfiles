@@ -40,8 +40,15 @@ strip_ctl() { tr -d '\000-\010\013-\037\177'; }
 md_limit() {
   head -c "$1" | { iconv -c -f UTF-8 -t UTF-8 2>/dev/null || cat; } | awk '
     { print }
-    /^ ? ? ?(```|~~~)/ { m = substr($0, match($0, /[`~]/), 3); if (!open) { open = 1; closer = m } else if (m == closer) open = 0 }
-    END { if (open) print closer }'
+    # a fence: its run of ` or ~ (longer than 3 when the code has ``` in it); only a bare run of the same character, at
+    # least as long, closes it
+    /^ ? ? ?(```|~~~)/ {
+      s = $0; sub(/^ */, "", s); c = substr(s, 1, 1); n = 0
+      while (substr(s, n + 1, 1) == c) n++
+      if (!open) { open = 1; oc = c; on = n }
+      else if (c == oc && n >= on && substr(s, n + 1) ~ /^[ \t]*$/) open = 0
+    }
+    END { if (open) { f = ""; for (i = 0; i < on; i++) f = f oc; print f } }'
 }
 
 md_jq_defs() {

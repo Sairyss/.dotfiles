@@ -1,6 +1,6 @@
 [metadata]
 name = "herdr-tabs"
-description = "List and switch between herdr workspaces/tabs"
+description = "List and switch between herdr workspaces/tabs (the herdr TUI, not the app)"
 requirements = ["herdr", "jq"]
 
 [source]
@@ -9,7 +9,7 @@ display = "{split:\t:1} - {split:\t:2}"
 output = "{split:\t:0}"
 
 [preview]
-command = '''herdr pane list | jq -r --arg t '{split:\t:0}' '[.result.panes[] | select(.tab_id == $t)][0].pane_id // empty' | xargs -r herdr pane read 2>/dev/null || echo 'No preview available' '''
+command = '''p=$(herdr pane list | jq -r --arg t '{split:\t:0}' '[.result.panes[] | select(.tab_id == $t)][0].pane_id // empty'); [ -n "$p" ] && herdr pane read "$p" 2>/dev/null || echo 'No preview available' '''
 
 [keybindings]
 enter = "actions:select"

@@ -7,15 +7,16 @@
 // only gets a message's tokens once it's finished), the files it changed and
 // the commands it ran, and the start of its reply. Click one, or ↑/↓ then Enter,
 // to read the whole prompt and the reply (Markdown) here; Esc closes it.
-// Claude Code agents only: claude-info.py (Over9k's sidebar runs it; on its own, this
-// mod's copy) says which conversation runs in each terminal, from Claude Code's own
-// session files (~/.cache/over9k/agents/<terminal>.json); prompts.py reads it.
+// Claude Code agents only: this mod's claude-info.py, run once per pass on each machine,
+// says which conversation runs in each terminal, from Claude Code's own session files
+// (it also writes ~/.cache/over9k/agents/<terminal>.json, which this mod doesn't read:
+// nothing keeps it current); prompts.py reads that conversation.
 // Followed: all agents (default), or with "This agent" the one you're in, else the last one you were in.
 // Agents on other machines: the scripts run there with `exec(..., {on})` as `python -c`.
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, TextView } from "gpui-base";
-import { theme, exec, home, appHome, focused, agents, panes, readTextFile, hc, run, layout, window as appWindow } from "herdr";
+import { theme, exec, home, appHome, focused, agents, panes, readTextFile, hc, run, layout, checking, window as appWindow } from "herdr";
 
 
 const READER = () => `${appHome()}/mods/over9k-prompts/prompts.py`;
@@ -79,6 +80,7 @@ export default class Prompts extends View {
     this.srcs = new Map(); // script name -> source, for machines that don't have this mod's files
     this.open = null; // key of the card read in full
     this.at = 0; // the keyboard's row (newest first)
+    if (checking()) return; // a mod check: start no processes
     this.follow(cx);
     cx.timer.every(2000, (cx) => {
       // The window is hidden: keep what was read, but start no process until it shows again.
@@ -157,9 +159,9 @@ export default class Prompts extends View {
     if (machine) {
       path = (await this.info(infos, machine))[term]?.transcript ?? null;
     } else {
-      // The sidebar keeps this file; without it, run claude-info.py here.
-      const cached = await readTextFile(`${home()}/.cache/over9k/agents/${addr}.json`).catch(() => null);
-      try { path = cached ? JSON.parse(cached)?.transcript : (await this.info(infos, null))[addr]?.transcript; } catch {}
+      // claude-info.py runs once per pass (its cache file is only written when it runs, so it can't be trusted to be
+      // current: a /clear or a new Claude in the same terminal changes the transcript)
+      path = (await this.info(infos, null))[addr]?.transcript ?? null;
       // Without that: Claude Code's folder for the agent's working directory
       // (the reader takes its newest conversation).
       const a = agents().find((x) => x.address === addr);

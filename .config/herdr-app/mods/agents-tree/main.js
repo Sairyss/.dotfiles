@@ -148,7 +148,8 @@ export default class Agents extends View {
   // key always has somewhere to go; waiting ones always come first. Within each, the focused space's come before
   // other spaces'.
   jumpWaiting() {
-    const f = focused(), here = f?.terminal, space = f?.space;
+    // (run from the prefix popup, nothing may be focused yet: the focus render() last saw counts)
+    const now = focused(), f = now?.terminal ? now : this.lastFocus, here = f?.terminal, space = f?.space;
     const collect = (waiting) => {
       const found = [];
       for (const a of agents()) {
@@ -171,11 +172,16 @@ export default class Agents extends View {
     };
     let found = collect(true);
     if (!found.length) found = collect(false);
-    this.visited ??= new Set();
-    let latest = found.find((f) => !this.visited.has(f.key));
+    // key -> the item's time when visited: news since then (it finished again) makes it unvisited
+    this.visited ??= new Map();
+    const seen = (x) => this.visited.has(x.key) && this.visited.get(x.key) >= x.at;
+    let latest = found.find((x) => !seen(x));
     if (!latest && found.length) { this.visited.clear(); latest = found[0]; }
     if (!latest) return;
-    this.visited.add(latest.key);
+    // forget only agents and jobs that are gone (not the focused one, which `found` leaves out)
+    const keys = new Set([...agents().map((a) => a.address), ...listJobs().map((j) => j.address)]);
+    for (const k of this.visited.keys()) if (!keys.has(k)) this.visited.delete(k);
+    this.visited.set(latest.key, latest.at);
     if (latest.pane) { run("pane.focus", { pane: latest.pane }); return; }
     if (latest.space) run("space.select", { id: latest.space });
     if (latest.tab) run("tab.select", { id: latest.tab });
@@ -329,6 +335,7 @@ export default class Agents extends View {
     this.listed = new Map(list.map((a) => [a.address, a.status]));
     const all = terminals();
     this.migratePins(all);
+    if (focused()?.terminal) this.lastFocus = focused();
     const shown = focused()?.agent;
     const now = Date.now();
     this.track(list, now);

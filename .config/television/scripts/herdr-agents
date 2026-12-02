@@ -34,7 +34,8 @@ case ${1:-} in
       title=$(clean "${name:-$title}")
       # a shell-like title ("user@host:~/dir", a path) says nothing: use the tab's name, without its "N · "
       if [[ -z $title || $title == "$term" || $title == *@* || $title == [~/]* ]]; then title=${tab#* · }; fi
-      printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$term" "$status" "$title" "$space / $tab" "${dir/#$HOME/\~}" "$agent" "$tabid" "$machine"
+      [[ $dir == "$HOME" || $dir == "$HOME"/* ]] && dir="~${dir#"$HOME"}"
+      printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$term" "$status" "$title" "$space / $tab" "$dir" "$agent" "$tabid" "$machine"
     done < <("$prog" ls | jq -r '
       .spaces[] as $s | $s.tabs[] as $t | $t.terminals[] | select(.app != null)
       | [.terminal, (.status // "-"), (.name // "-"), ($s.name // "-"), ($t.name // "-"), .app, $t.id, ($s.machine // "-")]

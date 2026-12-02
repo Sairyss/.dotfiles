@@ -47,9 +47,10 @@ on_machine() {
   if [[ -n $m ]]; then "${HC_BIN:-hc}" exec --on "$m" --timeout "${HERDR_ZOXIDE_TIMEOUT:-10}" "$@"; else "$@"; fi
 }
 
-# tilde DIR HOME: sets REPLY to DIR with a leading HOME shown as ~ (unchanged when HOME is unknown). It sets a variable
-# instead of printing: a command substitution per row costs a fork each.
-tilde() { if [[ -n $2 ]]; then REPLY=${1/#"$2"/\~}; else REPLY=$1; fi; }
+# tilde DIR HOME: sets REPLY to DIR with a leading HOME (the whole folder, not /home/al of /home/alice) shown as ~
+# (unchanged when HOME is unknown). It sets a variable instead of printing: a command substitution per row costs a
+# fork each.
+tilde() { if [[ -n $2 && ($1 == "$2" || $1 == "$2"/*) ]]; then REPLY="~${1#"$2"}"; else REPLY=$1; fi; }
 
 # machines: this computer ("") and, in the app, every connected machine, one per line
 machines() {
@@ -126,7 +127,8 @@ case ${1:-} in
       # the machine's own copy of the script (the same dotfiles there)
       exec "${HC_BIN:-hc}" exec --on "$4" sh -c 'exec "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/dir-preview" "$1"' sh "$2"
     fi
-    printf '%s  (workspace: %s)\n\n' "${2/#"$HOME"/\~}" "$state"
+    tilde "$2" "$HOME"
+    printf '%s  (workspace: %s)\n\n' "$REPLY" "$state"
     exec "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/dir-preview" "$2" ;;
   open)
     # open <dir> [machine]; no command: herdr-run only goes there (see the herdr-task-runner plugin's README).

@@ -55,6 +55,8 @@ class Core {
     this.pending = null; // a tab focus moved to that is not in the history yet
     this.timed = false; // a commit() timer runs for the pending tab
     this.pendingAt = 0;
+    this.leftTab = null; // the tab focus last moved away from, and when (see observe())
+    this.leftAt = 0;
     this.seen = { tracker: [], panel: [] }; // key commands run, to pair duplicates (see command())
   }
 
@@ -74,6 +76,13 @@ class Core {
     if (!now || !live.has(now)) return;
     const before = this.last?.tab ?? null;
     this.last = { tab: now, terminal: focused()?.terminal ?? null };
+    // the tab focus just left: the one before this render, or one left FALL_MS ago (the app may report the focus move a
+    // render before the tab is gone)
+    const left = before !== now ? before : Date.now() - this.leftAt < FALL_MS ? this.leftTab : null;
+    if (before && before !== now) {
+      this.leftTab = before;
+      this.leftAt = Date.now();
+    }
     // a render between our jump and the focus actually moving still shows the old tab: wait (briefly) for it
     if (this.expect && now !== this.expect && Date.now() < this.expectUntil) return;
     const here = this.hist[this.cur];
@@ -89,6 +98,15 @@ class Core {
     // already left it (you clicked another tab, then it closed by itself). The app may report the focus move a render
     // before the tab is gone: a move that recent (FALL_MS) still counts as the fall. When the whole space
     // went with it (its last tab), the previous tab of any space.
+    // A tab you were on for less than SETTLE is only pending, not in the history: when it closes, go back to the
+    // history's current entry, the tab you were on before it, if it is in the same space (or that space went too).
+    const leftSpace = left ? this.spaceOf.get(left) : undefined;
+    const sameSpace = live.get(here) === leftSpace || ![...live.values()].includes(leftSpace);
+    if (left && left !== here && !live.has(left) && now !== expected && here && live.has(here) && sameSpace) {
+      this.pending = null;
+      this.prune(live);
+      return this.jump(here);
+    }
     const fell = before === here || (this.pending === now && Date.now() - this.pendingAt < FALL_MS);
     if (here && !live.has(here) && now !== expected && fell) {
       const space = this.spaceOf.get(here);

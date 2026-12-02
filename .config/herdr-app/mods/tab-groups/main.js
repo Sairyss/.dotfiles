@@ -125,8 +125,14 @@ export default class TabGroups extends View {
   // "agent-N" goes to the Nth agent tab; "agent-next" / "agent-prev" step through them, wrapping around.
   // The tab after / before the shown one in the order the bar draws (terminals, agents, apps), wrapping around.
   step(step) {
-    const { terminals, agents, apps } = this.groups(spaces().find((s) => s.active)); // what the bar draws
-    const order = [...terminals, ...agents, ...apps];
+    const space = spaces().find((s) => s.active);
+    const { terminals, agents, apps } = this.groups(space); // what the bar draws
+    let order = [...terminals, ...agents, ...apps];
+    // the shown tab is a terminal still in its GRACE: step from where it will be drawn, not from the start
+    if (!order.some((it) => it.tab.active)) {
+      const all = classify(space);
+      order = [...all.terminals, ...all.agents, ...all.apps];
+    }
     if (!order.length) return;
     const at = order.findIndex((it) => it.tab.active);
     const to = at < 0 ? (step > 0 ? 0 : order.length - 1) : (at + step + order.length) % order.length;

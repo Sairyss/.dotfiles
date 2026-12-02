@@ -23,7 +23,7 @@ align_rows() {
       for (i = 1; i <= NR; i++) {
         split(rows[i], f, "\t")
         v = f[vf]
-        if (home != "" && index(v, home) == 1) v = "~" substr(v, length(home) + 1)
+        if (home != "" && (v == home || index(v, home "/") == 1)) v = "~" substr(v, length(home) + 1)
         pre = pf ? f[pf] " " : ""
         printf "%s\t%s%-" w "s   %s\n", rows[i], pre, name[i], v
       }

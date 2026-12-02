@@ -12,7 +12,7 @@
 -- the app is told with `herdr-app do review.inbox` (the panel is shown first, so it can take it). The panel
 -- reads the folder when it starts too, so nothing is lost while it is hidden.
 --   { id, at, ref, path, start, end, text, lang, comment, terminal, cwd, branch, program }
--- Works on this computer only (HC_TERMINAL_ID). Needs herdr-app and hc on PATH ($HERDR_APP, $HC_BIN override);
+-- Works on this computer only (HC_TERMINAL_ID). Needs herdr-app and hc on PATH ($HERDR_APP_BIN, $HC_BIN override);
 -- <leader>as also needs python3 ($HERDR_PYTHON overrides) for the review mod's paste.py.
 local M = {}
 
@@ -25,7 +25,7 @@ local function app_home()
 end
 
 local function app_bin()
-  return (vim.env.HERDR_APP or "") ~= "" and vim.env.HERDR_APP or "herdr-app"
+  return (vim.env.HERDR_APP_BIN or "") ~= "" and vim.env.HERDR_APP_BIN or "herdr-app"
 end
 
 local function hc_bin()
@@ -338,7 +338,7 @@ function M.comment(send)
     return warn("Review needs the herdr app: this neovim is not running in one")
   end
   if vim.fn.executable(app_bin()) ~= 1 then
-    return warn("Review: herdr-app not found (set $HERDR_APP)")
+    return warn("Review: herdr-app not found (set $HERDR_APP_BIN)")
   end
   local missing = send and paste_missing()
   if missing then

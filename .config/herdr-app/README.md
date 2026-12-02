@@ -17,7 +17,7 @@ layouts, state, sockets, `.d.ts` files). That state is not tracked;
 | `keys.json` | All key bindings: the app's, and each mod's own in a `mod:<name>` section (see "Keys") |
 | `settings.json` | Theme and other personal settings |
 | `themes/tokyo-night.json` | The Tokyo Night theme |
-| `layouts/main-copy.json` | Our layout (copy of `main`): left `sidebar` (files, spaces, agents, jobs, tab history, neovims), right `rightbar` (review, Slack, pipelines, usage, footer) |
+| `layouts/main-copy.json` | Our layout (copy of `main`): left `sidebar` (files, spaces, agents, tab history, neovims, jobs), right `rightbar` (review, Slack, pipelines, usage, footer) |
 | `mods/prefix/` | Prefix key mod; program keys use herdr-app-run |
 | `mods/status-bar/` | Status bar at the bottom of the layout |
 | `mods/sidebar-footer/` | Footer of the right panel: no "Add machine", has date and time |
@@ -30,7 +30,7 @@ layouts, state, sockets, `.d.ts` files). That state is not tracked;
 | `mods/pane-header/` | Pane header; an agent's pane is drawn in its colour (see `mods/README.md`, "Tab bar groups") |
 | `mods/tab-groups/` | Tab bar grouped into terminals, agents (`ctrl-1`..`9`) and apps (icons at the right); see `mods/README.md` |
 | `mods/tab-history/` | Back/forward through visited tabs (`alt-o` / `alt-i`), return on close, optional history panel |
-| `mods/jobs/` | Long-running commands in the sidebar, below the agents |
+| `mods/jobs/` | Long-running commands at the bottom of the sidebar |
 | `zsh/jobs.zsh` | zsh hook that publishes slow commands for `mods/jobs/` |
 | `claude/`, `bin/herdr-app-claude` | Claude Code plugin with the hooks for `mods/jobs/` and `mods/file-tree/` (see "Claude Code hooks") |
 | `claude/jobs.mjs` | Claude Code hook that publishes Claude's slow Bash commands for `mods/jobs/` |
@@ -45,7 +45,6 @@ layouts, state, sockets, `.d.ts` files). That state is not tracked;
 | `bin/herdr-app-run` | `herdr-run` for the app, see below |
 | `mods/README.md` | Long descriptions of the mods |
 | `bin/tv-channels` | Prints the television channels as JSON (for `mods/tv/`) |
-| `TODO.md` | Things to retry when upstream fixes land |
 
 ## Modified copies of shipped mods
 
@@ -159,6 +158,11 @@ a command), so a mod with a search or filter field keeps its letters out of
 `mod:<name>`: its keys are in `mod:<name>-keys`, which the app binds to
 nothing and the mod matches itself (the jobs popup, the file tree), or the
 field is a mod of its own (`mods/keys-help`). See `lib/README.md`, "Keys".
+
+`"ctrl-g": "terminal"` in a popup's section (`mod:tv`, `mod:picker`,
+`mod:auto-title`, `mod:over9k-switcher`) takes the prefix key back there, so
+the popup gets `ctrl-g` itself (a television channel can bind it: `herdr-zoxide`
+opens lazygit with it).
 
 The prefix mod is the exception: only `ctrl-g` is in `mod:prefix`, and the keys
 after it are a tree in the `mod:prefix-tree` section, because a key bound in the

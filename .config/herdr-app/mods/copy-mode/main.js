@@ -1,7 +1,7 @@
 // Vim-style copy mode (tmux-like) driven by the app's native terminal selection: the cursor is a one-cell
 // selection and a range is the pane's own highlight, so fonts, colours and wide characters stay right and
-// copying is the app's `terminal.copy` (no clipboard tool). Opened with `mod.open:copy-mode` (prefix `[`,
-// ctrl-shift-y). One file, as upstream (it shares nothing with the other mods): the screen text model, the key
+// copying is the app's `terminal.copy` (no clipboard tool). Opened with `mod.open:copy-mode` (prefix
+// shift-y, keys.json). One file, as upstream (it shares nothing with the other mods): the screen text model, the key
 // table, then the mod. `c` publishes a capture for other mods: the contract is "Capture API", above the mod.
 // Adapted from github.com/willfish/herdr-copy-mode (MIT, Copyright (c) 2026 William Fish). Changes: key table
 // written by hand (no Rust step), `y` with nothing selected copies the row, and the mod waits for the focused

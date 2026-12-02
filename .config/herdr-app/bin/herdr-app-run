@@ -231,47 +231,47 @@ KEYED='nvim vim vi emacs nano helix hx btop htop top bottom btm yazi ranger nnn 
 # In a new tab or split: run the command, then close the terminal (hc kill of its own id: herdr starts argv
 # inside an interactive shell that stays open afterwards, so closing is the wrapper's job). Arguments: command,
 # keep flag, linger seconds, job name, ignore list. It also sets the job labels the sidebar's jobs mod shows.
-WRAP='cmd=$1 keep=$2 secs=$3 name=$4 ignore=$5 thr=${HERDR_APP_JOBS_THRESHOLD:-5}
+WRAP='_hr_cmd=$1 _hr_keep=$2 _hr_secs=$3 _hr_name=$4 _hr_ignore=$5 _hr_thr=${HERDR_APP_JOBS_THRESHOLD:-5}
 export PATH="$PATH:$HOME/.local/bin"
 # the job labels the sidebar mod shows (the same ones zsh/jobs.zsh sets for typed commands), after the threshold
 lbl() { hc label "$HC_TERMINAL_ID" "$@" >/dev/null 2>&1; }
 # interactive programs are never jobs (same list as zsh/jobs.zsh): no job labels for them. They get `app=<name>`
 # instead, which the tab bar (mods/tab-groups) reads to group the tab as an app: the app only sees the wrapper bash
-isapp=
-case " $ignore " in *" $name "*) lbl "app=$name"; isapp=1; lbl() { :; } ;; esac
+_hr_isapp=
+case " $_hr_ignore " in *" $_hr_name "*) lbl "app=$_hr_name"; _hr_isapp=1; lbl() { :; } ;; esac
 clearjob() { lbl job= job.cmd= job.start= job.end= job.state= job.until= job.src= job.cwd= job.exit= job.tail=; }
 bye() { hc kill "$HC_TERMINAL_ID" >/dev/null 2>&1; exit 0; }
-c=${cmd:0:4000} # all of it (the jobs popup can run it again); the sidebar cuts it for display
+_hr_c=${_hr_cmd:0:4000} # all of it (the jobs popup can run it again); the sidebar cuts it for display
 # a file that exists once the command is over: a watcher that wakes up late sees it and sets nothing
-flag="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/herdr-app-job-$$"
-rm -f "$flag"
-start=$(date +%s) wd=$PWD
-{ sleep "$thr"; [ -e "$flag" ] || lbl "job=$name" "job.cmd=$c" "job.start=$start" job.state=working job.src=run "job.cwd=$wd"; } &
-watcher=$!
+_hr_flag="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/herdr-app-job-$$"
+rm -f -- "$_hr_flag"
+_hr_start=$(date +%s) _hr_wd=$PWD
+{ sleep "$_hr_thr"; [ -e "$_hr_flag" ] || lbl "job=$_hr_name" "job.cmd=$_hr_c" "job.start=$_hr_start" job.state=working job.src=run "job.cwd=$_hr_wd"; } &
+_hr_watcher=$!
 # the shell around this wrapper stays open: a killed wrapper must not leave a "working" job behind
-fin=
-trap "[ -n \"\$fin\" ] || { : > \"\$flag\"; kill \$watcher 2>/dev/null; clearjob; }; rm -f \"\$flag\"" EXIT
+_hr_fin=
+trap "[ -n \"\$_hr_fin\" ] || { : > \"\$_hr_flag\"; kill \$_hr_watcher 2>/dev/null; clearjob; }; rm -f -- \"\$_hr_flag\"" EXIT
 trap "exit 143" TERM
 trap "exit 129" HUP
 trap : INT # Ctrl-C is for the command; this wrapper has to go on
-eval "$cmd"; rc=$?
+eval "$_hr_cmd"; _hr_rc=$?
 trap - INT
 # the program is over: a tab that stays (keep, linger, a failed run) is a shell again, not an app or an agent
-[ -z "$isapp" ] || hc label "$HC_TERMINAL_ID" app= >/dev/null 2>&1
-: > "$flag"; kill "$watcher" >/dev/null 2>&1
-state=done; { [ "$rc" -eq 0 ] || [ "$rc" -eq 130 ]; } || state=failed
-now=$(date +%s)
+[ -z "$_hr_isapp" ] || hc label "$HC_TERMINAL_ID" app= >/dev/null 2>&1
+: > "$_hr_flag"; kill "$_hr_watcher" >/dev/null 2>&1
+_hr_state=done; { [ "$_hr_rc" -eq 0 ] || [ "$_hr_rc" -eq 130 ]; } || _hr_state=failed
+_hr_now=$(date +%s)
 # job.until only for a tab that will close: a failed run stays open (no countdown)
-closes=; [ "$state" = done ] && [ -n "$secs" ] && closes=$((now + secs))
-[ -n "$keep$secs" ] && [ $((now - start)) -ge "$thr" ] &&
-  lbl "job=$name" "job.cmd=$c" "job.start=$start" "job.state=$state" "job.end=$now" "job.exit=$rc" job.src=run "job.cwd=$wd" ${closes:+"job.until=$closes"}
-fin=1
-[ -z "$keep" ] || exit "$rc"
-[ -n "$secs" ] || bye
-[ "$state" = done ] || exit "$rc"
-printf "\n[closing in %ss: k keeps it, any other key closes now]\n" "$secs"
+_hr_closes=; [ "$_hr_state" = done ] && [ -n "$_hr_secs" ] && _hr_closes=$((_hr_now + _hr_secs))
+[ -n "$_hr_keep$_hr_secs" ] && [ $((_hr_now - _hr_start)) -ge "$_hr_thr" ] &&
+  lbl "job=$_hr_name" "job.cmd=$_hr_c" "job.start=$_hr_start" "job.state=$_hr_state" "job.end=$_hr_now" "job.exit=$_hr_rc" job.src=run "job.cwd=$_hr_wd" ${_hr_closes:+"job.until=$_hr_closes"}
+_hr_fin=1
+[ -z "$_hr_keep" ] || exit "$_hr_rc"
+[ -n "$_hr_secs" ] || bye
+[ "$_hr_state" = done ] || exit "$_hr_rc"
+printf "\n[closing in %ss: k keeps it, any other key closes now]\n" "$_hr_secs"
 trap bye INT
-if read -rsn1 -t "$secs" k && [ "$k" = k ]; then lbl job.until=; exit 0; fi
+if read -rsn1 -t "$_hr_secs" _hr_k && [ "$_hr_k" = k ]; then lbl job.until=; exit 0; fi
 bye'
 
 # wrapper_argv: the argv JSON of the command above for $cmd

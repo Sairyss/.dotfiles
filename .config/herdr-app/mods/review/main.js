@@ -480,9 +480,9 @@ export default class Review extends View {
     setShared(K.archive, (shared(K.archive) ?? []).filter((b) => b.id !== batch.id));
   }
 
-  // $NVIM_BIN, else nvim from PATH (the app's PATH may differ from the shell's)
+  // $HERDR_RUN_NVIM (as herdr-run), else nvim from PATH (the app's PATH may differ from the shell's)
   async nvimBin() {
-    const r = await exec("sh", ["-c", 'printf %s "${NVIM_BIN:-nvim}"'], { timeout: 5000 });
+    const r = await exec("sh", ["-c", 'printf %s "${HERDR_RUN_NVIM:-nvim}"'], { timeout: 5000 });
     return r.stdout || "nvim";
   }
 

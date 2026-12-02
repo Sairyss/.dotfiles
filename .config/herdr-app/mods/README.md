@@ -45,9 +45,10 @@ colours repeat.
 The same header also shows, after the folder: the repo and branch (the repo is
 looked up with git once per folder, on the pane's machine), a badge with the
 machine's name for a pane on a connected machine, an agent's state with how
-long it has been so (`Working` with its run time, `Needs you 40s`, `done 3m
-ago`, `idle 1h`; from the tab's own clocks) and, as the last item, `↓ N lines`
-when the terminal is scrolled up: click it to go back to the bottom.
+long it has been so (a spinner and its run time while it works, `Needs you
+40s`, `done 3m ago`, `idle 1h`; from the tab's own clocks) and, as the last
+item, `↓ N lines` when the terminal is scrolled up: click it to go back to the
+bottom.
 
 A job (typed in a shell or run by `herdr-run`) shows a spinner and its run
 time while it runs, then a dot (done, or failed), as agents do. The app sees
@@ -131,10 +132,10 @@ the next / previous space by position (`space.next` / `space.prev`), `alt-l` /
 
 The spaces list (`mods/spaces-tree/`) shows the key in the square before a
 space's name (it replaces the first letter or emoji; a worktree row shows it
-after its branch icon); a space with no key has an empty square. The collapsed
-rail shows the key in place of the number. The prefix popup lists the keys as a
-group of their own and shows the name of the space on each (and, in the `M`
-layer, whose mark a key would replace).
+after its branch icon); a space with no key has a dot in the square. The
+collapsed rail shows the key in place of the number. The prefix popup lists the
+keys as a group of their own and shows the name of the space on each (and, in
+the `M` layer, whose mark a key would replace).
 
 ## Jump to what is waiting
 
@@ -227,7 +228,8 @@ as the matches of one file, keep the preview on screen, undimmed, until the
 next one is drawn, so stepping through them doesn't flash),
 `preview.prefetch = false` (the next row's preview is otherwise made ahead,
 in the direction you move, so stepping shows it at once; turn it off for a
-preview that costs an API call), `ui.layout`,
+preview that costs an API call), `preview.offset` (a template giving the
+1-based line the preview scrolls to), `ui.layout`,
 `ui.filter_help` (the hint line under the filter),
 `ui.preview_panel.size` and `.header`, `[keybindings]` and `[actions.*]` with
 `mode = "execute"` (closes, then runs) or `"fork"` (runs, then reloads the
@@ -256,13 +258,14 @@ channel can pass the words to ripgrep, as a regex plus `ext:js`, `path:src`,
 `type:py`, `!` forms and `-w -F -i -s` (see `scripts/lib/text-query.sh`).
 
 `source.live_command` (not a tv key, tv ignores it) makes the channel ask a
-command on every keystroke, with `{}` as the query, and keep its order instead
+command when typing pauses, with `{}` as the query, and keep its order instead
 of filtering the list with the mod's matcher (`source.live_highlight = false`
-stops it marking the rows with the filter's words). The first list is that
-command with an empty query; the plain `source.command` is only for tv. Some
-channels use it for a ranking their own tool does, e.g. files ranked by
-[fff](https://github.com/dmtrKovalenko/fff) through its C library
-(`~/.config/television/scripts/fff-search`, which needs `libfff_c.so`: set
+stops it marking the rows with the filter's words). One runs at a time: a
+query typed meanwhile waits for it, up to a second, then starts anyway. The
+first list is that command with an empty query; the plain `source.command` is
+only for tv. Some channels use it for a ranking their own tool does, e.g.
+files ranked by [fff](https://github.com/dmtrKovalenko/fff) through its C
+library (`~/.config/television/scripts/fff-search`, which needs `libfff_c.so`: set
 `$FFF_LIB`, or it finds the neovim plugin's build or one in
 `~/.local/share/fff`). In plain `tv` such a channel lists the entries in the
 tool's order, but tv's matcher filters and sorts them.
@@ -345,8 +348,8 @@ there needs `stow` again.
 
 ## Copy mode (`mods/copy-mode/`)
 
-A tmux-style copy mode. `ctrl-g Y`, `ctrl-g [` or `ctrl-shift-y` (terminal)
-opens it in the focused pane. It draws nothing: the cursor is a one-cell
+A tmux-style copy mode. `ctrl-g Y` (`prefix.copy-mode`) opens it in the
+focused pane. It draws nothing: the cursor is a one-cell
 native selection and a range is the pane's own highlight, so colours and fonts
 stay right and `y` is the app's `terminal.copy` (no clipboard tool, works on
 Wayland).
@@ -386,8 +389,8 @@ selection once: it measures where the buffer ends with the native selection
 Comments on terminal text, collected and sent to an agent in one message.
 In copy mode press `c` on a selection (or a row): a dialog shows the quote and
 asks for the comment (Enter saves, Shift+Enter is a new line, Esc cancels).
-The comment lands in the Review panel in the right panel (half of it) (`ctrl-g P` shows and
-hides it; it opens by itself on the first comment).
+The comment lands in the Review panel in the right panel (half of it)
+(`ctrl-g P` shows and hides it; it opens by itself on the first comment).
 `ctrl-g R` and `ctrl-g E` deliver them (`review.paste`, `review.send`); they
 need the panel's block alive, so show it once after a start. Each card has
 the quote, the comment, where it came from (click to go to that terminal; for
@@ -418,7 +421,8 @@ from the history, else drops the selection, else returns the keyboard to the
 terminal you came from.
 
 "Deliver to" picks the agent: the one you chose, else an agent in the tab of the
-newest comment, else one in its space, else the focused one. Two actions (text links under the cards):
+newest comment, else one in its space, else the focused one. Two actions (text
+links under the cards):
 
 - **Paste to chat** (`ctrl-g R`, the default): puts one Markdown message into
   the agent's prompt as a paste, without pressing Enter, and focuses it, so you
@@ -438,11 +442,11 @@ either, the comments move to an archive and an Undo bar brings the batch back.
 "Copy as Markdown" is the only thing that uses the clipboard; "Clear" asks
 twice.
 
-It is a layout block (`review`, in `rightbar` of `layouts/main-copy.json`, half of it) and the
-same mod opens as the dialog. State is in the app's shared state, so comments
-survive a restart: `review.items`, `review.archive` (last 20 batches),
-`review.target`. A quote is what the native selection held (what `y` would
-copy), so it is the text as the terminal shows it.
+It is a layout block (`review`, in `rightbar` of `layouts/main-copy.json`, half
+of it) and the same mod opens as the dialog. State is in the app's shared
+state, so comments survive a restart: `review.items`, `review.archive` (last
+20 batches), `review.target`. A quote is what the native selection held (what
+`y` would copy), so it is the text as the terminal shows it.
 
 ### From neovim
 
@@ -472,7 +476,7 @@ another machine.
 
 ## Jobs panel
 
-Commands that run longer than 5 seconds show in the sidebar below the agents
+Commands that run longer than 5 seconds show at the bottom of the sidebar
 (`mods/jobs/`, a block of the layout): spinner and elapsed time while they run,
 then done or failed with their duration, until you look at that terminal. Click
 a row to go to its terminal, right-click it to dismiss it.
@@ -698,7 +702,7 @@ example:
 
 **Layout block.** `layouts/main-copy.json`
 has it; another layout needs this in the `children` of `rightbar-lists`,
-after `bitbucket-pipelines`:
+before `bitbucket-pipelines`:
 `{"id": "slack-unread", "type": "block", "size": {"px": 28}, "min": 0,
 "content": {"mod": "slack-unread", "props": {"block": "slack-unread"}}}`.
 The block resizes itself (`layout.resize`) to fit its list, but a copy only

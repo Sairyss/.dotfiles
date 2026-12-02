@@ -177,7 +177,9 @@ function parseTerm(raw) {
   if (raw.length > 2 && raw[0] === "/" && raw.endsWith("/")) {
     kind = "regex";
     raw = raw.slice(1, -1);
-    try { re = new RegExp(raw, raw !== raw.toLowerCase() ? "g" : "gi"); } catch { return null; } // half typed: ignored
+    // smart case from the letters typed, not escapes (\W, \S, \D, \B, \uXXXX are not upper case)
+    const letters = raw.replace(/\\(u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|c[A-Za-z]|.)/g, "");
+    try { re = new RegExp(raw, letters !== letters.toLowerCase() ? "g" : "gi"); } catch { return null; } // half typed: ignored
   } else if (raw.length > 2 && raw[0] === "'" && raw.endsWith("'")) (kind = "word"), (raw = raw.slice(1, -1));
   else if (raw.length > 1 && raw[0] === "'") (kind = "exact"), (raw = raw.slice(1));
   else {
@@ -445,6 +447,8 @@ function decorate(clean, text, src) {
 }
 
 // ---- The mod ----
+// a live_command still running this long (ms) no longer makes a new query wait for it (runSource())
+const LIVE_WAIT = 1000;
 const SCROLL_GUTTER = 10; // px kept free at the right of a list for its scrollbar thumb (4px wide, 2px from the edge)
 const POPUP_H = 880, GAP = 10, ROW = 30, PREVIEW_FONT = 13, LINE = 17, MAX_ENTRIES = 100000, MAX_SHOWN = 2000, PREVIEW_LINES = 600;
 // preview timing (ms): moves closer than PREVIEW_HOLD are a held key (wait for it to stop); a preview not there
@@ -671,7 +675,7 @@ export default class Tv extends View {
     }
     this.toTop();
     this.handle.focus();
-    bump(CHANNELS, c.name);
+    if (!k) bump(CHANNELS, c.name); // a reopen at another size (alt-m) is not another use
     this.runSource(cx);
   }
 
@@ -723,9 +727,20 @@ export default class Tv extends View {
       this.error = "This channel has no source command";
       return;
     }
+    // a reload (ctrl-r, after a fork action) keeps the selected entry, found by its text (the order may change), and
+    // reads the previews again: what they show (a terminal's screen) may have changed while the entry didn't
     const prevSel = keepSel ? this.view[this.sel]?.i : null;
+    const prevRaw = prevSel != null ? this.entries[prevSel]?.raw : null;
+    if (keepSel) {
+      this.cache.clear();
+      this.pvGen = (this.pvGen ?? 0) + 1;
+    }
     const live = this.liveCommand();
     const run = live ? expand(live, this.query) : src.run;
+    // one live_command at a time (exec can't stop one): typing meanwhile only notes the newest query (edited()), for
+    // LIVE_WAIT; a run that takes longer (a hung command, a slow machine) no longer holds new queries back
+    this.liveAgain = false;
+    if (live) (this.liveRun = mine), (this.liveAt = Date.now());
     cx.spawn(async (cx) => {
       const delim = this.ch.def.source?.entry_delimiter ?? "\n";
       let r;
@@ -734,6 +749,9 @@ export default class Tv extends View {
       } catch (err) {
         r = { code: 1, stdout: "", stderr: String(err) };
       }
+      if (this.liveRun === mine) this.liveRun = null;
+      // (a new query: the list starts at its top, as typing does)
+      if (mine === this.token && this.liveAgain && !this.closed) return this.runSource(cx);
       if (mine !== this.token) return;
       this.loading = false;
       if (r.code !== 0 && !r.stdout) this.error = r.stderr.trim().split("\n").slice(-12).join("\n") || `The source exited with ${r.code}`;
@@ -750,11 +768,19 @@ export default class Tv extends View {
           return new Entry(clean, text, src2);
         });
       this.refilter(!keepSel);
-      if (prevSel != null) this.sel = Math.max(0, this.view.findIndex((v) => v.i === prevSel));
-      if (this.restoreRaw != null) {
-        this.sel = Math.max(0, this.view.findIndex((v) => this.entries[v.i].raw === this.restoreRaw));
-        this.restoreRaw = null;
+      const byRaw = (raw) => this.view.findIndex((v) => this.entries[v.i].raw === raw);
+      if (prevSel != null) {
+        // gone: the row that took its place, else the last one
+        let at = byRaw(prevRaw);
+        if (at < 0) at = this.view.findIndex((v) => v.i >= prevSel);
+        this.sel = Math.max(0, at >= 0 ? at : this.view.length - 1);
       }
+      if (this.restoreRaw != null) {
+        this.sel = Math.max(0, byRaw(this.restoreRaw));
+        this.restoreRaw = null;
+        this.reveal();
+      }
+      if (prevSel != null) this.reveal();
       cx.notify();
       this.schedulePreview(cx);
     });
@@ -809,11 +835,15 @@ export default class Tv extends View {
     if (!n) return;
     this.sel = Math.max(0, Math.min(n - 1, this.sel + by));
     this.dir = Math.sign(by) || this.dir; // which neighbour prefetch() makes ahead
-    // keep the selected row in view
-    if (this.sel * ROW < this.scrollPx) this.scrollPx = this.sel * ROW;
-    else if ((this.sel + 1) * ROW > this.scrollPx + this.listPx) this.scrollPx = (this.sel + 1) * ROW - this.listPx;
+    this.reveal();
     cx.notify();
     this.schedulePreview(cx);
+  }
+
+  // keep the selected row in view
+  reveal() {
+    if (this.sel * ROW < this.scrollPx) this.scrollPx = this.sel * ROW;
+    else if ((this.sel + 1) * ROW > this.scrollPx + this.listPx) this.scrollPx = (this.sel + 1) * ROW - this.listPx;
   }
 
   // the list shows its first row again
@@ -834,8 +864,9 @@ export default class Tv extends View {
     const cols = format ? 0 : this.previewCols();
     const words = pv?.query === true ? this.query : "";
     // the channel is part of the key: a run still going when another channel opens (a prefetch) caches its result
-    // after the switch, and a file path is often a row of several channels with different preview commands
-    const key = `${this.ch.name}\u0000${this.srcIdx}\u0000${cols}\u0000${words}\u0000${entry.raw}`;
+    // after the switch, and a file path is often a row of several channels with different preview commands. A reload
+    // starts a new generation (`pvGen`): a preview still being made for the old list doesn't land under the new keys.
+    const key = `${this.pvGen ?? 0}\u0000${this.ch.name}\u0000${this.srcIdx}\u0000${cols}\u0000${words}\u0000${entry.raw}`;
     // the lines kept: the first PREVIEW_LINES, or more when the preview has to reach a line further down
     const want = pv?.offset ? Number(expand(pv.offset, entry.raw, { quote: false })) || 0 : 0;
     const cap = Math.min(20000, Math.max(PREVIEW_LINES, want + 400));
@@ -983,10 +1014,11 @@ export default class Tv extends View {
     if (!e) return;
     const out = expand(this.ch.def.source?.output ?? "{}", e.raw, { quote: false });
     bump(this.ch.name, e.raw);
+    // the app's own clipboard: no tool (wl-copy, xclip, pbcopy) needed
+    let ok = true;
+    try { cx.write_to_clipboard(out); } catch { ok = false; }
     this.dismiss();
-    exec("sh", ["-c", 'printf %s "$1" | { wl-copy || xclip -selection clipboard || pbcopy; } >/dev/null 2>&1', "sh", out])
-      .then((r) => notify({ title: r.code ? "No clipboard tool found (wl-copy, xclip, pbcopy)" : "Copied", body: out.slice(0, 120), level: r.code ? "warning" : "info", timeout: 2500 }))
-      .catch(() => {});
+    notify({ title: ok ? "Copied" : "Could not copy", body: out.slice(0, 120), level: ok ? "info" : "warning", timeout: 2500 });
   }
 
   act(name, cx) {
@@ -1025,7 +1057,9 @@ export default class Tv extends View {
       const q = this.query;
       cx.spawn(async (cx) => {
         await cx.sleep(50);
-        if (!this.closed && q === this.query) this.runSource(cx);
+        if (this.closed || q !== this.query) return;
+        if (this.liveRun === this.token && Date.now() - this.liveAt < LIVE_WAIT) this.liveAgain = true; // after it
+        else this.runSource(cx);
       });
       return cx.notify();
     }

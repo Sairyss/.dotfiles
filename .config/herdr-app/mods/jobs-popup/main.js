@@ -208,6 +208,8 @@ export default class JobsPopup extends View {
       if (j.state !== "working" || remote(j) || now() - (this.looked[jobKey(j)] ?? 0) < (this.procs[jobKey(j)] ? TARGET_KNOWN_EVERY : TARGET_EVERY)) continue;
       this.looked[jobKey(j)] = now();
       appJobs(["target", j.address, ...processArgs(j)]).then((r) => {
+        // only exit 3 is "nothing runs the job"; another failure (hc timed out) keeps what was known, looked at again
+        if (r.code && r.code !== 3) return;
         const [pid, , ...args] = r.code ? [] : r.stdout.trim().split("\t");
         const next = pid ? { pid, args: args.join("\t") } : null;
         if (!(jobKey(j) in this.procs) || JSON.stringify(next) !== JSON.stringify(this.procs[jobKey(j)])) { this.procs[jobKey(j)] = next; this.sig = null; }

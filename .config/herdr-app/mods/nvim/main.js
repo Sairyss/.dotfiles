@@ -95,7 +95,9 @@ export default class Nvim extends View {
   jump(by) {
     const list = this.entries(false);
     if (!list.length) return;
-    const at = list.findIndex((e) => e.address === focused()?.terminal);
+    // (run from the prefix popup, nothing may be focused yet: the terminal tick() last saw counts)
+    const here = focused()?.terminal ?? this.lastTerminal;
+    const at = list.findIndex((e) => e.address === here);
     const to = at < 0 ? (by > 0 ? 0 : list.length - 1) : (at + by + list.length) % list.length;
     this.go(list[to]);
   }
@@ -119,6 +121,7 @@ export default class Nvim extends View {
   }
 
   tick(cx) {
+    if (focused()?.terminal) this.lastTerminal = focused().terminal;
     const list = this.entries(true);
     const sig = (focused()?.terminal ?? "") + "#" + groupMode().id + "#" + spaces().map((sp) => sp.name).join(",") + "#" + list.map((e) => `${e.address}:${e.dir}:${e.file}:${e.mod}:${e.claude}:${e.done}:${e.space}:${e.tab}:${e.cwd}:${e.machine}:${e.program?.key ?? ""}`).join("|");
     if (sig !== this.sig) {

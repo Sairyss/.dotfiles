@@ -14,7 +14,7 @@
 // Props (on the layout block): block, the block's id, so it grows and shrinks with its list.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { props, run, shared, setShared, window as appWindow } from "herdr";
+import { props, run, shared, setShared, checking, window as appWindow } from "herdr";
 import { panelTheme as theme } from "./shared-theme.js";
 import { secretValues } from "./shared-secrets.js";
 import { ago } from "./shared-util.js";
@@ -95,6 +95,7 @@ export default class BitbucketPipelines extends View {
     this.fails = 0;
     this.busy = false;
     this.open = shared("bitbucket.open") !== false; // header clicked: list shown or only the header row; remembered
+    if (checking()) return; // a mod check: no secrets, no API calls
     cx.spawn((cx) => this.loop(cx));
   }
 
