@@ -129,6 +129,12 @@ opens it) and leaves the `backend` pane alone.
 is typed and no tab is opened, so a busy workspace is just focused. Outside
 herdr it starts `$SHELL` in `DIR`.
 
+`--track-dir` (only with `--work-dir`) also runs `zoxide add DIR`, so jumping
+there counts as a visit: zoxide's shell hook only sees a typed `cd`, not a pane
+that starts in `DIR`. Directory pickers pass it (the `herdr-zoxide` and `dirs`
+channels); callers that only run something in `DIR` (npm scripts, tests, Claude
+sessions, file opens) don't. It is skipped without zoxide.
+
 ## Sidebar and agents panel (`sidebar.py`)
 
 The same plugin keeps herdr's sidebar in step with the panes. `sidebar.py` has

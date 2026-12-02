@@ -13,6 +13,9 @@
 #              (an idle one runs the command, a busy one gets a new tab); else in a new space
 #   --work-dir DIR  like --workspace for DIR. Without a command it only goes there: to the space, on the tab it
 #              last showed
+#   --track-dir  with --work-dir: tell zoxide about DIR (`zoxide add`, on the machine the directory is on), so going
+#              there counts as a visit. For directory pickers only; callers that run something in DIR leave it out.
+#              Silently skipped without zoxide
 #   --idle     the first idle terminal (a shell at its prompt) of the focused space: the focused one if it is idle,
 #              else the first idle one there (it goes on screen), else a new tab. The command is typed into that
 #              terminal, after a line `cd -- DIR` when --cwd DIR is given and the terminal is elsewhere; a new tab
@@ -76,7 +79,7 @@ dbg() {
 
 usage() { sed -n '2,/^set -/{/^#/s/^# \{0,1\}//p;}' "${BASH_SOURCE[0]}"; }
 
-from=${HERDR_APP_RUN_FROM:-} history= pre= mode= mode_flag= keep= linger= bg= reuse= dry= ask= ask_if= opt_cwd= workdir= edit_file= edit_line=
+from=${HERDR_APP_RUN_FROM:-} history= pre= mode= mode_flag= keep= linger= bg= reuse= dry= ask= ask_if= opt_cwd= workdir= edit_file= edit_line= track_dir=
 cmd_args=()
 
 # set_mode MODE FLAG: the options that pick where to run exclude each other
@@ -97,6 +100,7 @@ while (($#)); do
     --background|--bg) bg=1 ;;
     --from) (($# > 1)) || fail "--from needs a terminal" 2; from=$2; shift ;;
     --cwd) (($# > 1)) || fail "--cwd needs a directory" 2; opt_cwd=$2; shift ;;
+    --track-dir) track_dir=1 ;;
     --reuse) reuse=1 ;;
     --keep) keep=1; linger= ;;
     --linger) (($# > 1)) || fail "--linger needs a duration" 2; linger=$2; keep=; [[ $linger == default || $linger =~ ^[0-9]+[smhd]?$ ]] || fail "bad duration: $linger" 2; shift ;;
@@ -117,6 +121,7 @@ done
 
 cmd="${cmd_args[*]:-}"
 [[ -z $bg || ( $mode != here && $mode != split ) ]] || fail "--background conflicts with $mode_flag" 2
+[[ -z $track_dir || $mode == workdir ]] || fail "--track-dir only works with --work-dir (got ${mode_flag:-no mode flag})" 2
 [[ -z $opt_cwd || $mode != workdir ]] || fail "--cwd conflicts with --work-dir" 2
 if [[ -n $edit_file ]]; then
   [[ -z $cmd ]] || fail "--edit takes no command" 2
@@ -584,6 +589,14 @@ case ${mode:-default} in
     m=${HERDR_MACHINE:-}
     if [[ -z ${HERDR_MACHINE+x} ]] && ((fi >= 0)) && [[ ${T_REMOTE[fi]} == 1 ]]; then m=${T_ID[fi]%%/*}; fi
     if [[ -n $m ]]; then remote=1; else remote=0; want=$(dir_real "$want"); fi
+    if [[ -n $track_dir ]]; then
+      if [[ -n $dry ]]; then echo "zoxide add ${m:+(on $m) }$want"
+      elif [[ $remote == 1 ]]; then
+        # in the background: a machine that answers slowly must not hold up the jump. nohup, so closing the popup
+        # this runs from (SIGHUP) doesn't kill it before it reaches the machine
+        nohup "$hc" exec --on "$m" --timeout 10 zoxide add -- "$want" >/dev/null 2>&1 &
+      elif [[ -d $want ]] && command -v zoxide >/dev/null 2>&1; then zoxide add -- "$want" 2>/dev/null || true; fi
+    fi
     # 1. the focused terminal is there: exactly the default mode
     if [[ $remote == 0 && $f_cwd == "$want" ]]; then [[ -z $cmd ]] || default_in_focus "$want"; exit 0; fi
     # 2. a terminal of any space is exactly there (an idle one first)

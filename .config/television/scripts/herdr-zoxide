@@ -131,10 +131,10 @@ case ${1:-} in
   open)
     # open <dir> [machine]; no command: herdr-run only goes there (see the herdr-task-runner plugin's README).
     # HERDR_MACHINE is always set for it, empty for this computer: herdr-app-run would else use the focused terminal's
-    HERDR_MACHINE=${3:-} exec "$(herdr_run_bin)" --work-dir "$2" ;;
+    HERDR_MACHINE=${3:-} exec "$(herdr_run_bin)" --work-dir "$2" --track-dir ;;
   run)
     # run <dir> <command> [machine]
-    HERDR_MACHINE=${4:-} exec "$(herdr_run_bin)" --work-dir "$2" "$3" ;;
+    HERDR_MACHINE=${4:-} exec "$(herdr_run_bin)" --work-dir "$2" --track-dir "$3" ;;
   remove)
     # remove <dir> [machine]: forget the directory in that machine's zoxide
     on_machine "${3:-}" zoxide remove "$2" ;;

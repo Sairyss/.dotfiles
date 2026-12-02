@@ -180,8 +180,12 @@ It needs bash, python3, `herdr-app` and `hc`.
 
 Supported, with the TUI's meaning: default (idle shell, else new tab), `--tab`,
 `--job`, `--split`, `--here`, `--workspace`, `--work-dir`, `--cwd`,
-`--background`, `--reuse`, `--keep`, `--linger`, `--ask`, `--ask-if`, `--edit`.
-Differences:
+`--background`, `--reuse`, `--keep`, `--linger`, `--ask`, `--ask-if`, `--edit`,
+`--track-dir`. Differences:
+
+- `--track-dir` (only with `--work-dir`) runs `zoxide add` for the directory on
+  the machine it is on (a connected machine's call runs in the background, so a
+  slow machine doesn't delay the jump).
 
 - `--reuse` compares the program and directory, not the arguments (`hc` doesn't
   report the command line).

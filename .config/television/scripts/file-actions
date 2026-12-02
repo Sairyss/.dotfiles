@@ -3,7 +3,8 @@
 #        | copy-name <path> | paste <path> | agent <path>
 # What a channel's actions do with a file or directory it lists, so every file channel behaves the same. `open`
 # hands a file to scripts/edit-file (herdr-run --edit: the nvim of its workspace, else a new tab; else $EDITOR;
-# at <line> when given) and a directory to herdr-run --work-dir (you are taken to the workspace there). `preview`: a file changed in git (its status is the 2nd argument, the word file-rows prints)
+# at <line> when given) and a directory to herdr-run --work-dir --track-dir (you are taken to the workspace there, and
+# zoxide counts the visit). `preview`: a file changed in git (its status is the 2nd argument, the word file-rows prints)
 # shows its diff against HEAD, a new one as all added,
 # through $FFF_PREVIEW_PAGER (default: the flags lazygit uses for delta, see lazygit/config.yml, plus bat's theme;
 # plain `git diff` colours without delta); any other file is shown by bat, a directory by dir-preview.
@@ -81,7 +82,7 @@ agent_of() {
 }
 
 case ${1:-} in
-  open)    if [[ -d ${2:?usage: file-actions open <path> [line]} ]]; then exec "$(herdr_run_bin)" --work-dir "$2"
+  open)    if [[ -d ${2:?usage: file-actions open <path> [line]} ]]; then exec "$(herdr_run_bin)" --work-dir "$2" --track-dir
            else exec "$cfg/scripts/edit-file" "$2" "${3:-}"; fi ;;
   preview) if [[ -d ${2:?} ]]; then exec "$cfg/scripts/dir-preview" "$2" 2
            elif out=$(diff_preview "$2" "${3:-}" 2>/dev/null) && [[ -n $out ]]; then printf '%s\n' "$out"

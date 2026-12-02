@@ -13,6 +13,9 @@
 #              directory, even one below or above it, is never cd'ed or reused
 #   --work-dir DIR  like --workspace for DIR. When the focused pane is in DIR already it is exactly the
 #              default (idle pane: typed into it, busy pane: new tab). Without a command it only goes there
+#   --track-dir  with --work-dir: tell zoxide about DIR (`zoxide add`), so going there counts as a visit and the
+#              directory keeps its frecency rank. For callers that exist to pick a directory (a directory
+#              picker); callers that only run something in DIR leave it out. Silently skipped without zoxide
 #   --here     run in this very terminal (no new tab or pane), e.g. in a popup; --ask/--ask-if still apply
 #   --job      shortcut for a long-running command: --tab --linger default (the [jobs] linger setting, 1m;
 #              HERDR_RUN_LINGER overrides it).
@@ -155,7 +158,7 @@ label_of() {
 }
 
 mode=
-keep= linger= job= reuse= bg= ask= ask_if= dry= opt_cwd=
+keep= linger= job= reuse= bg= ask= ask_if= dry= opt_cwd= track_dir=
 mode_flag= cwd_flag=
 edit_file= edit_line=
 nvim="${HERDR_RUN_NVIM:-nvim}"
@@ -182,6 +185,7 @@ while (($#)); do
     --line) edit_line="${2:?--line needs a number}"; shift
       [[ $edit_line =~ ^[0-9]*$ ]] || fail "bad --line: $edit_line" 2
       [[ $edit_line != 0 ]] || edit_line= ;;
+    --track-dir) track_dir=1 ;;
     --reuse) reuse=1 ;;
     --background|--bg) bg=1 ;;
     --keep) keep=1 ;;
@@ -204,6 +208,7 @@ mode="${mode:-auto}"
 [[ -z $linger || $linger =~ ^[0-9]+[smhd]?$ ]] || fail "bad linger duration: $linger (check HERDR_RUN_LINGER and [jobs] linger)" 2
 cmd="$*"
 [[ -z $edit_line || -n $edit_file ]] || fail "--line only works with --edit" 2
+[[ -z $track_dir || $mode == workdir ]] || fail "--track-dir only works with --work-dir (got ${mode_flag:-no mode flag})" 2
 if [[ $mode == edit ]]; then
   # Becomes the command of a new tab in the file's git root; an nvim that is already open is tried first, below.
   [[ -z $cmd ]] || fail "--edit takes no command (got: ${cmd:0:40})" 2
@@ -224,6 +229,11 @@ fi
 if [[ -n $opt_cwd ]]; then
   [[ -d $opt_cwd ]] || fail "--cwd: no such directory: $opt_cwd" 2
   opt_cwd="$(cd "$opt_cwd" && pwd)"
+fi
+# --track-dir: a visit to the directory for zoxide (its shell hook only sees a typed cd)
+if [[ -n $track_dir ]]; then
+  if [[ -n $dry ]]; then echo "would run: zoxide add $opt_cwd"
+  elif command -v zoxide >/dev/null 2>&1; then zoxide add -- "$opt_cwd" 2>/dev/null || true; fi
 fi
 
 [[ -n $ask_if && $cmd =~ $ask_if ]] && ask=1
