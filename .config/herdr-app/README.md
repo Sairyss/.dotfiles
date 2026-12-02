@@ -42,6 +42,7 @@ layouts, state, sockets, `.d.ts` files). That state is not tracked;
 | `mods/tv/` | Television channels as a native picker |
 | `mods/copy-mode/` | Vim-style copy mode on the native selection |
 | `mods/review/` | Comments on terminal text, sent to an agent |
+| `mods/md-preview/` | Markdown preview pane beside neovim, follows its cursor (`<leader>cP`); see `mods/README.md` |
 | `bin/herdr-app-run` | `herdr-run` for the app, see below |
 | `mods/README.md` | Long descriptions of the mods |
 | `bin/tv-channels` | Prints the television channels as JSON (for `mods/tv/`) |

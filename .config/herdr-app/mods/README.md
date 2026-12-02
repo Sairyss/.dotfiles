@@ -474,6 +474,34 @@ is on disk. The panel's language comes from the file's extension.
 Not done: paste to agents on other machines; going to a file in a neovim on
 another machine.
 
+## Markdown preview (`mods/md-preview/`)
+
+`<leader>cP` in neovim opens a pane to the right of neovim's that renders the
+current Markdown buffer, and closes it again (`<leader>cp` stays LazyVim's
+browser preview). It shows the buffer as typed, not as saved, and follows the
+cursor: the cursor's line is drawn at the same height in the preview as in the
+neovim window, so moving or scrolling in neovim scrolls the preview. The block
+holding the cursor is marked at its left. Going to another Markdown buffer
+switches the preview to it; other buffers leave it as it is. Closing the pane
+in the app counts as closing it, and the key opens a new one. Neovim closes it
+when it exits.
+
+The hand-over is two files in `~/.config/herdr-app/data/md-preview/`, written
+whole and renamed into place: `<session>.md` (the text) and `<session>.json`
+(file, cursor line and row, window height, a revision of the text). The pane
+gets `{session}` as its props and watches that folder. The contract is at the
+top of `mods/md-preview/main.js`, so another editor can feed the pane too; the
+neovim side is `nvim/lua/plugins/herdr/app-md-preview.lua` (loaded only inside
+the app, by `config/options.lua`).
+
+The text is cut into blocks at blank lines (not inside code fences or loose
+lists) and each is rendered on its own, which is how a source line maps to a
+place on screen. So HTML blocks with blank lines inside them render as separate
+pieces, footnotes stay as written (`[^1]`), and relative image paths are not
+resolved. A text over 1 MiB or not in UTF-8 shows a note instead. Sessions left
+by a neovim that was killed are removed by the next preview. Works for a neovim
+running in the app on this computer.
+
 ## Jobs panel
 
 Commands that run longer than 5 seconds show at the bottom of the sidebar
