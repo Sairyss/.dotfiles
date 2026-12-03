@@ -116,7 +116,7 @@ function programIcon(p, size, color) {
 const paneLabel = (p) => p.name || liveTitle(p) || (p.program?.agent ? "" : p.terminal ? (p.program?.name ?? "Terminal") : (p.mod ?? p.title));
 
 // What the jobs mod lists, as one status per space and per tab (lib/jobs.js; labels set by zsh/jobs.zsh,
-// herdr-app-run and claude/jobs.mjs).
+// herdr-app-run and claude/jobs-plugin/jobs.mjs).
 const jobStatuses = () => { const list = listJobs(); return { space: jobStatusBy("space", list), tab: jobStatusBy("tab", list) }; };
 
 // One status for a whole space, from its agents (own, tabs', panes') and jobs.

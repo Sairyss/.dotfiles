@@ -2,15 +2,15 @@
 // copy `./shared-jobs.js` (see mods/README.md, "Shared code"). Unlike the other libs it keeps module state (jobSeen,
 // the history's cache and write queue): each mod's copy has its own, and only the sidebar's jobs mod records.
 //
-// Nothing is watched: zsh/jobs.zsh, herdr-app-run's tabs and claude/jobs.mjs publish a job as labels on its
+// Nothing is watched: zsh/jobs.zsh, herdr-app-run's tabs and claude/jobs-plugin/jobs.mjs publish a job as labels on its
 // terminal (`hc label`), and jobs() lists the terminals that carry them:
 //   job (program) · job.cmd · job.start and job.end (epoch seconds) · job.state (working | done | failed)
 //   job.until (epoch seconds when a linger closes the tab)
 //   job.cwd (optional) the folder it started in; without it the terminal's folder now
 //   job.exit (optional) its exit status, once it is over
-//   job.tail (optional) the end of its output, for a job whose terminal does not show it (claude/jobs.mjs); the others
+//   job.tail (optional) the end of its output, for a job whose terminal does not show it (claude/jobs-plugin/jobs.mjs); the others
 //   are read from the terminal (readOutput). An agent job never has its output read from the terminal.
-//   job.src (optional) who ran it: shell (zsh/jobs.zsh), run (herdr-app-run), claude (claude/jobs.mjs). Shown as a
+//   job.src (optional) who ran it: shell (zsh/jobs.zsh), run (herdr-app-run), claude (claude/jobs-plugin/jobs.mjs). Shown as a
 //   tag; SRC is the table (an unknown value shows as it is). One with agent: true is the agent's own command,
 //   listed although its terminal is an agent.
 // A terminal whose program reports a status is an agent and never a job (except those).
@@ -29,6 +29,10 @@ export const SRC = {
   run: { tag: "run", name: "herdr-run", hue: "purple", notify: true, restart: true, history: true, ownsTab: true, wrapper: true },
   claude: { tag: "claude", name: "run by Claude", hue: "amber", agent: true, comm: "claude", history: true },
 };
+// Claude's own commands as jobs (claude/jobs-plugin/jobs.mjs) are off: with false a job labelled job.src=claude is
+// ignored (and no hook sends one, see bin/herdr-app-claude). Set true, and install the hook with
+// HERDR_APP_CLAUDE_JOBS=1 herdr-app-claude install, to bring them back.
+export const CLAUDE_JOBS = false;
 export const RANK = { working: 0, failed: 1, done: 2 };
 
 // Timers move in steps of this many seconds, counted from the job's own start, so they read 5s, 10s, 15s...
@@ -74,6 +78,7 @@ export function listJobs({ all = false } = {}) {
   for (const t of terminals()) {
     const l = t.labels ?? {};
     if (!l.job || t.state !== "live") continue;
+    if (!CLAUDE_JOBS && l["job.src"] === "claude") continue;
     if ((t.reported || t.status) && !SRC[l["job.src"]]?.agent) continue; // an agent (claude, codex, ...) is in the agents panel, not a job
     const start = Number(l["job.start"]) || (jobSeen[t.address] ??= nowSec());
     let end = Number(l["job.end"]) || null;

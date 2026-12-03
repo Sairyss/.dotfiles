@@ -1,4 +1,4 @@
 {
   "name": "herdr-app",
-  "description": "Hooks that feed herdr-app's jobs mod (jobs.mjs) and file-tree mod (mods/file-tree/bridge.mjs)"
+  "description": "Hooks that feed herdr-app's file-tree mod (mods/file-tree/bridge.mjs) and annotate mod (answers.mjs)"
 }

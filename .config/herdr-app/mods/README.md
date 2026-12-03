@@ -672,11 +672,15 @@ terminal (`hc label`: `job`, `job.cmd`, `job.start`, `job.end`, `job.state`,
 - the tabs `herdr-app-run` opens, which also show the time left of a
   `--linger`.
   `HERDR_APP_JOBS_THRESHOLD` applies to them too.
-- `claude/jobs.mjs`, a Claude Code hook for the Bash commands Claude runs
-  (see below).
+- `claude/jobs-plugin/jobs.mjs`, a Claude Code hook for the Bash commands
+  Claude runs. Off by default (see below).
   `HERDR_APP_JOBS_THRESHOLD` applies to it too.
 
-### Tracking Claude's commands
+### Tracking Claude's commands (off)
+
+Disabled: the hook is not installed and `CLAUDE_JOBS` in `lib/jobs.js` is
+`false`, so the mod ignores jobs with `job.src=claude`. To enable it set
+`CLAUDE_JOBS = true` and run `HERDR_APP_CLAUDE_JOBS=1 herdr-app-claude install`.
 
 The hook sets the same labels plus `job.src=claude`, which makes the mod list
 a job of an agent's terminal. How to hook it into Claude Code (the
@@ -731,7 +735,7 @@ echoes the command, without the prompt that follows; a guess, as a prompt of
 several lines leaves its first lines in, and a cleared terminal has no start).
 It is read while the job runs, once when it is over, and again while its card is
 open; only the history keeps a short tail (below). Claude's terminal shows
-Claude, so its hook (`claude/jobs.mjs`) puts the last 1500 characters of the
+Claude, so its hook (`claude/jobs-plugin/jobs.mjs`) puts the last 1500 characters of the
 command's output in `job.tail` (control characters and terminal escapes
 removed). The terminal of an agent job is never read, even when its tail is
 empty.

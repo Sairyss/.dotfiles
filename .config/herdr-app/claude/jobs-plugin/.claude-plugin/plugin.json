@@ -1,0 +1,4 @@
+{
+  "name": "herdr-app-jobs",
+  "description": "Hook that feeds herdr-app's jobs mod with Claude's slow Bash commands (jobs.mjs); optional, off by default"
+}

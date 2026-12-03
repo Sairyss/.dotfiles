@@ -1,5 +1,5 @@
 {
-  "description": "jobs.mjs: Claude's slow Bash commands as jobs; bridge.mjs: file activity for the file-tree mod; answers.mjs: the last answers, their commands and diffs, for the annotate mod",
+  "description": "bridge.mjs: file activity for the file-tree mod; answers.mjs: the last answers, their commands and diffs, for the annotate mod",
   "hooks": {
     "PreToolUse": [
       {
@@ -9,11 +9,6 @@
             "type": "command",
             "timeout": 5,
             "command": "[ -n \"$HC_TERMINAL_ID\" ] && [ -z \"$HERDR_PANE_ID$HERDR_SOCKET_PATH\" ] && node \"${HERDR_APP_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr-app}/mods/file-tree/bridge.mjs\" || true"
-          },
-          {
-            "type": "command",
-            "timeout": 5,
-            "command": "[ -n \"$HC_TERMINAL_ID\" ] && [ -z \"$HERDR_PANE_ID$HERDR_SOCKET_PATH\" ] && node \"${CLAUDE_PLUGIN_ROOT}/jobs.mjs\" pre || true"
           }
         ]
       }
@@ -26,16 +21,6 @@
             "type": "command",
             "timeout": 5,
             "command": "[ -n \"$HC_TERMINAL_ID\" ] && [ -z \"$HERDR_PANE_ID$HERDR_SOCKET_PATH\" ] && node \"${HERDR_APP_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr-app}/mods/file-tree/bridge.mjs\" || true"
-          }
-        ]
-      },
-      {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "timeout": 5,
-            "command": "[ -n \"$HC_TERMINAL_ID\" ] && [ -z \"$HERDR_PANE_ID$HERDR_SOCKET_PATH\" ] && node \"${CLAUDE_PLUGIN_ROOT}/jobs.mjs\" post || true"
           }
         ]
       },
@@ -62,24 +47,7 @@
           {
             "type": "command",
             "timeout": 5,
-            "command": "[ -n \"$HC_TERMINAL_ID\" ] && [ -z \"$HERDR_PANE_ID$HERDR_SOCKET_PATH\" ] && node \"${CLAUDE_PLUGIN_ROOT}/jobs.mjs\" post || true"
-          },
-          {
-            "type": "command",
-            "timeout": 5,
             "command": "[ -n \"$HC_TERMINAL_ID\" ] && [ -z \"$HERDR_PANE_ID$HERDR_SOCKET_PATH\" ] && node \"${CLAUDE_PLUGIN_ROOT}/answers.mjs\" step || true"
-          }
-        ]
-      }
-    ],
-    "PermissionDenied": [
-      {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "timeout": 5,
-            "command": "[ -n \"$HC_TERMINAL_ID\" ] && [ -z \"$HERDR_PANE_ID$HERDR_SOCKET_PATH\" ] && node \"${CLAUDE_PLUGIN_ROOT}/jobs.mjs\" post || true"
           }
         ]
       }
@@ -103,11 +71,6 @@
     "SessionEnd": [
       {
         "hooks": [
-          {
-            "type": "command",
-            "timeout": 5,
-            "command": "[ -n \"$HC_TERMINAL_ID\" ] && [ -z \"$HERDR_PANE_ID$HERDR_SOCKET_PATH\" ] && node \"${CLAUDE_PLUGIN_ROOT}/jobs.mjs\" end || true"
-          },
           {
             "type": "command",
             "timeout": 5,

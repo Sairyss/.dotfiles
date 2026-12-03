@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # Usage: herdr-app-claude install | status
 # Sets up Claude Code for the app on this machine; safe to run again.
-#   install  registers the plugin in claude/ (the hooks for mods/jobs and mods/file-tree) as a local marketplace and
-#            installs it at user scope, and sets ~/.claude/settings.json's statusLine to claude/statusline.sh when no
+#   install  registers the plugin in claude/ (the hooks for mods/file-tree and mods/annotate) as a local marketplace and
+#            installs it at user scope. The jobs hook (claude/jobs-plugin, a plugin of its own) is off: it is only
+#            installed with HERDR_APP_CLAUDE_JOBS=1 (and lib/jobs.js CLAUDE_JOBS = true), otherwise an installed copy
+#            is removed. It also sets ~/.claude/settings.json's statusLine to claude/statusline.sh when no
 #            status line is set yet (one of your own is left alone, and said so)
 #   status   shows what is set up, exit 1 when something is missing (a status line of your own counts as set up)
 # The plugin is registered from the repo's folder, not its stowed copy: stow's links point outside the plugin folder,
-# and Claude refuses such plugin files. The folder is found through the link of claude/jobs.mjs in the app folder.
+# and Claude refuses such plugin files. The folder is found through the link of claude/statusline.sh in the app folder.
 # App folder: $HERDR_APP_HOME, else ${XDG_CONFIG_HOME:-$HOME/.config}/herdr-app. Claude's folder: $CLAUDE_CONFIG_DIR,
 # else ~/.claude. Needs: bash, claude, jq, readlink -f (GNU coreutils, or macOS 12.3+).
 set -euo pipefail
@@ -15,6 +17,8 @@ app=${HERDR_APP_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr-app}
 settings=${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json
 name=herdr-app
 plugin=$name@$name
+jobs_plugin=$name-jobs@$name
+jobs_on=${HERDR_APP_CLAUDE_JOBS:-0}
 # what settings.json's statusLine runs: through the variables, so the same line works on every machine
 statusline='bash "${HERDR_APP_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr-app}/claude/statusline.sh"'
 
@@ -23,8 +27,8 @@ die() { echo "herdr-app-claude: $*" >&2; exit 1; }
 
 command -v claude >/dev/null 2>&1 || die "claude is not installed"
 command -v jq >/dev/null 2>&1 || die "jq is not installed"
-[[ -e $app/claude/jobs.mjs ]] || die "no $app/claude/jobs.mjs: stow the dotfiles first"
-dir=$(dirname -- "$(readlink -f -- "$app/claude/jobs.mjs")")
+[[ -e $app/claude/statusline.sh ]] || die "no $app/claude/statusline.sh: stow the dotfiles first"
+dir=$(dirname -- "$(readlink -f -- "$app/claude/statusline.sh")")
 [[ -f $dir/.claude-plugin/marketplace.json ]] || die "no plugin manifest in $dir"
 
 # claude's commands run from $HOME: in a project folder they could pick up that project's settings
@@ -36,7 +40,7 @@ market_path() {
 }
 # "enabled" when the plugin loads without errors, else what is wrong, empty when it isn't installed
 plugin_state() {
-  in_home claude plugin list --json | jq -r --arg id "$plugin" '.[] | select(.id == $id)
+  in_home claude plugin list --json | jq -r --arg id "${1:-$plugin}" '.[] | select(.id == $id)
     | if (.errors // []) != [] then (.errors | join("; ")) elif .enabled then "enabled" else "disabled" end' ||
     die "claude plugin list failed"
 }
@@ -60,6 +64,18 @@ case ${1:-} in
       "") in_home claude plugin install "$plugin" --scope user ;;
       *) die "plugin $plugin: $state" ;;
     esac
+    # the jobs hook: on only when asked for; otherwise an installed copy goes
+    jstate=$(plugin_state "$jobs_plugin")
+    if [[ $jobs_on == 1 ]]; then
+      case $jstate in
+        enabled) echo "plugin $jobs_plugin: already installed" ;;
+        disabled) in_home claude plugin enable "$jobs_plugin" --scope user ;;
+        "") in_home claude plugin install "$jobs_plugin" --scope user ;;
+        *) die "plugin $jobs_plugin: $jstate" ;;
+      esac
+    elif [[ -n $jstate ]]; then
+      in_home claude plugin uninstall "$jobs_plugin" --scope user
+    fi
     cur=$(current_statusline)
     if [[ -z $cur ]]; then
       mkdir -p -- "$(dirname -- "$settings")"
@@ -83,6 +99,14 @@ case ${1:-} in
     state=$(plugin_state)
     echo "plugin $plugin: ${state:-not installed}"
     [[ $state == enabled ]] || ok=1
+    jstate=$(plugin_state "$jobs_plugin")
+    if [[ $jobs_on == 1 ]]; then
+      echo "plugin $jobs_plugin: ${jstate:-not installed}"
+      [[ $jstate == enabled ]] || ok=1
+    else
+      echo "plugin $jobs_plugin: ${jstate:+installed, but } off (HERDR_APP_CLAUDE_JOBS=1 turns it on)"
+      [[ -z $jstate ]] || ok=1
+    fi
     cur=$(current_statusline)
     if [[ $cur == "$statusline" ]]; then echo "statusLine: claude/statusline.sh"
     elif [[ -n $cur ]]; then echo "statusLine: your own ($cur)"

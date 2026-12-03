@@ -1,0 +1,64 @@
+{
+  "description": "jobs.mjs: Claude's slow Bash commands as jobs for the jobs mod (off by default, see README)",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 5,
+            "command": "[ -n \"$HC_TERMINAL_ID\" ] && [ -z \"$HERDR_PANE_ID$HERDR_SOCKET_PATH\" ] && node \"${CLAUDE_PLUGIN_ROOT}/jobs.mjs\" pre || true"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 5,
+            "command": "[ -n \"$HC_TERMINAL_ID\" ] && [ -z \"$HERDR_PANE_ID$HERDR_SOCKET_PATH\" ] && node \"${CLAUDE_PLUGIN_ROOT}/jobs.mjs\" post || true"
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 5,
+            "command": "[ -n \"$HC_TERMINAL_ID\" ] && [ -z \"$HERDR_PANE_ID$HERDR_SOCKET_PATH\" ] && node \"${CLAUDE_PLUGIN_ROOT}/jobs.mjs\" post || true"
+          }
+        ]
+      }
+    ],
+    "PermissionDenied": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 5,
+            "command": "[ -n \"$HC_TERMINAL_ID\" ] && [ -z \"$HERDR_PANE_ID$HERDR_SOCKET_PATH\" ] && node \"${CLAUDE_PLUGIN_ROOT}/jobs.mjs\" post || true"
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 5,
+            "command": "[ -n \"$HC_TERMINAL_ID\" ] && [ -z \"$HERDR_PANE_ID$HERDR_SOCKET_PATH\" ] && node \"${CLAUDE_PLUGIN_ROOT}/jobs.mjs\" end || true"
+          }
+        ]
+      }
+    ]
+  }
+}

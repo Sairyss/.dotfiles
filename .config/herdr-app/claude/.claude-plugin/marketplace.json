@@ -1,6 +1,9 @@
 {
   "name": "herdr-app",
-  "description": "Claude Code hooks for the herdr desktop app's mods (jobs, file-tree)",
+  "description": "Claude Code hooks for the herdr desktop app's mods (file-tree, annotate; optionally jobs)",
   "owner": { "name": "dotfiles" },
-  "plugins": [{ "name": "herdr-app", "source": "./" }]
+  "plugins": [
+    { "name": "herdr-app", "source": "./" },
+    { "name": "herdr-app-jobs", "source": "./jobs-plugin" }
+  ]
 }
