@@ -265,9 +265,10 @@ query typed meanwhile waits for it, up to a second, then starts anyway. The
 first list is that command with an empty query; the plain `source.command` is
 only for tv. Some channels use it for a ranking their own tool does, e.g.
 files ranked by [fff](https://github.com/dmtrKovalenko/fff) through its C
-library (`~/.config/television/scripts/fff-search`, which needs `libfff_c.so`: set
-`$FFF_LIB`, or it finds the neovim plugin's build or one in
-`~/.local/share/fff`). In plain `tv` such a channel lists the entries in the
+library (`~/.config/television/scripts/fff-search`, which needs `libfff_c.so`:
+set `$FFF_LIB`, or it finds the neovim plugin's build or one in
+`~/.local/share/fff`; `~/.config/television/scripts/fff-install` downloads the
+prebuilt one there, or builds it with `--build`). In plain `tv` such a channel lists the entries in the
 tool's order, but tv's matcher filters and sorts them.
 
 Machines: with a terminal of another machine focused, a channel's commands run
@@ -546,6 +547,38 @@ a file keeps its line without its diff. The hook collects them from
 `PostToolUse` (Bash, Write, Edit, MultiEdit, NotebookEdit) into
 `<terminal>.steps` next to the answers file, and `Stop` moves them into the
 answer.
+
+While Claude works the popup shows the turn live: a card under the answers with
+your prompt, a spinner ("Thinking…", then "Working…" once there are steps; the
+spinner is the app's own, drawn by the GPU, so it costs no redraws) and the
+latest commands and file changes as they arrive. The answer's text only comes
+with `Stop` (there is no hook for text mid-turn, and no transcript is read), and
+then replaces the card. This needs no extra hook data: `UserPromptSubmit` also
+stores `promptAt` in the answers file, and the mod reads the answers file and
+the `.steps` file in one `exec`, so it costs one round trip on a remote machine.
+The mod polls every second while a turn runs and every 4 seconds otherwise (to
+notice the next turn), and skips the read while the app window is hidden. A turn
+that goes quiet for 10 minutes (cut short with Esc, which has no `Stop`) is
+treated as finished. The view keeps your cursor on a poll; it follows the newest
+answer only when the cursor was on it and no comment or handoff box is open. The
+timings are `POLL_LIVE_MS`, `POLL_IDLE_MS` and `LIVE_STALE_MS` in `main.js`.
+
+A box at the bottom is a chat with the agent: `i` (or a click) starts typing,
+A box at the bottom is a chat with the agent: `i` (or a click) starts typing,
+`Enter` (or `ctrl-s`) sends what you typed as a prompt, `Shift-Enter` is a new
+line and `Esc` leaves the box (the text stays; the next `Esc` closes the popup).
+It sends with `hc send`, typed and submitted like the Review panel's "Send", so
+it works for agents on other machines too, and the turn it starts shows as the
+live card (the polls are quick for 15 seconds after a send). An agent that waits
+for an answer (a permission prompt) is not written to. A draft left in its
+prompt makes `hc send` wait; after a minute the mod gives up and says so, and
+your text stays in the box, but the message may still be sent once the draft is
+cleared. Nothing is sent without `Enter`.
+
+Messages Claude Code sends as prompts itself (a finished background task's
+`<task-notification>`, reminders) are not shown as "YOU": the hook skips them,
+leaving the running turn and its steps alone (a turn that such a message starts
+alone has no live card), and the mod hides them in files written before.
 
 The answer is drawn one block at a time (a paragraph, a list, a code fence...,
 the same split as `mods/md-preview`), and the cursor is a block, marked by a bar

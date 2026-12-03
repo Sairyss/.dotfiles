@@ -7,12 +7,13 @@
 // one JSON line each (an append, so tool calls that end at once do not lose each other); the next Stop moves them into
 // the answer, a prompt drops what is left. With `end` (SessionEnd) it deletes the terminal's files, so a later session
 // on the same terminal id does not show these.
-// File: <runtime dir>/herdr-app-answers-<uid>/<terminal>.json = { session, next, prompt?, answers: [{ n, at, text,
-// prompt?, steps? }] }, where a step is { t: "bash", cmd, desc?, ok, bg? } (bg: sent to the background, still running),
+// File: <runtime dir>/herdr-app-answers-<uid>/<terminal>.json = { session, next, prompt?, promptAt?, answers: [{ n, at,
+// text, prompt?, steps? }] }, where a step is { t: "bash", cmd, desc?, ok, bg? } (bg: sent to the background, still running),
 // { t: "edit", path, add, del, diff?, created?, cut? } (also for the files a command changed; diff: the unified hunks,
 // "@@ ... @@" and " ", "-", "+" lines) or { t: "more", count, what? } (steps, or with `what` changed files, not kept).
-// No command output is kept. Answers are oldest first, the last KEEP kept, reset when the session changes. The runtime dir is
-// $XDG_RUNTIME_DIR, else /run/user/<uid>, when that is a folder (both are in RAM), else $TMPDIR or /tmp (which may be a
+// `prompt` + `promptAt` (ms) exist while a turn runs (set by `prompt`, removed by the Stop that ends it); with the
+// <terminal>.steps lines so far they are what the mod draws as the live turn. No command output is kept. Answers are
+// oldest first, the last KEEP kept, reset when the session changes. The runtime dir is $XDG_RUNTIME_DIR, else /run/user/<uid>, when that is a folder (both are in RAM), else $TMPDIR or /tmp (which may be a
 // disk: the file is private, 0600 in a 0700 folder, but holds your prompts, answers, commands and diffs); mods/annotate
 // builds the same path.
 // The text is the hook's `last_assistant_message`, else the last assistant message with text in the transcript.
@@ -126,7 +127,10 @@ function fromTranscript(path) {
 const text = promptMode || endMode || stepMode ? "" : (typeof input.last_assistant_message === "string" && input.last_assistant_message.trim()
   ? input.last_assistant_message
   : input.transcript_path ? fromTranscript(input.transcript_path) : "").trim();
-const promptText = promptMode && typeof input.prompt === "string" ? input.prompt.trim().slice(0, PROMPT_MAX) : "";
+// Claude Code also sends its own messages as prompts (a finished background task's <task-notification>, reminders):
+// they are not what the user typed, so they are not shown as "YOU". (mods/annotate filters the same, for old files.)
+const SYSTEM_PROMPT = /^\s*<(task-notification|system-reminder|local-command-[\w-]+)[\s>]/;
+const promptText = promptMode && typeof input.prompt === "string" && !SYSTEM_PROMPT.test(input.prompt) ? input.prompt.trim().slice(0, PROMPT_MAX) : "";
 const newSteps = stepMode ? stepsOf(input) : [];
 if (stepMode && newSteps.length === 0) process.exit(0);
 
@@ -148,6 +152,8 @@ const drop = (p) => { try { unlinkSync(p); } catch { /* none */ } };
 if (endMode) { drop(path); drop(stepsPath); process.exit(0); }
 // One write for all of a call's steps, so another call's steps can't land between them.
 if (stepMode) { appendFileSync(stepsPath, newSteps.map((x) => `${JSON.stringify(x)}\n`).join(""), { mode: 0o600 }); process.exit(0); }
+// A prompt that is not the user's (see SYSTEM_PROMPT) is no new turn: leave the running turn, and its steps, alone.
+if (promptMode && !promptText) process.exit(0);
 // A prompt starts a turn: steps left over (a turn cut short with no Stop) belong to none.
 if (promptMode) drop(stepsPath);
 const steps = promptMode ? [] : readSteps(stepsPath);
@@ -166,17 +172,18 @@ const save = () => {
 };
 if (promptMode) {
   file.prompt = promptText;
+  file.promptAt = Date.now(); // a turn is running: the mod shows it live (prompt set, no answer yet)
   save();
 } else if (file.answers.at(-1)?.text === text.slice(0, TEXT_MAX)) {
   // The same answer again (a Stop hook let the turn go on, and it wrote no new text): its prompt must not go to the
   // next one, and what it did since belongs to this answer.
   const last = file.answers.at(-1);
   if (steps.length) last.steps = capSteps([...(last.steps ?? []), ...steps]);
-  if (file.prompt || steps.length) { delete file.prompt; save(); }
+  if (file.prompt || steps.length) { delete file.prompt; delete file.promptAt; save(); }
 } else {
   file.answers.push({ n: file.next++, at: Date.now(), text: text.slice(0, TEXT_MAX), ...(file.prompt ? { prompt: file.prompt } : {}),
     ...(steps.length ? { steps } : {}) });
-  delete file.prompt;
+  delete file.prompt; delete file.promptAt;
   file.answers = file.answers.slice(-KEEP);
   save();
 }

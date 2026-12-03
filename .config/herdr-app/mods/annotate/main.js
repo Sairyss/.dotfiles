@@ -5,6 +5,10 @@
 //
 // The hook keeps the last answers of each terminal in one small file; this mod reads it (through `exec`, on the
 // machine the terminal is on, so remote terminals work the same way) and draws it. Nothing else is read.
+// It reads it again by a timer (schedulePoll): every second while a turn is running (the hook's `prompt` is set until
+// the Stop that ends it) and every few seconds otherwise, never while the app window is hidden. The running turn is
+// drawn as a card under the answers (liveCard): the prompt, "working" and the commands and file changes so far (the
+// steps file is read in the same `exec`). The answer text itself comes with the Stop; no transcript is read.
 // File: { session, next, answers: [{ n, at, text, prompt?, steps? }] } (oldest first; `n` counts up for the life of the
 // file). `steps`: the commands Claude ran and the diffs of the files it changed in that turn (the step shapes are at
 // the top of claude/answers.mjs), drawn folded above the answer in two groups, commands and files (stepsRows; edits of
@@ -31,15 +35,15 @@
 //   v V  select blocks (o swaps the ends)   y copy them (the block when none)   Y the whole answer
 //   l / h  into a block with parts (table rows, then cells; list items, then the items nested in one; code lines) / back
 //          out; j k move among the parts (h l between cells)
-//   c  comment under them (again on the same blocks or part: edits that comment)   D  delete all comments on this answer   d  delete the comments on the cursor's block (or the Delete button on a comment)   ctrl-h / ctrl-l  older / newer answer   r  reload   q, Esc  close
+//   c  comment under them (again on the same blocks or part: edits that comment)   D  delete all comments on this answer   d  delete the comments on the cursor's block (or the Delete button on a comment)   ctrl-h / ctrl-l  older / newer answer   r  reload   i  type to the agent (chat box)   q, Esc  close
 //   a s f w e x t u  copy what the blocks under the cursor hold: code (fenced and `inline`), URLs, file paths (in the footer)
 // A comment goes into Review's list (shared "review.items", the item shape is in mods/review/main.js, "State") with
 // an `anchor` that lets this view draw it again: the blocks it covers are tinted and a card sits under them. Once
 // Review has sent the comments to the agent they are no longer shown here.
 
-import { View, div } from "gpui-kit";
+import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, TextView, ScrollHandle } from "gpui-base";
-import { nextCommand, exec, focused, panes, props, closeOverlay, notify, settings, shared, setShared, spaces, agents, run, appHome, writeTextFile } from "herdr";
+import { nextCommand, exec, hc, focused, panes, props, closeOverlay, notify, settings, shared, setShared, spaces, agents, run, appHome, writeTextFile, window as appWindow } from "herdr";
 import { appRun } from "./shared-run.js";
 import { TextEditor, LineEditor, NONE } from "./shared-input.js";
 import { fieldBox, fieldLine, colsFor } from "./shared-textbox.js";
@@ -53,6 +57,9 @@ const CHAT_MAX = 10; // answers the chat view shows
 const PROMPT_MAX = 600; // characters of a prompt the chat view shows
 
 const KEEP = 20; // answers the hook keeps per terminal (claude/answers.mjs)
+// The live turn: the file is read again every POLL_LIVE_MS while Claude works and every POLL_IDLE_MS otherwise (a turn is
+// found within that), and a turn with no change for LIVE_STALE_MS (cut short with Esc: no Stop ever ends it) is idle.
+const POLL_LIVE_MS = 1000, POLL_IDLE_MS = 4000, LIVE_STALE_MS = 10 * 60 * 1000, LIVE_STEPS = 8;
 // Tags a comment may carry: the same as mods/review (its `KINDS`), so Review shows them as its own.
 const KINDS = [
   { id: "bug", label: "Bug", color: "ansi1" },
@@ -74,6 +81,9 @@ async function pasteInto(terminal, text) {
   if (r.code !== 0) throw new Error(r.stderr.trim() || "the agent's prompt did not take the paste");
 }
 
+// The UTF-8 size of a text: the app's runtime has no TextEncoder, and encodeURIComponent throws on a lone surrogate.
+const utf8Length = (text) => { let n = 0; for (const ch of text) { const c = ch.codePointAt(0); n += c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4; } return n; };
+
 // The first line of an answer for a folded header: no Markdown marks in front or around words.
 const firstLine = (text) => (text.split("\n").find((l) => l.trim() !== "") ?? "").replace(/^[\s#>*+-]+/, "").replace(/[*_`]/g, "").trim();
 
@@ -89,17 +99,45 @@ function splitAddress(address) {
   return i < 0 ? [null, address] : [address.slice(0, i), address.slice(i + 1)];
 }
 
-// The terminal's answers, read where the hook wrote them (claude/answers.mjs: the same folder rule). Null: nothing
-// there (no answer yet, or no hook on that machine).
-async function readAnswers(address) {
+// The terminal's answers and the steps of the turn running now, read where the hook wrote them (claude/answers.mjs: the
+// same folder rule) in one `exec`, so a poll costs one round trip on a remote machine too: the answers file (one line),
+// then a "#steps" line, then the steps file (JSON lines; a step never starts with "#"). Empty: nothing there (no
+// answer yet, or no hook on that machine).
+async function readRaw(address) {
   const [machine, id] = splitAddress(address);
-  const script = 'r="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"; [ -d "$r" ] || r="${TMPDIR:-/tmp}"; '
-    + `cat "$r/herdr-app-answers-$(id -u)/${String(id).replace(/[^\w.-]/g, "_")}.json" 2>/dev/null`;
+  const name = String(id).replace(/[^\w.-]/g, "_");
+  const script = 'r="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"; [ -d "$r" ] || r="${TMPDIR:-/tmp}"; d="$r/herdr-app-answers-$(id -u)"; '
+    + `cat "$d/${name}.json" 2>/dev/null || exit 0; echo; echo '#steps'; cat "$d/${name}.steps" 2>/dev/null; true`;
   let r;
   try { r = await exec("sh", ["-c", script], { on: machine }); }
   catch (e) { throw new Error(`could not read the answers on ${machine ?? "this machine"} (${String(e)})`); }
-  if (!r.stdout.trim()) return null;
-  try { return JSON.parse(r.stdout); } catch { return null; }
+  return r.stdout;
+}
+
+// Messages Claude Code sends as prompts itself (a finished background task, reminders) are not the user's: no "YOU" box.
+// The hook (claude/answers.mjs) drops them too; this is for files written before.
+const SYSTEM_PROMPT = /^\s*<(task-notification|system-reminder|local-command-[\w-]+)[\s>]/;
+
+// The file of readRaw's text, with `live` = { steps } when a turn is running (the hook's `prompt` is set until its Stop).
+// Null: no answers file.
+function parseAnswers(raw) {
+  const cut = raw.indexOf("\n#steps\n");
+  const head = cut < 0 ? raw : raw.slice(0, cut);
+  if (!head.trim()) return null;
+  let file;
+  try { file = JSON.parse(head); } catch { return null; }
+  if (!file || typeof file !== "object") return null;
+  if (SYSTEM_PROMPT.test(file.prompt ?? "")) delete file.prompt;
+  for (const a of Array.isArray(file.answers) ? file.answers : []) if (SYSTEM_PROMPT.test(a?.prompt ?? "")) delete a.prompt;
+  if (file.prompt && cut >= 0) {
+    const steps = [];
+    for (const line of raw.slice(cut + 9).split("\n")) {
+      if (!line) continue;
+      try { steps.push(JSON.parse(line)); } catch { /* a line still being written */ }
+    }
+    file.live = { steps };
+  }
+  return file;
 }
 
 // ---- What a block holds that is worth copying: code, URLs and file paths, found with plain patterns ----
@@ -357,7 +395,10 @@ export default class Annotate extends View {
     this.overlay = props()?.overlay;
     this.handle = cx.focus_handle();
     this.address = props()?.terminal ?? null;
-    this.file = null; // what the hook wrote: { answers: [...] }
+    this.file = null; // what the hook wrote: { answers: [...], prompt?, promptAt?, live?: { steps } } (live: a turn is running)
+    this.raw = null; // the text it was parsed from: a poll that reads the same changes nothing
+    this.changedAt = 0; // when a poll last saw the file change (a turn that stays quiet for a while is no longer live)
+    this.liveReveal = false; // scroll the live card into view on the next render
     this.idx = -1; // the shown answer, an index into file.answers
     this.error = null;
     this.text = "";
@@ -366,6 +407,8 @@ export default class Annotate extends View {
     this.numbers = []; this.sub = null; this.cell = null; this.itemsKey = null; // what syncText sets for a non-empty answer
     this.view = "chat"; // "chat" (the last CHAT_MAX answers, stacked) | "single" (one answer, block cursor)
     this.search = null; // the search field being typed in: { ed }
+    this.chat = { ed: new TextEditor({ multiline: true }), on: false, busy: false }; // the box at the bottom (i): what is typed goes to the agent
+    this.sentAt = 0; // when the box last sent something: the next polls are quick, so the new turn shows at once
     this.query = ""; // the applied search: its matches are lit, n / N go to the next / previous one
     this.handoff = null; // the list of agents H asks about: { targets, canStart, sel, busy }
     this.collapsed = new Set(); // chat view: turn keys of the answers folded to a few lines (z)
@@ -404,7 +447,8 @@ export default class Annotate extends View {
   // Esc: leave the search box, the handoff box or the comment box; else clear the search, leave the selection, go a level
   // out of a block; else close the popup.
   back(cx) {
-    if (this.search) this.search = null;
+    if (this.chat.on) this.chat.on = false;
+    else if (this.search) this.search = null;
     else if (this.handoff) this.handoff = null;
     else if (this.comp) this.comp = null;
     else if (!this.frameKey("escape", cx)) return closeOverlay(this.overlay);
@@ -422,14 +466,59 @@ export default class Annotate extends View {
   load(cx) {
     const address = this.address;
     cx.spawn(async (cx) => {
-      try { this.file = await readAnswers(address); this.error = null; }
-      catch (e) { this.file = null; this.error = String(e.message ?? e); }
+      try { this.raw = await readRaw(address); this.file = parseAnswers(this.raw); this.error = null; }
+      catch (e) { this.raw = null; this.file = null; this.error = String(e.message ?? e); }
       const list = this.file?.answers ?? [];
       this.idx = list.length - 1;
       this.chatReveal = true;
       this.syncText();
       cx.notify();
+      if (!this.polling) { this.polling = true; this.schedulePoll(cx); }
     });
+  }
+
+  // The turn Claude is running, or null: { prompt, at, steps }. It ends with the hook's Stop (which removes the prompt)
+  // or, when that never comes, by going quiet for LIVE_STALE_MS.
+  liveTurn() {
+    const f = this.file;
+    if (!f?.prompt || !f.live) return null;
+    if (Date.now() - Math.max(f.promptAt ?? 0, this.changedAt) > LIVE_STALE_MS) return null;
+    return { prompt: f.prompt, at: f.promptAt ?? null, steps: f.live.steps };
+  }
+
+  // Reads the file again by a timer, fast while a turn is live and slowly otherwise, and not at all while the app window
+  // is hidden or the last read is still running; a quiet terminal costs one small `exec` every POLL_IDLE_MS.
+  schedulePoll(cx) {
+    cx.timer.after(this.liveTurn() || Date.now() - this.sentAt < 15000 ? POLL_LIVE_MS : POLL_IDLE_MS, (cx) => {
+      if (this.loading || appWindow()?.visible === false) return this.schedulePoll(cx);
+      this.loading = true;
+      cx.spawn(async (cx) => {
+        try { await this.refresh(cx); } finally { this.loading = false; this.schedulePoll(cx); }
+      });
+    });
+  }
+
+  // One poll. Unlike load() it keeps the cursor: the shown answer stays (by its number), and the view follows only when
+  // it was on the newest answer and nothing is being typed.
+  async refresh(cx) {
+    if (!this.address) return;
+    const wasLive = Boolean(this.liveTurn());
+    let raw;
+    try { raw = await readRaw(this.address); } catch { return; } // keep what is shown; the next tick tries again
+    if (raw === this.raw) { if (wasLive !== Boolean(this.liveTurn())) cx.notify(); return; } // a stale turn ended
+    this.raw = raw;
+    this.changedAt = Date.now();
+    const old = this.file?.answers ?? [], keep = this.current()?.n, session = this.file?.session;
+    const wasLast = this.idx === old.length - 1, idle = !this.comp && !this.handoff;
+    this.file = parseAnswers(raw);
+    this.error = null;
+    const list = this.file?.answers ?? [];
+    if (!this.file || this.file.session !== session) this.idx = list.length - 1;
+    else if (wasLast && idle && list.length > old.length) { this.idx = list.length - 1; this.chatReveal = true; }
+    else { const at = list.findIndex((a) => a.n === keep); this.idx = at >= 0 ? at : Math.min(this.idx, list.length - 1); }
+    this.syncText();
+    if (this.liveTurn() && wasLast) this.liveReveal = true;
+    cx.notify();
   }
 
   // The answers the chat view shows, oldest first, and the index in file.answers of the first one.
@@ -792,6 +881,7 @@ export default class Annotate extends View {
     if (key === "ctrl-t") return this.toggleView(cx);
     if (key === "H") return this.startHandoff(cx);
     if (key === "/") return this.startSearch(cx);
+    if (key === "i") return this.startChat(cx);
     if (key === "S") return this.cycleSteps(cx);
     if ((key === "n" || key === "N") && this.query) return this.findNext(key === "n" ? 1 : -1, cx);
     if (key === "ctrl-n" || key === "ctrl-p") return this.nextComment(key === "ctrl-n" ? 1 : -1, cx);
@@ -868,6 +958,7 @@ export default class Annotate extends View {
   }
 
   onKey(e, cx) {
+    if (this.chat.on) return this.chatKey(e, cx);
     if (this.search) return this.searchKey(e, cx);
     if (this.handoff) return this.handoffKey(e, cx);
     if (this.comp) return this.commentKey(e, cx);
@@ -1002,6 +1093,52 @@ export default class Annotate extends View {
     return root.bg(t.chrome).p(14).child(div().text_color(this.error ? t.blocked : t.dim).child(text));
   }
 
+  // The running turn as one card under the answers: the prompt, a "working" line and the latest commands and file
+  // changes as they arrive (the hook's steps so far; the answer's text only comes with its Stop, which replaces the card
+  // with the answer). Not interactive: the cursor reaches the turn once it is an answer.
+  liveCard(live, t) {
+    const pad = (n) => String(n).padStart(2, "0"), at = live.at ? new Date(live.at) : null;
+    const g = this.stepGroups(live), mono = (el) => el.font_family("monospace").text_size(12);
+    const green = t.ansi2 ?? t.accent, red = t.ansi1 ?? t.blocked, hue = t.working ?? t.accent;
+    const count = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+    const summary = [g.commands.length ? count(g.commands.length, "command") : null, g.files.length ? count(g.files.length, "file") : null]
+      .filter(Boolean).join(" · ");
+    // the newest steps, a command by its first line, a file by its path and size of change; joined edits of one file are one line
+    const recent = live.steps.filter((s) => s.t === "bash" || s.t === "edit").slice(-LIVE_STEPS);
+    return div().id("live").pl(18).pr(22).pt(12).pb(12).border_l(3).border_color(t.accent)
+      .child(div().mb(8).px(10).py(6).rounded(8).bg(t.background).border_1().border_color(t.border)
+        .child(div().text_size(10.5).font_medium().text_color(t.dim).mb(2).child("YOU"))
+        .child(div().text_size(13).text_color(t.muted).child(live.prompt.length > PROMPT_MAX ? `${live.prompt.slice(0, PROMPT_MAX)}…` : live.prompt)))
+      .child(h_flex().gap(6).items_center().min_w(0).mb(4)
+        .child(svg("mods/workspace-chrome/spinner.svg").size(13).flex_none().text_color(hue).spin(900))
+        .child(div().flex_none().text_size(12).font_medium().text_color(hue).child(live.steps.length ? "Working…" : "Thinking…"))
+        .when(Boolean(at), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(`since ${pad(at.getHours())}:${pad(at.getMinutes())}`)))
+        .when(Boolean(summary), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(`· ${summary}`))))
+      .children(recent.map((s, i) => s.t === "bash"
+        ? h_flex().id(`lv${i}`).gap(8).items_center().min_w(0).px(6).py(1)
+          .child(div().flex_none().w(12).text_size(11.5).text_color(s.ok ? green : red).child(s.ok ? "✓" : "✗"))
+          .child(mono(div().flex_1().min_w(0).truncate().text_color(t.muted)).child(String(s.desc || s.cmd).split("\n")[0]))
+        : h_flex().id(`lv${i}`).gap(8).items_center().min_w(0).px(6).py(1)
+          .child(div().flex_none().w(12).text_size(11.5).text_color(green).child("✎"))
+          .child(mono(div().flex_1().min_w(0).truncate().text_color(t.muted)).child(s.path))
+          .child(div().flex_none().text_size(11.5).text_color(green).child(`+${s.add ?? 0}`))
+          .child(div().flex_none().text_size(11.5).text_color(red).child(`−${s.del ?? 0}`))));
+  }
+
+  // No answer yet but a turn is running (the first one of a session): just the card.
+  renderLiveOnly(root, t, live) {
+    return root
+      .child(h_flex().flex_none().h(HEADER_H).px(20).gap(8).items_center().border_b_1().border_color(t.border)
+        .child(div().text_size(16).font_semibold().child("Annotate"))
+        .child(div().flex_1())
+        .child(div().min_w(0).truncate().text_size(12).text_color(t.dim).child("working")))
+      .child(v_flex().id("annotate-body").flex_1().min_h(0).overflow_y_scrollbar().child(this.liveCard(live, t)))
+      .child(this.chatBar(t))
+      .child(h_flex().flex_none().h(34).px(12).gap(2).items_center().border_t_1().border_color(t.border)
+        .child(div().flex_1())
+        .child(this.button("a-close", "Esc", t, () => closeOverlay(this.overlay))));
+  }
+
   // The chat view: the last answers one under the other, newest at the bottom, each with the prompt that led to it. The
   // answer the cursor is in is drawn block by block like the single view (so h / l, selections and comments work the
   // same); the others are plain Markdown, with their comments under them. Click one to move the cursor into it.
@@ -1037,6 +1174,11 @@ export default class Annotate extends View {
       if (!folded) this.answerRows(rows, a, t, on ? null : pick);
       rows.push(div().id(`as${i}`).h(1).bg(t.border));
     });
+    const live = this.liveTurn();
+    if (live) rows.push(this.liveCard(live, t));
+    // new steps arrived while the view followed the newest answer: keep the card in sight (the bottom of the list)
+    if (live && this.liveReveal && !this.chatReveal) this.scroll.scroll_to_item(rows.length - 1);
+    this.liveReveal = false;
     if (this.revealStep || this.revealDiff) this.chatReveal = false; // the cursor is on the steps: they are what to show
     if (this.chatReveal && !this.comp) {
       // true: the answer's title at the top of the view, so the answer itself is in sight. A scroll area only reveals
@@ -1059,7 +1201,7 @@ export default class Annotate extends View {
     this.showStep();
     const items = this.comp || this.stepCur != null || this.collapsed.has(this.turnKey()) ? [] : this.items();
     const notes = this.allCommentsFor(this.current()); // for D
-    const meta = [this.mode === "visual" ? "VISUAL" : null, this.where(), `chat · last ${list.length} answers`].filter(Boolean).join(" · ");
+    const meta = [this.mode === "visual" ? "VISUAL" : null, this.where(), `chat · last ${list.length} answers`, live ? "working" : null].filter(Boolean).join(" · ");
     return root
       .child(h_flex().flex_none().h(HEADER_H).px(20).gap(8).items_center().border_b_1().border_color(t.border)
         .child(div().text_size(16).font_semibold().child("Annotate"))
@@ -1068,6 +1210,7 @@ export default class Annotate extends View {
       .child(v_flex().id("annotate-body").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.scroll).opacity(this.hideBody ? 0 : 1).children(rows))
       .when(Boolean(this.search), (el) => el.child(this.searchBar(t)))
       .when(Boolean(this.handoff), (el) => el.child(this.handoffPanel(t)))
+      .child(this.chatBar(t))
       .child(h_flex().flex_none().h(34).px(12).gap(2).items_center().border_t_1().border_color(t.border)
         .child(this.keyButton("a-copy", "Y", "Copy", t, (cx) => this.copy(this.text, "copied answer", cx)))
         .when(this.stepCur == null, (el) => el.child(this.keyButton("a-comment", "c", "Comment", t, (cx) => this.startComment(cx))))
@@ -1474,7 +1617,7 @@ export default class Annotate extends View {
   }
 
   // A box (search, handoff, comment) has the keyboard: clicks and footer buttons must not move or change what it is about.
-  busyBox() { return Boolean(this.search || this.handoff || this.comp); }
+  busyBox() { return Boolean(this.search || this.handoff || this.comp || this.chat.on); }
 
   // ---- Search (/) and the jump between comments (ctrl-n / ctrl-p) ---------------------------------------------------
   // Both look at the same places: every block of the answers in view (the chat's answers, or the one answer of the single
@@ -1530,7 +1673,7 @@ export default class Annotate extends View {
   }
 
   startSearch(cx) {
-    if (this.search || this.comp || this.handoff) return true;
+    if (this.search || this.comp || this.handoff || this.chat.on) return true;
     this.search = { ed: new LineEditor() };
     this.search.ed.set(this.query);
     cx.notify();
@@ -1566,6 +1709,84 @@ export default class Annotate extends View {
     }
     if (count) return div().id("a-search-count").max_w(220).truncate().px(6).text_size(11.5).font_medium().text_color(t.ansi3).child(count);
     return this.keyButton("a-search", "/", "Search", t, (cx) => this.startSearch(cx));
+  }
+
+  // ---- Chat: a box at the bottom whose text goes to the agent this popup shows --------------------------------------
+  // i (or a click) starts typing, Enter sends it as a prompt (`hc send`, typed and submitted, so it also works for an
+  // agent on another machine), Shift-Enter is a new line, Esc leaves the box (the text stays) and the next Esc closes
+  // the popup. The turn it starts appears as the live card (the polls are quick for a while after a send). An agent that
+  // waits for an answer (a permission prompt) is not written to, and a draft someone left in its prompt makes the send
+  // wait: it gives up after a minute and the text stays here.
+
+  startChat(cx) {
+    if (this.comp || this.handoff || this.search) return true;
+    this.chat.on = true;
+    cx.notify();
+    return true;
+  }
+
+  chatKey(e, cx) {
+    const c = this.chat, k = (e.keystroke ?? e.key ?? "").toLowerCase();
+    c.err = null;
+    try {
+      if (e.key === "escape") c.on = false;
+      else if ((e.key === "enter" && !e.modifiers?.shift) || (e.key === "s" && e.modifiers?.control)) this.sendChat(cx); // Enter, ctrl-Enter, ctrl-s
+      else c.ed.handle(e, k, { paste: () => cx.read_from_clipboard() ?? "" });
+    } catch (err) { // shown, not swallowed: a key that does nothing is the worst way to fail
+      c.err = `Error: ${String(err?.stack ?? err).slice(0, 300)}`;
+      notify({ title: "Annotate chat", body: c.err, level: "error", timeout: 8000 });
+    }
+    cx.notify();
+    cx.stop_propagation();
+  }
+
+  sendChat(cx) {
+    const c = this.chat, text = c.ed.text.trim(), address = this.address;
+    if (c.busy) { c.err = "Still sending the last message… (hc send waits while the agent's prompt holds an unfinished draft)"; return; }
+    if (!text) { c.err = "Nothing to send: the box is empty."; return; }
+    if (!address) { c.err = "No agent is focused."; return; }
+    c.err = null;
+    if (agents().find((a) => a.address === address)?.status === "blocked") {
+      c.err = "The agent is waiting for an answer: nothing was sent.";
+      return notify({ title: "Agent is waiting for you", body: "It needs an answer first. Nothing was sent.", level: "warning", timeout: 5000 });
+    }
+    if (utf8Length(text) > 100000) return notify({ title: "Too long", body: "The message is over 100 KB.", level: "warning", timeout: 4000 });
+    c.busy = true;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const r = await Promise.race([hc(["send", address, text]), new Promise((_, no) => cx.timer.after(60000, () => no(new Error("the agent's prompt has an unfinished draft; it may still be sent once the draft is cleared"))))]);
+        if (r.code !== 0) throw new Error((r.stderr || r.stdout || "").trim() || `hc send exited with ${r.code}`);
+        if (c.ed.text.trim() === text) c.ed.set(""); // not when you went on typing meanwhile
+        this.sentAt = Date.now();
+        const list = this.file?.answers ?? [];
+        if (this.idx === list.length - 1) this.chatReveal = true; // following: the new turn will be at the bottom
+      } catch (err) {
+        c.err = `Not sent: ${String(err.message ?? err).slice(0, 160)}`;
+        notify({ title: "Message not sent", body: `${String(err.message ?? err).slice(0, 200)} Your text is kept.`, level: "error", timeout: 6000 });
+      } finally {
+        c.busy = false;
+        cx.notify();
+      }
+    });
+  }
+
+  // The box under the answers: a one-line prompt until you start typing, then the editor (up to 5 rows).
+  chatBar(t) {
+    const c = this.chat, open = c.on || c.ed.text !== "";
+    return v_flex().flex_none().px(12).py(8).border_t_1().border_color(t.border).bg(t.chrome)
+      .child(div().id("a-chat").w_full().px(10).py(6).rounded(8).bg(t.popover).border_1().border_color(c.on ? t.accent : t.border)
+        .when(!c.on, (el) => el.cursor_pointer().on_click((_e, cx) => this.startChat(cx)))
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_size_change((size, cx) => {
+          const cols = colsFor(size.width / settings().zoom - 22, 13);
+          if (cols !== this.cols) (this.cols = cols), cx.notify();
+        })
+        .child(open
+          ? fieldBox(t, c.ed, { cols: this.cols, size: 13, minRows: 1, maxRows: 5, placeholder: "Message the agent" })
+          : div().text_size(13).text_color(t.dim).child("Message the agent (i)")))
+      .when(c.on || c.busy || c.err, (el) => el.child(div().text_size(11).text_color(c.err && !c.busy ? (t.ansi1 ?? t.blocked) : t.dim).mt(4)
+        .child(c.busy ? "Sending…" : c.err ?? "↵ or ctrl-s send · ⇧↵ new line · esc leave the box")));
   }
 
   // ---- Handoff: H sends what you are looking at to another agent -------------------------------------------------
@@ -1774,14 +1995,14 @@ export default class Annotate extends View {
     if (!this.address) return this.message(root, t, "No agent is focused.");
     if (this.error) return this.message(root, t, this.error);
     if (!this.file) return this.message(root, t, "No answer yet. It appears when Claude finishes a turn, if the hook is installed (claude/answers.mjs).");
-    if (!answer) return this.message(root, t, "No answer yet.");
+    if (!answer) { const live = this.liveTurn(); return live ? this.renderLiveOnly(root, t, live) : this.message(root, t, "No answer yet."); }
 
     if (this.view === "chat") return this.renderChat(root, t, cx);
 
     const total = this.file.answers.length;
     const at = new Date(answer.at), pad = (n) => String(n).padStart(2, "0");
     const when = `${pad(at.getHours())}:${pad(at.getMinutes())}`;
-    const meta = [this.mode === "visual" ? "VISUAL" : null, this.where(), `answer ${this.idx + 1}/${total}`, when].filter(Boolean).join(" · ");
+    const meta = [this.mode === "visual" ? "VISUAL" : null, this.where(), `answer ${this.idx + 1}/${total}`, when, this.liveTurn() ? "working (ctrl-t: chat)" : null].filter(Boolean).join(" · ");
     const items = this.comp || this.stepCur != null ? [] : this.items();
     const notes = this.allCommentsFor(answer); // for D
     const children = [];
@@ -1797,6 +2018,7 @@ export default class Annotate extends View {
       .child(v_flex().id("annotate-body").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.scroll).py(10).children(children))
       .when(Boolean(this.search), (el) => el.child(this.searchBar(t)))
       .when(Boolean(this.handoff), (el) => el.child(this.handoffPanel(t)))
+      .child(this.chatBar(t))
       .child(h_flex().flex_none().h(34).px(12).gap(2).items_center().border_t_1().border_color(t.border)
         .child(this.keyButton("a-copy", "Y", "Copy", t, (cx) => this.copy(this.text, "copied answer", cx)))
         .when(this.stepCur == null, (el) => el.child(this.keyButton("a-comment", "c", "Comment", t, (cx) => this.startComment(cx))))

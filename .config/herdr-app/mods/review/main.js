@@ -73,6 +73,9 @@ const spaceOf = (terminal) => {
 };
 const archiveOf = () => { const sp = curSpace(); return (shared(K.archive) ?? []).filter((b) => isMine(b, sp)); };
 const sentOf = () => { const s = shared(K.sent); return s && isMine(s, curSpace()) ? s : null; };
+// The UTF-8 size of a text: the app's runtime has no TextEncoder, and encodeURIComponent throws on a lone surrogate.
+const utf8Length = (text) => { let n = 0; for (const ch of text) { const c = ch.codePointAt(0); n += c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4; } return n; };
+
 const newId = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 
 // ---- Pure helpers (no host calls) -------------------------------------------------------------------------
@@ -443,9 +446,9 @@ export default class Review extends View {
       const text = buildPrompt(list);
       if (mode === "paste") await this.paste(target.address, text);
       else {
-        if (new TextEncoder().encode(text).length > 100000) throw new Error("the message is over 100 KB: send fewer comments at a time");
+        if (utf8Length(text) > 100000) throw new Error("the message is over 100 KB: send fewer comments at a time");
         // A person's unfinished draft makes `hc send` wait: stop waiting after a while (the draft is left alone).
-        const r = await Promise.race([hc(["send", target.address, text]), new Promise((_, no) => cx.timer.after(60000, () => no(new Error("the agent's prompt has an unfinished draft; clear it or use Paste to chat"))))]);
+        const r = await Promise.race([hc(["send", target.address, text]), new Promise((_, no) => cx.timer.after(60000, () => no(new Error("the agent's prompt has an unfinished draft (the message may still be sent once it is cleared); clear it or use Paste to chat"))))]);
         if (r.code !== 0) throw new Error(r.stderr.trim() || `hc send exited with ${r.code}`);
       }
       setShared(K.archive, [{ id: newId(), at: Date.now(), space: curSpace(), mode, target: target.address, items: list }, ...(shared(K.archive) ?? [])].slice(0, ARCHIVE_KEEP));
