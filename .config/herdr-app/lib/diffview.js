@@ -49,8 +49,13 @@
 //     where line numbers repeat; the range's rows get a faint wash), insert: [{ after: row (-1: top), element }],
 //     onRowClick(row, event, cx), cardExtra(comment) -> element | null (right of the card's title, e.g. a delete
 //     button), fontFamily, fontSize (default: the terminal font of settings), rowHeight, base (the colour under the
-//     rows, default theme.background), scrollX (columns hidden on the left) }. Lines longer than the view are cut, not
-//     wrapped.
+//     rows, default theme.background), scrollX (columns hidden on the left), wrap (default false: long lines are cut;
+//     true: they break every `cols` characters, so a row is ceil(length / cols) lines of rowHeight and its height is
+//     known without drawing it; scrollX is ignored), cols (characters per line when wrapping, default 100: the host
+//     works it out from the width it has), window ([a, b): only these rows are built, the others are one spacer of
+//     their exact height each side, so a long diff costs what is near the cursor, not its length; the cards and
+//     inserted elements of the hidden rows are still built; default all rows) }. Every row, hidden or not, has
+//     rowAt[i]: a hidden one's is its spacer's index. `lines`: the lines all rows take (rows' count when not wrapping).
 //   rowHeightFor(fontSize) -> px
 
 import { div } from "gpui-kit";
@@ -423,6 +428,24 @@ export function pieces(row, runs, skip = 0, max = 1000) {
   return out;
 }
 
+const WRAP_MAX = 4000; // characters of a line kept when wrapping (1000 when cut: pieces' default)
+
+// A row's pieces cut into lines of at most `cols` characters: a hard wrap, so the number of lines, and the row's
+// height, is ceil(length / cols) whatever the text. At least one line.
+function splitLines(ps, cols) {
+  const out = [[]];
+  let used = 0;
+  for (const p of ps) {
+    for (let rest = p.text; rest.length;) {
+      if (used >= cols) { out.push([]); used = 0; }
+      const part = rest.slice(0, cols - used);
+      out[out.length - 1].push(part.length === p.text.length ? p : { ...p, text: part });
+      used += part.length; rest = rest.slice(part.length);
+    }
+  }
+  return out;
+}
+
 const MARK = { add: "+", del: "-", ctx: " " };
 
 export function diffElements(model, opts) {
@@ -430,7 +453,15 @@ export function diffElements(model, opts) {
   const s = settings() ?? {};
   const fontSize = opts.fontSize ?? s.font_size ?? 12, font = opts.fontFamily ?? s.font_family ?? "monospace";
   const H = opts.rowHeight ?? rowHeightFor(fontSize), base = opts.base ?? t.background, ink = t.foreground;
-  const memo = model.legible, colors = opts.colors ?? null, skip = Math.max(0, opts.scrollX ?? 0);
+  const memo = model.legible, colors = opts.colors ?? null, wrap = Boolean(opts.wrap), skip = wrap ? 0 : Math.max(0, opts.scrollX ?? 0);
+  const cols = Math.max(10, Math.floor(opts.cols ?? 100)), win = opts.window ?? null;
+  // lines a row takes: one, unless it wraps (its length is kept on the row: untab is not free)
+  const lineCount = (row) => {
+    if (!wrap || row.kind === "hunk") return 1;
+    row.len ??= Math.min(untab(row.raw).length, WRAP_MAX);
+    return Math.max(1, Math.ceil(row.len / cols));
+  };
+  let hidden = 0; // height of the rows left out since the last element, drawn as one spacer (flush)
   const green = t.ansi2 ?? t.accent, red = t.ansi1 ?? t.accent;
   const rowTint = { add: tint(green, "26"), del: tint(red, "26") }, emphTint = { add: tint(green, "5c"), del: tint(red, "5c") };
   const wash = focused ? tint(ink, "1a") : null, selTint = t.selection ?? t.selected;
@@ -470,9 +501,13 @@ export function diffElements(model, opts) {
 
   const gutterPad = (model.digits + 3) * fontSize * 0.6 + 8;
   const elements = [], rowAt = [], cardAt = {};
+  const flush = () => {
+    if (hidden > 0) elements.push(div().id(`${id}-sp${elements.length}`).w_full().flex_none().h(hidden));
+    hidden = 0;
+  };
   const after = (i) => {
-    for (const c of cardsAfter.get(i) ?? []) { cardAt[c.id] = elements.length; elements.push(card(c)); }
-    for (const el of inserts.get(i) ?? []) elements.push(el);
+    for (const c of cardsAfter.get(i) ?? []) { flush(); cardAt[c.id] = elements.length; elements.push(card(c)); }
+    for (const el of inserts.get(i) ?? []) { flush(); elements.push(el); }
   };
 
   function card(c) {
@@ -488,12 +523,17 @@ export function diffElements(model, opts) {
   }
 
   after(-1);
+  let rowLines = 0; // lines of all rows, hidden ones too (the host turns pixels of scrolling into rows with it)
   model.rows.forEach((row, i) => {
+    rowLines += lineCount(row);
+    if (win && (i < win[0] || i >= win[1])) { rowAt[i] = elements.length; hidden += H * lineCount(row); after(i); return; }
+    flush();
     rowAt[i] = elements.length;
     const line = LINE_KINDS.has(row.kind), sel = i >= sa && i <= sb, cur = focused && i === state.cur;
     const marks = line ? comments.filter((c) => covers(c, row, i)) : [];
     const under = [sel ? selTint : rowTint[row.kind], ...marks.map((c) => tint(c.color ?? t.accent, "14")), cur ? wash : null].filter(Boolean);
-    let el = h_flex().id(`${id}-r${i}`).relative().w_full().h(H).flex_none().overflow_hidden().items_center()
+    // the row is a column of lines (one, unless it wraps), each of them rowHeight high
+    let el = v_flex().id(`${id}-r${i}`).relative().w_full().flex_none().overflow_hidden()
       .font_family(font).text_size(fontSize).whitespace_nowrap()
       .when(Boolean(sel ? selTint : rowTint[row.kind]), (e) => e.bg(sel ? selTint : rowTint[row.kind]));
     // comment washes and the cursor are laid over the row before the text, so the text stays on top and nothing moves
@@ -503,23 +543,32 @@ export function diffElements(model, opts) {
     const dim = readable(t.dim ?? t.muted, under, base, ink, memo);
     if (row.kind === "hunk") {
       const label = row.heading ? `${row.raw.slice(0, row.raw.length - row.heading.length).trim()}  ${row.heading}` : row.raw;
-      el = el.when(i > 0, (e) => e.border_t(1).border_color(t.border))
-        .child(div().flex_none().pl(8).text_color(dim).child(NBSP("⋯".padStart(model.digits + 2))))
-        .child(div().flex_1().min_w(0).truncate().text_color(dim).child(NBSP(label)));
+      // exactly rowHeight with its border inside, as hidden rows are counted
+      el = el.h(H).when(i > 0, (e) => e.border_t(1).border_color(t.border))
+        .child(h_flex().w_full().flex_1().min_h(0).items_center()
+          .child(div().flex_none().pl(8).text_color(dim).child(NBSP("⋯".padStart(model.digits + 2))))
+          .child(div().flex_1().min_w(0).truncate().text_color(dim).child(NBSP(label))));
     } else {
       const n = row.kind === "del" ? row.old : row.new;
       const markColor = row.kind === "add" ? green : row.kind === "del" ? red : dim;
-      el = el.child(div().flex_none().pl(8).text_color(cur ? readable(t.foreground, under, base, ink, memo) : dim)
-        .child(NBSP(n === undefined ? " ".repeat(model.digits) : String(n).padStart(model.digits))))
-        .child(div().flex_none().px(4).text_color(readable(markColor, under, base, ink, memo)).child(NBSP(MARK[row.kind] ?? " ")))
-        .child(h_flex().flex_none().children(pieces(row, colors?.[i], skip).map((p) => {
-          const behind = p.emph && !sel ? [...under, emphTint[row.kind]].filter(Boolean) : under;
-          const fg = row.kind === "meta" ? dim : readable(p.fg ?? t.foreground, behind, base, ink, memo);
-          return div().flex_none().text_color(fg).when(p.emph && !sel && Boolean(emphTint[row.kind]), (e) => e.bg(emphTint[row.kind])).child(NBSP(p.text));
-        })));
+      const numColor = cur ? readable(t.foreground, under, base, ink, memo) : dim, markFg = readable(markColor, under, base, ink, memo);
+      const numText = n === undefined ? " ".repeat(model.digits) : String(n).padStart(model.digits);
+      const parts = wrap ? splitLines(pieces(row, colors?.[i], 0, WRAP_MAX), cols) : [pieces(row, colors?.[i], skip)];
+      parts.forEach((ps, k) => {
+        // a continuation line has the gutter's room, empty
+        el = el.child(h_flex().w_full().h(H).flex_none().items_center()
+          .child(div().flex_none().pl(8).text_color(numColor).child(NBSP(k === 0 ? numText : " ".repeat(model.digits))))
+          .child(div().flex_none().px(4).text_color(markFg).child(NBSP(k === 0 ? MARK[row.kind] ?? " " : " ")))
+          .child(h_flex().flex_none().children(ps.map((p) => {
+            const behind = p.emph && !sel ? [...under, emphTint[row.kind]].filter(Boolean) : under;
+            const fg = row.kind === "meta" ? dim : readable(p.fg ?? t.foreground, behind, base, ink, memo);
+            return div().flex_none().text_color(fg).when(p.emph && !sel && Boolean(emphTint[row.kind]), (e) => e.bg(emphTint[row.kind])).child(NBSP(p.text));
+          }))));
+      });
     }
     elements.push(el);
     after(i);
   });
-  return { elements, rowAt, cardAt };
+  flush();
+  return { elements, rowAt, cardAt, lines: rowLines };
 }

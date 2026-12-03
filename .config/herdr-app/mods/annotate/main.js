@@ -23,6 +23,10 @@
 // first block move to the next / previous answer, gg G go to the first / last answer, z folds one, Z all the others. "single" is one
 // answer.
 //
+// F opens a third view, the git changes of the agent's folder (staged, unstaged and untracked, whoever made them) as
+// the files list of an answer: l / Enter open a file, l again its diff (wrapped, with the diff keys and c to comment
+// for Review), S opens all, r reads git again, F / Esc / ctrl-t go back to the view F came from (toggleGit, gitSteps).
+//
 // / searches the answers in view (n / N next / previous, matches lit), ctrl-n / ctrl-p jump between comments.
 //
 // M (or a click on the model's name in the bottom bar) opens the model switcher; the first message of a new conversation
@@ -55,6 +59,8 @@ import { popupTheme, alpha } from "./shared-theme.js";
 import { parseDiff, syntaxColors, newDiffCursor, clampCursor, moveCursor, diffKey, endVisual, diffElements, rowHeightFor } from "./shared-diffview.js";
 // Must equal overlay.height in mod.json: a popup is as tall as its content, so a percentage height would be 0.
 const POPUP_H = 970;
+const DIFF_WINDOW = 200; // rows built each side of the cursor in a long diff
+const WHEEL_STEP = 60; // rows the wheel may go from the window's centre before it is built again
 const HEADER_H = 50; // the title bar has a fixed height: a longer or shorter meta text must not move the text below
 const REVEAL_MS = 8; // each of the two waits (ms) while the chat view scrolls an answer's title to the top, hidden
 const CHAT_MAX = 10; // answers the chat view shows
@@ -106,6 +112,77 @@ const spaceOf = (terminal) => {
 function splitAddress(address) {
   const i = String(address ?? "").lastIndexOf("/");
   return i < 0 ? [null, address] : [address.slice(0, i), address.slice(i + 1)];
+}
+
+// The git view's changes (F): staged and unstaged edits against HEAD (an empty tree before the first commit) plus the
+// untracked files (at most 200) as new-file diffs, read in the agent's folder. "#nogit" when it is not in a work tree.
+// Needs sh and git on the machine the terminal is on. Output is capped so a huge file cannot stall the popup.
+const GIT_SCRIPT = [
+  // from the repository's top: every command then names paths from there, whichever folder the agent is in
+  'top=$(cd "$1" 2>/dev/null && git rev-parse --show-toplevel 2>/dev/null) && cd "$top" || { echo "#nogit"; exit 0; }',
+  // fixed prefixes: a user's diff.noprefix / diff.mnemonicPrefix would change the paths gitSteps reads
+  'g="git -c core.quotepath=off"; d="--no-color --no-ext-diff --no-renames --src-prefix=a/ --dst-prefix=b/ -U3"',
+  'git rev-parse -q --verify HEAD >/dev/null && b=HEAD || b=$(git hash-object -t tree /dev/null)',
+  // a cap per untracked file (a huge one must not hide the files after it) and one on the whole output
+  '{ $g diff $d "$b"; $g ls-files --others --exclude-standard | head -n 200 | while IFS= read -r f; do $g diff $d --no-index -- /dev/null "$f" | head -c 400000; printf "\\n"; done; } | head -c 4000000',
+  // each file's state, after the diffs: "XY path" entries as `git status` puts them (not cut with the diffs)
+  'printf "\\n#git-status\\n"; git --no-optional-locks -c core.quotepath=off status --porcelain=v1 -z --untracked-files=all --no-renames 2>/dev/null | tr "\\\\0" "\\\\n"',
+  "exit 0",
+].join("\n");
+
+// git status's two letters as fff's word (television/scripts/file-rows: the same table), which colours a file in the list.
+function statusWord(xy) {
+  const x = xy[0], y = xy[1];
+  if (xy === "??") return "untracked";
+  if (/^(DD|AU|UD|UA|DU|AA|UU)$/.test(xy)) return "conflict";
+  if (y === "M" || y === "T") return "modified";
+  if (y === "D") return "deleted";
+  if (x === "A") return "staged_new";
+  if (x === "D") return "staged_deleted";
+  if (x === "R" || x === "C") return "renamed";
+  if (x === "M" || x === "T") return "staged";
+  return "";
+}
+// A fingerprint of a file's diff text. A comment on the git view's changes keeps it: the working tree moves on (an edit,
+// a commit, r), and a comment whose file's diff is no longer the same is not drawn on rows that are other lines now.
+function diffSig(text) {
+  let h = 0;
+  for (let i = 0; i < text.length; i++) h = (h * 31 + text.charCodeAt(i)) | 0;
+  return `${text.length}:${h}`;
+}
+// The hue of a status word, as the tv channels name them (green: staged, red: deleted, purple: renamed, cyan: untracked,
+// amber: modified and the rest); null: no status (a file an answer changed).
+function statusHue(word, t) {
+  if (!word) return null;
+  if (word.startsWith("staged")) return t.ansi2 ?? t.accent;
+  if (word === "deleted") return t.ansi1 ?? t.accent;
+  if (word === "renamed") return t.ansi5 ?? t.accent;
+  if (word === "untracked") return t.ansi6 ?? t.accent;
+  return t.ansi3 ?? t.accent;
+}
+const GIT_DIFF_MAX = 200000; // characters of one file's diff kept; the rest is cut, as the hook does with its own cap
+
+// `git diff` output as the edit steps of an answer (claude/answers.mjs shape): one per file, its hunks without git's
+// headers; `created` for new files (untracked ones too). Binary files come with no hunks ("no diff").
+function gitSteps(all) {
+  const steps = [], cut = all.lastIndexOf("\n#git-status\n"), out = cut < 0 ? all : all.slice(0, cut);
+  const status = new Map(); // path -> status word
+  for (const l of cut < 0 ? [] : all.slice(cut + 13).split("\n")) if (l.length > 3) status.set(l.slice(3), statusWord(l.slice(0, 2)));
+  for (const sec of out.split(/^diff --git /m).slice(1)) {
+    const lines = sec.split("\n"), at = lines.findIndex((l) => l.startsWith("@@")), head = at < 0 ? lines : lines.slice(0, at);
+    const side = (p) => head.find((l) => l.startsWith(p) && !l.endsWith("/dev/null"))?.slice(4).replace(/\t$/, "").replace(/^[ab]\//, ""); // git ends a path with spaces in it with a tab
+    const path = side("+++ ") ?? side("--- ") ?? /^a\/(.+) b\//.exec(lines[0])?.[1];
+    if (!path) continue;
+    const body = at < 0 ? [] : lines.slice(at);
+    while (body.length && body[body.length - 1] === "") body.pop();
+    const step = { t: "edit", path, add: 0, del: 0, created: head.some((l) => l.startsWith("new file mode")), status: status.get(path) || undefined };
+    for (const l of body) { if (l[0] === "+") step.add++; else if (l[0] === "-") step.del++; }
+    let diff = body.join("\n");
+    if (diff.length > GIT_DIFF_MAX) { diff = diff.slice(0, Math.max(0, diff.lastIndexOf("\n", GIT_DIFF_MAX))); step.cut = true; }
+    if (diff) step.diff = diff;
+    steps.push(step);
+  }
+  return steps;
 }
 
 // The terminal's answers and the steps of the turn running now, read where the hook wrote them (claude/answers.mjs: the
@@ -453,7 +530,10 @@ export default class Annotate extends View {
     this.blocks = []; // the answer cut into blocks (see splitBlocks); the cursor is a block
     this.lines = [];
     this.numbers = []; this.sub = null; this.cell = null; this.itemsKey = null; // what syncText sets for a non-empty answer
-    this.view = "chat"; // "chat" (the last CHAT_MAX answers, stacked) | "single" (one answer, block cursor)
+    this.view = "chat"; // "chat" (the last CHAT_MAX answers, stacked) | "single" (one answer, block cursor) | "git" (F)
+    this.prevView = "chat"; // the view F goes back to
+    this.git = null; // the git view's changes: { answer (a steps-only answer, see gitSteps), loading, error, at }
+    this.wheelRef = null; this.wheelRows = 0; this.diffLines = 0; this.widthAsked = false; // see onWheel, diffCols
     this.search = null; // the search field being typed in: { ed }
     this.chat = { ed: new TextEditor({ multiline: true }), on: false, busy: false, sel: 0 }; // the box at the bottom (i): what is typed goes to the agent
     this.freshAnswers = new Set(); // turn keys of the answers that came in live: their blocks fade in one after another
@@ -525,6 +605,8 @@ export default class Annotate extends View {
     this.file = null; this.raw = null; this.error = null; this.idx = -1; this.text = ""; this.textIdx = null;
     this.subs = new Map(); this.subsSeen = false; this.changedAt = 0; this.seenSteps = 0; this.toEnd = false; this.liveReveal = false;
     this.stepCur = null; this.diffIn = false; this.query = ""; this.pendingMsg = null; this.pendingEnd = false;
+    if (this.view === "git") this.view = this.prevView; // another agent has another working tree
+    this.git = null;
     this.switching = true; // blank until the new agent's file is read (no "No answer yet" flash), and nothing fades in
     this.known.clear(); this.freshAnswers.clear(); this.fadeOn = false; // load() turns it on again once it has drawn
     this.syncText();
@@ -807,6 +889,7 @@ export default class Annotate extends View {
   // ctrl-t: between the chat view and the one-answer view, on the same answer.
   toggleView(cx) {
     if (this.busyBox()) return true;
+    if (this.view === "git") return this.toggleGit(cx); // back to the view F came from
     if (this.view === "chat") this.view = "single";
     else {
       this.view = "chat";
@@ -815,6 +898,98 @@ export default class Annotate extends View {
     }
     cx.notify();
     return true;
+  }
+
+  // ---- F: the git view ---------------------------------------------------------------------------------------------
+  // The working tree's uncommitted changes (staged, unstaged and untracked files) of the agent's folder, whoever made
+  // them: Claude's tools, a command, you. They are drawn by the code of an answer's files (stepsRows: a file list, each
+  // file's diff with wrapping, line cursor and comments for Review), on a steps-only answer (`git: true`) that stands
+  // in for the answer while the view is on (current). Read again on entering and with r; nothing polls it.
+
+  // F: in, or back to the view it came from.
+  toggleGit(cx) {
+    if (this.busyBox()) return true;
+    if (this.view === "git") {
+      this.view = this.prevView; this.diffIn = false; this.stepCur = null;
+      this.syncText(); // the answers may have changed meanwhile
+      this.chatReveal = true;
+      cx.notify();
+      return true;
+    }
+    this.prevView = this.view; this.view = "git";
+    this.diffIn = false;
+    this.stepsOpen.add("git:F");
+    this.stepCur = this.git?.answer?.steps?.length ? "F" : null; // a reload below moves it to the first file
+    this.loadGit(cx);
+    cx.notify();
+    return true;
+  }
+
+  // Runs git where the agent's terminal is (on its machine too) and replaces the changes when it answers.
+  loadGit(cx) {
+    const address = this.address;
+    if (!address) return;
+    const g = this.git ??= { answer: null, loading: false, error: null, at: 0 };
+    if (g.loading) return;
+    g.loading = true; g.error = null;
+    const cwd = terminals().find((k) => k.address === address)?.cwd ?? "";
+    const [machine] = splitAddress(address);
+    cx.spawn(async (cx) => {
+      try {
+        const r = await exec("sh", ["-c", GIT_SCRIPT, "sh", cwd], { on: machine, timeout: 20000 });
+        if (this.address !== address || this.git !== g) return; // another agent was picked meanwhile
+        if (r.stdout.startsWith("#nogit")) { g.answer = null; g.error = "Not a git folder"; }
+        else {
+          const steps = gitSteps(r.stdout);
+          g.answer = { git: true, n: "git", at: Date.now(), text: "", steps };
+          if (this.view === "git" && this.stepCur == null && steps.length) this.stepCur = "F";
+        }
+        g.at = Date.now();
+      } catch (e) {
+        if (this.git === g) g.error = `could not read the changes (${String(e).slice(0, 120)})`;
+      }
+      if (this.git === g) { g.loading = false; this.revealStep = true; cx.notify(); }
+    });
+  }
+
+  // Keys of the git view (frameKey sends them here): the diff's own keys inside a file, j k l h y S on the list, r reads
+  // again, q closes the popup, Esc or ctrl-t leave the view (F too, before this). Everything else does nothing.
+  gitKeyed(key, cx) {
+    if (this.diffIn) { this.diffKeyed(key, cx); return true; }
+    if (key === "q") { closeOverlay(this.overlay); return true; }
+    if (key === "r") { this.loadGit(cx); cx.notify(); return true; }
+    if (key === "escape" || key === "ctrl-t") return this.toggleGit(cx);
+    if (key === "S") return this.cycleSteps(cx);
+    if (this.stepCur == null) { if (this.stepStops().length) this.focusSteps("F", cx); return true; }
+    if (["j", "k", "l", "h", "up", "down", "left", "right", "y", "enter", "\r", "\n", " ", "space"].includes(key)) this.stepsKey(key, cx);
+    return true;
+  }
+
+  renderGit(root, t) {
+    const g = this.git, answer = this.current(), files = answer ? this.stepGroups(answer).files : [];
+    const add = files.reduce((x, f) => x + f.add, 0), del = files.reduce((x, f) => x + f.del, 0);
+    const meta = [this.agentName(), g?.loading ? "reading…" : null, answer ? `${files.length} file${files.length === 1 ? "" : "s"} +${add} −${del}` : null,
+      files.length && this.stepCur ? this.stepWhere() : null].filter(Boolean).join(" · ");
+    const children = [];
+    if (answer && files.length) { this.stepsRows(children, answer, this.idx, t, "git"); this.showStep(); }
+    else {
+      const text = g?.error ?? (g?.loading || !answer ? "Reading the changes…" : "No uncommitted changes.");
+      children.push(div().px(20).py(14).text_color(g?.error ? t.blocked : t.dim).child(text));
+    }
+    return root
+      .child(h_flex().flex_none().h(HEADER_H).px(20).gap(8).items_center().border_b_1().border_color(t.border)
+        .child(div().text_size(16).font_semibold().child("Changes"))
+        .child(div().flex_1())
+        .child(div().min_w(0).truncate().text_size(12).text_color(t.dim).child(meta)))
+      .child(v_flex().id("annotate-body").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.scroll).py(10).children(children))
+      .child(h_flex().flex_none().h(34).px(12).gap(2).items_center().border_t_1().border_color(t.border)
+        .when(this.reviewCount() > 0, (el) => el
+          .child(this.keyButton("g-review", "P", `Paste comments (${this.reviewCount()})`, t, (cx) => this.deliverReview("paste", cx)))
+          .child(this.keyButton("g-review-send", "E", "Send", t, (cx) => this.deliverReview("send", cx))))
+        .child(div().flex_1())
+        .child(this.keyButton("g-reload", "r", "Reload", t, (cx) => { this.loadGit(cx); cx.notify(); }))
+        .child(this.keyButton("g-back", "F", "Answers", t, (cx) => this.toggleGit(cx)))
+        .child(this.button("g-close", "Esc", t, () => closeOverlay(this.overlay))));
   }
 
   // Chat view only, before the usual keys: the cursor walks from one answer to the next (j past the last block, k
@@ -857,13 +1032,15 @@ export default class Annotate extends View {
     return undefined;
   }
 
-  current() { return this.file?.answers?.[this.idx] ?? null; }
+  // In the git view the "answer" is the working tree's changes (a steps-only answer), so the steps and diff code serves it.
+  current() { return this.view === "git" ? this.git?.answer ?? null : this.file?.answers?.[this.idx] ?? null; }
 
   // Names the answer a comment belongs to: the hook's numbers restart in a new session, so the session is part of it.
   turnKey() { return this.turnKeyOf(this.current()); }
-  turnKeyOf(answer) { return answer?.n == null ? null : `${this.file?.session ?? ""}:${answer.n}`; }
+  turnKeyOf(answer) { return answer?.git ? "git" : answer?.n == null ? null : `${this.file?.session ?? ""}:${answer.n}`; }
 
   syncText() {
+    if (this.view === "git") return; // the answer under the git view is kept as it was; toggleGit leaves it as it was
     const text = this.current()?.text ?? "";
     if (text === this.text && this.idx === this.textIdx) return; // the same text under another index is another answer
     this.textIdx = this.idx;
@@ -942,6 +1119,7 @@ export default class Annotate extends View {
 
   // How many blocks of the current answer are drawn: all, none for an answer folded into its header (chat view).
   visibleBlocks() {
+    if (this.view === "git") return 0; // changes only: no blocks to go on to
     return this.view === "chat" && this.collapsed.has(this.turnKey()) ? 0 : this.blocks.length;
   }
 
@@ -1169,6 +1347,9 @@ export default class Annotate extends View {
 
   // Returns true when the key was ours.
   frameKey(key, cx) {
+    this.wheelRef = null; this.wheelRows = 0; // the window goes back to the cursor, which a key reveals
+    if (key === "F") return this.toggleGit(cx);
+    if (this.view === "git" && !["P", "E", "ctrl-t"].includes(key)) return this.gitKeyed(key, cx);
     if (key === "ctrl-t") return this.toggleView(cx);
     if (key === "H") return this.startHandoff(cx);
     if (key === "/") return this.startSearch(cx);
@@ -1616,6 +1797,7 @@ export default class Annotate extends View {
         .child(this.keyButton("a-fold", "z", "Fold", t, (cx) => this.toggleFold(this.idx, cx)))
         .child(this.keyButton("a-fold-rest", "Z", "Fold rest", t, (cx) => this.foldOthers(cx)))
         .when(Boolean(this.current()?.steps?.length), (el) => el.child(this.keyButton("a-steps", "S", "Steps", t, (cx) => this.cycleSteps(cx))))
+        .child(this.keyButton("a-git", "F", "Changes", t, (cx) => this.toggleGit(cx)))
         .child(this.keyButton("a-handoff", "H", "Hand off", t, (cx) => this.startHandoff(cx)))
         .when(this.reviewCount() > 0, (el) => el
           .child(this.keyButton("a-review", "P", `Paste comments (${this.reviewCount()})`, t, (cx) => this.deliverReview("paste", cx)))
@@ -1650,7 +1832,7 @@ export default class Annotate extends View {
       else if (s.t === "more") { if (s.what) g.moreFiles += s.count ?? 0; else g.more += s.count ?? 0; }
       else if (s.t === "edit") {
         let f = files.get(s.path);
-        if (!f) files.set(s.path, f = { path: s.path, diffs: [], add: 0, del: 0, created: Boolean(s.created), cut: false });
+        if (!f) files.set(s.path, f = { path: s.path, diffs: [], add: 0, del: 0, created: Boolean(s.created), cut: false, status: s.status });
         if (s.diff) f.diffs.push(s.diff);
         f.add += s.add ?? 0; f.del += s.del ?? 0; f.cut ||= Boolean(s.cut);
       }
@@ -1822,7 +2004,7 @@ export default class Annotate extends View {
     }
     const add = g.files.reduce((x, f) => x + f.add, 0), del = g.files.reduce((x, f) => x + f.del, 0);
     // comments on a file's diff, counted on its folded row and on the folded files line, as a folded answer counts its own
-    const noted = new Map(g.files.map((f) => [f.path, this.diffComments(answer, f.path, t).length]));
+    const noted = new Map(g.files.map((f) => [f.path, this.diffComments(answer, f.path, t, f.diffs.join("\n")).length]));
     const notedAll = [...noted.values()].reduce((x, y) => x + y, 0);
     const badge = (count) => div().flex_none().h(18).px(7).flex().items_center().rounded(9).bg(t[SCOPE.part] + "26")
       .text_size(10.5).font_semibold().text_color(t[SCOPE.part]).child(String(count));
@@ -1831,13 +2013,18 @@ export default class Annotate extends View {
       !filesOpen && notedAll > 0 && badge(notedAll)].filter(Boolean))) {
       g.files.forEach((f, j) => {
         const stop = `F${j}`, on = this.stepOpen.has(`${turn}:${stop}`);
+        // a file of the git view is coloured by its state (fff's way: staged green, deleted red, renamed purple, untracked
+        // cyan, modified amber), with the state's word after the name; the counts follow the name, the buttons are at the right
+        const hue = statusHue(f.status, t);
         children.push(row(`${id}-${stop}`, stop).child(line(`${id}-${stop}h`, stop).ml(16).when(on, (el) => el.bg(t.background))
-          .child(div().flex_none().w(10).text_color(t.dim).child(on ? "▾" : f.created ? "+" : "~"))
-          .child(mono(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(f.path)))
-          .when(f.created, (el) => el.child(small(t.dim, "new")))
+          .child(div().flex_none().w(10).text_color(hue ?? t.dim).child(on ? "▾" : f.created ? "+" : "~"))
+          .child(mono(div().min_w(0).truncate().text_color(hue ?? t.foreground).child(f.path)))
+          .when(Boolean(hue), (el) => el.child(small(hue, f.status.replace("_", " "))))
+          .when(!hue && f.created, (el) => el.child(small(t.dim, "new")))
           .when(f.add > 0, (el) => el.child(small(green, `+${f.add}`)))
           .when(f.del > 0, (el) => el.child(small(red, `−${f.del}`)))
           .when(!on && noted.get(f.path) > 0, (el) => el.child(badge(noted.get(f.path))))
+          .child(div().flex_1())
           .when(on, (el) => el.child(copyButton(`${id}-${stop}c`, f.diffs.join("\n"), "diff")))));
         if (on) this.fileDiffRows(children, answer, n, f, stop, `${id}-${stop}`, t);
       });
@@ -1904,6 +2091,7 @@ export default class Annotate extends View {
   // A click on a diff row (answer n, file stop): the cursor goes into that diff, on that row; shift extends a selection.
   clickDiffRow(n, stop, row, e, cx) {
     if (this.busyBox()) return;
+    this.wheelRef = null; this.wheelRows = 0; // the cursor is where it was clicked, and so is the window
     if (n !== this.idx) { this.idx = n; this.syncText(); }
     const f = this.stepGroups(this.current()).files[+stop.slice(1)];
     if (!f) return;
@@ -1921,7 +2109,8 @@ export default class Annotate extends View {
     if (this.busyBox()) return;
     // the same lines: the same side and numbers, and the same diff rows (a line number repeats when a file was edited
     // more than once in the turn); comments made before `rows` was kept match on the numbers only
-    const same = (a) => a.file === f.path && a.side === range.side && a.start === range.start && a.end === range.end
+    const sig = diffSig(f.diffs.join("\n"));
+    const same = (a) => a.file === f.path && (!a.sig || a.sig === sig) && a.side === range.side && a.start === range.start && a.end === range.end
       && (!a.rows || (a.rows[0] === range.rows[0] && a.rows[1] === range.rows[1]));
     this.openComposer({ diff: { stop: this.stepCur, path: f.path, ...range }, pick: { text: range.snippet }, from: -1, to: -1, kind: null }, this.existing(same));
     cx.notify();
@@ -1930,6 +2119,7 @@ export default class Annotate extends View {
   // Review's item for a comment on diff lines: the lines (with their markers) as its text, and a reference
   // "@path#L10-12" (on the old side: "(removed lines)" after it) for the agent. `anchor.file` finds it again here.
   saveDiffComment(comment, kind, pane) {
+    const cd0 = this.cursorDiff(), sig = this.current()?.git && cd0 ? diffSig(cd0.f.diffs.join("\n")) : undefined; // see diffSig
     const d = this.comp.diff, lines = d.start === d.end ? `${d.start}` : `${d.start}-${d.end}`;
     const ext = d.path.includes(".") ? d.path.split(".").pop().toLowerCase() : "txt";
     if (!this.updateComment(comment, kind)) setShared("review.sent", null), setShared("review.items", [...(shared("review.items") ?? []), {
@@ -1940,7 +2130,7 @@ export default class Annotate extends View {
       // rows: the diff rows it is on (line numbers repeat when one file was edited more than once in the turn); oldStart /
       // newStart: the first line of each side, for a hunk header over the lines (mods/review cardDiff)
       anchor: { terminal: this.address, turn: this.turnKey(), file: d.path, side: d.side, start: d.start, end: d.end,
-        rows: d.rows, oldStart: d.oldStart, newStart: d.newStart },
+        rows: d.rows, oldStart: d.oldStart, newStart: d.newStart, sig },
     }]);
     const cd = this.cursorDiff();
     if (cd) endVisual(cd.d.state);
@@ -1950,8 +2140,9 @@ export default class Annotate extends View {
   // d in a diff: the comments on the cursor's line (or the selected lines) of this file, on the side each was made on.
   deleteDiffComments(cd, cx) {
     const { model, state } = cd.d, [a, b] = state.visual ? [Math.min(state.anchor, state.cur), Math.max(state.anchor, state.cur)] : [state.cur, state.cur];
-    const rows = model.rows.slice(a, b + 1), turn = this.turnKey();
+    const rows = model.rows.slice(a, b + 1), turn = this.turnKey(), sig = diffSig(cd.f.diffs.join("\n"));
     const hits = (shared("review.items") ?? []).filter((i) => i.anchor?.terminal === this.address && i.anchor.turn === turn && i.anchor.file === cd.f.path
+      && (!i.anchor.sig || i.anchor.sig === sig)
       && (i.anchor.rows ? i.anchor.rows[0] <= b && i.anchor.rows[1] >= a
         : rows.some((r) => { const x = i.anchor.side === "old" ? r.old : r.new; return x !== undefined && x >= i.anchor.start && x <= i.anchor.end; })));
     if (hits.length === 0) return true;
@@ -1962,10 +2153,11 @@ export default class Annotate extends View {
   }
 
   // The comments Review still holds on a file of an answer, as lib/diffview.js draws them.
-  diffComments(answer, path, t) {
-    const turn = this.turnKeyOf(answer);
+  // `text`: the file's diff, to tell the git view's comments made on another state of it (diffSig) from these.
+  diffComments(answer, path, t, text) {
+    const turn = this.turnKeyOf(answer), sig = text == null ? null : diffSig(text);
     return (shared("review.items") ?? []).filter((i) => i.anchor?.terminal === this.address && i.anchor.turn === turn && i.anchor.file === path
-      && i.id !== this.comp?.edit) // the comment being edited is drawn as the box
+      && (!i.anchor.sig || i.anchor.sig === sig) && i.id !== this.comp?.edit) // the comment being edited is drawn as the box
       .map((i) => ({ id: i.id, side: i.anchor.side, start: i.anchor.start, end: i.anchor.end, rows: i.anchor.rows, text: i.comment,
         kind: KINDS.find((k) => k.id === i.kind)?.label, color: t[KINDS.find((k) => k.id === i.kind)?.color] ?? t[SCOPE.part] }));
   }
@@ -1983,9 +2175,19 @@ export default class Annotate extends View {
     const d = this.diffOf(answer, f, stop), active = n === this.idx && this.stepCur === stop;
     const colors = syntaxColors(d.model, { path: f.path, theme: t, cache: this.diffColors, base: t.popover, done: () => this.wake?.() });
     const comp = this.comp?.diff && active && this.comp.diff.stop === stop ? this.comp : null;
-    const { elements, rowAt } = diffElements(d.model, {
-      theme: t, id: `${id}-dv`, state: d.state, focused: active && this.diffIn, colors: colors ?? null, base: t.popover,
-      comments: this.diffComments(answer, f.path, t),
+    // A long diff is built only around the cursor (diffElements `window`; spacers stand for the rest), so a key press costs
+    // what is near it, not the file's length. The window follows the mouse wheel too (onWheel). Other open files show their
+    // first rows only.
+    const total = d.model.rows.length, half = DIFF_WINDOW;
+    let win = null;
+    if (total > 2 * half + 100) {
+      const centre = active ? Math.max(0, Math.min(total - 1, d.state.cur + this.wheelRows)) : half;
+      win = [Math.max(0, centre - half), centre + half];
+    }
+    const { elements, rowAt, lines } = diffElements(d.model, {
+      theme: t, id: `${id}-dv`, state: d.state, focused: active && this.diffIn, wrap: true, cols: this.diffCols(d.model), window: win,
+      colors: colors ?? null, base: t.popover,
+      comments: this.diffComments(answer, f.path, t, f.diffs.join("\n")),
       insert: comp ? [{ after: comp.diff.after, element: this.composer(t, 0) }] : [],
       onRowClick: (i, e, cx) => this.clickDiffRow(n, stop, i, e, cx),
       cardExtra: (c) => div().id(`${id}-x-${c.id}`).flex_none().px(6).rounded(5).text_size(11).text_color(t.dim).cursor_pointer()
@@ -1994,6 +2196,7 @@ export default class Annotate extends View {
         .on_click((_e, cx) => this.removeComment(c.id, cx))
         .child("Delete"),
     });
+    if (active && win) this.diffLines = lines / Math.max(1, total); // lines per row, for the wheel (0: nothing windowed)
     const base = children.length;
     for (const el of elements) children.push(pad(el));
     if (f.cut) children.push(pad(div().px(6).py(2).text_size(11.5).text_color(t.dim).child("… cut (the rest of the diff is not kept)")));
@@ -2006,6 +2209,30 @@ export default class Annotate extends View {
         this.scroll.scroll_to_item(base + Math.max(0, at - 1));
       }
     }
+  }
+
+  // How many characters of code fit on a diff line: the room the scroll area has, less what is around the text (the
+  // steps' padding and bar, the diff's indent, the scrollbar and the line numbers), in the terminal font's cells (0.6 of
+  // its size, one less to be safe). The width is only known after the first layout: until then 100, and one more
+  // redraw asks again.
+  diffCols(model) {
+    let vw = 0;
+    try { vw = this.scroll.viewport_size().width; } catch { /* not laid out yet */ }
+    if (!(vw > 0)) { if (!this.widthAsked) { this.widthAsked = true; this.wake?.(); } return undefined; }
+    const fs = settings()?.font_size ?? 12, cell = fs * 0.6;
+    const around = 21 + 22 + 34 + 4 + 12 + 16 + (model.digits + 1) * cell;
+    return Math.max(20, Math.floor((vw - around) / cell) - 1);
+  }
+
+  // The mouse wheel over an open long diff: scrolling itself is the area's, nothing is drawn again for it, but the rows
+  // built are the ones around the cursor, so once the view has gone far enough from them (WHEEL_STEP rows) the window
+  // moves to where it is. How far it went comes from the scroll offset since the first wheel event after a key.
+  onWheel(_e, cx) {
+    if (!this.diffLines || this.busyBox()) return;
+    const lineH = rowHeightFor(settings()?.font_size ?? 12), y = this.scroll.offset().y;
+    if (this.wheelRef == null) { this.wheelRef = y; return; }
+    const rows = Math.round((y - this.wheelRef) / (lineH * this.diffLines));
+    if (Math.abs(rows - this.wheelRows) >= WHEEL_STEP) { this.wheelRows = rows; cx.notify(); }
   }
 
   // After the rows are built: bring the step the cursor is on into view (S, j / k on the steps).
@@ -2736,10 +2963,13 @@ export default class Annotate extends View {
     const root = v_flex().id("annotate").track_focus(this.handle)
       .on_key_down((e, cx) => this.onKey(e, cx))
       .on_mouse_down("left", () => this.handle.focus())
+      .on_scroll_wheel((e, cx) => this.onWheel(e, cx))
       .relative().w_full().h(POPUP_H).min_h(0).text_size(13).text_color(t.foreground).bg(t.popover).rounded(10).overflow_hidden();
     const answer = this.current();
+    this.diffLines = 0; // set again by a long diff of the cursor's file (fileDiffRows)
     if (!this.address) return this.message(root, t, "No agent is focused.");
     if (this.switching) return root.child(div().h(HEADER_H).px(20).flex().items_center().text_size(16).font_semibold().child("Annotate"));
+    if (this.view === "git") return this.renderGit(root, t);
     if (this.error) return this.message(root, t, this.error);
     if (!this.file) { const live = this.liveTurn() ?? this.echoTurn(); return live ? this.renderLiveOnly(root, t, live) : this.renderEmpty(root, t, "No answer yet."); }
     if (!answer) { const live = this.liveTurn() ?? this.echoTurn(); this.flushFade(cx); return live ? this.renderLiveOnly(root, t, live) : this.renderEmpty(root, t, "No answer yet."); }
@@ -2776,6 +3006,7 @@ export default class Annotate extends View {
           .child(this.keyButton("a-review", "P", `Paste comments (${this.reviewCount()})`, t, (cx) => this.deliverReview("paste", cx)))
           .child(this.keyButton("a-review-send", "E", "Send", t, (cx) => this.deliverReview("send", cx))))
         .when(Boolean(answer.steps?.length), (el) => el.child(this.keyButton("a-steps", "S", "Steps", t, (cx) => this.cycleSteps(cx))))
+        .child(this.keyButton("a-git", "F", "Changes", t, (cx) => this.toggleGit(cx)))
         .when(this.stepCur == null && this.commentsAtCursor().length > 0, (el) => el.child(this.keyButton("a-delete", "d", "Delete comment", t, (cx) => this.deleteAtCursor(cx))))
         .when(notes.length > 0, (el) => el.child(this.keyButton("a-delete-all", "D", `Delete all (${notes.length})`, t, (cx) => this.deleteAll(cx))))
         .when(this.numbers.length > 0, (el) => el.child(div().px(8).text_size(11.5).text_color(t.dim)

@@ -516,8 +516,23 @@ then shows the answer's first line (and the number of comments on it); press it
 again to open it. `Z` folds every answer but the current one (again, to open
 them all). Nothing is folded by default, and folding scrolls nothing. `j`/`k`
 step over a folded answer, and `y` copies it whole. `ctrl-t` switches between
-the chat and the single view (on the same answer). The rest of this section is
-about the single view.
+the chat and the single view (on the same answer). `F` opens a third view,
+the git changes of the agent's folder (staged, unstaged and untracked files,
+whoever made them: Claude's tools, a command or you). It is the files list of
+an answer, each file coloured by its state as in the `tv` file channels (staged
+green, deleted red, renamed purple, untracked cyan, modified amber) with the
+state's word and the `+`/`−` counts right after its name (as in the files of
+every answer). `l` or `Enter` opens a file, `l` again its diff (long lines
+wrap; a diff of over about 500 lines is built only around the cursor and
+where the mouse wheel has gone, so keys stay quick; dragging the scrollbar
+far can show a gap until the next key or wheel tick). The diff keys and `c`
+to comment for Review work as below. A comment on the changes is kept with
+the file's diff as it was: when the file changes it is no longer drawn
+(Review still holds it). `S` opens all files, `r` reads git again, and `F`,
+`Esc` or `ctrl-t` go back to the view you came from. Git runs from the top
+of the agent's repository (on its machine too) when you open the view and
+on `r`, so paths are relative to it; nothing polls it. The rest of this
+section is about the single view.
 
 Above each answer (in both views) two folded lines sum up its turn: the commands
 Claude ran (`4 commands`, and how many failed) and the files it changed (`3
