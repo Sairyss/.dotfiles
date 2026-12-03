@@ -16,7 +16,7 @@ A one-shot run costs about 15 ms on a normal project, so no daemon is needed.
 
 Library: $FFF_LIB, else libfff_c.so in $FFF_LIB_DIR, ${XDG_DATA_HOME:-~/.local/share}/fff,
 the neovim plugin's build (.../nvim/lazy/fff.nvim/target/release), else the
-system library path. Get one from the c-lib-* assets of an fff release, or
+system library path. Run `fff-install` to download one, or get one from the c-lib-* assets of an fff release, or
 `cargo build --release -p fff-c` in a checkout of the repo.
 Needs python3 (stdlib only).
 """
