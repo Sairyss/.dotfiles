@@ -11,16 +11,21 @@ machine = "host"
 # Two sources, ctrl-s (cycle_sources) switches: the pipelines you started, then everybody's (the last 100 each).
 # Settings (repository, account email, token) are described at the top of the script.
 command = [
-  { name = "My pipelines", run = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/bitbucket-pipelines list mine" },
-  { name = "All pipelines", run = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/bitbucket-pipelines list all" },
+  { name = "My pipelines", run = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/bitbucket-pipelines list mine | ${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/tv-rows ${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/cable/atlassian/bitbucket-pipelines.toml 3 '{8}'" },
+  { name = "All pipelines", run = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/bitbucket-pipelines list all | ${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/tv-rows ${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/cable/atlassian/bitbucket-pipelines.toml 3 '{8}'" },
 ]
-display = "{split:\\t:8}"
+# tv draws colours only for a list line as printed, so it gets the coloured label of each row and, after a newline, the row
+# itself (scripts/tv-rows); the templates below read the fields of either kind. The mod gets the plain rows.
+ansi = true
+entry_delimiter = "\u001e"
+# Used only by herdr-app's tv mod, which has no `display` for these rows: the text its filter matches and highlights
+filter = "{split:\\t:8}"
 no_sort = true
 frecency = false
 # Used only by herdr-app's tv mod (see mods/README.md, "row decoration"): a status bar, the branch and a pill
 # in the colour of the pipeline's result, pills for the result, the pipeline's name, who started it and its age
-color = "{split:\\t:3}"
-title = "{split:\\t:4}"
+color = "{strip_ansi|split:\\n:-1|split:\\t:3}"
+title = "{strip_ansi|split:\\n:-1|split:\\t:4}"
 # about 30 characters: a long branch name is cut and leaves room for the pills
 title_max = 230
 # the status word is the result, or the state while it runs: first match wins
@@ -33,14 +38,14 @@ states = [
   { match = ".", color = "amber" },
 ]
 badges = [
-  { text = "{split:\\t:3}", color = "{split:\\t:3}" },
-  { text = "{split:\\t:5}", color = "blue", icon = "layers", max = 260 },
-  { text = "{split:\\t:6}", color = "purple" },
-  { text = "{split:\\t:7}", color = "dim", icon = "clock" },
+  { text = "{strip_ansi|split:\\n:-1|split:\\t:3}", color = "{strip_ansi|split:\\n:-1|split:\\t:3}" },
+  { text = "{strip_ansi|split:\\n:-1|split:\\t:5}", color = "blue", icon = "layers", max = 260 },
+  { text = "{strip_ansi|split:\\n:-1|split:\\t:6}", color = "purple" },
+  { text = "{strip_ansi|split:\\n:-1|split:\\t:7}", color = "dim", icon = "clock" },
 ]
 
 [preview]
-command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/bitbucket-pipelines preview '{split:\\t:1}'"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/bitbucket-pipelines preview '{strip_ansi|split:\\n:-1|split:\\t:1}'"
 # used only by herdr-app's tv mod: no preview made ahead for the next row (each one is an API call)
 prefetch = false
 
@@ -53,10 +58,10 @@ ctrl-y = "actions:copy"
 
 [actions.open]
 description = "Open the pipeline in the browser"
-command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/bitbucket-pipelines open '{split:\\t:2}'"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/bitbucket-pipelines open '{strip_ansi|split:\\n:-1|split:\\t:2}'"
 mode = "execute"
 
 [actions.copy]
 description = "Copy the pipeline's URL to the clipboard"
-command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/bitbucket-pipelines copy '{split:\\t:2}'"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/bitbucket-pipelines copy '{strip_ansi|split:\\n:-1|split:\\t:2}'"
 mode = "execute"

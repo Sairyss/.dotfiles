@@ -112,7 +112,7 @@
     "s": {
       "_name": "Search",
       "s": "prefix.tv",
-      "g": "prefix.tv:text",
+      "g": "prefix.tv:grep",
       "t": "prefix.tv:todo-comments",
       "m": "prefix.tv:man-pages",
       "h": "prefix.tv:tldr",
@@ -142,7 +142,7 @@
       "y": "prefix.space-mark-y",
       "u": "prefix.space-mark-u"
     },
-    "/": "prefix.tv:text",
+    "/": "prefix.tv:grep",
     "d": "prefix.tv:herdr-zoxide",
     "e": "prefix.file-tree-focus",
     "o": "prefix.jobs"

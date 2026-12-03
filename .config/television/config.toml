@@ -135,6 +135,9 @@ ctrl-j = "select_next_entry"
 up = "select_prev_entry"
 ctrl-p = "select_prev_entry"
 ctrl-k = "select_prev_entry"
+# like neovim: several rows at once (a channel that binds ctrl-d itself keeps its own action)
+ctrl-d = "select_next_page"
+ctrl-u = "select_prev_page"
 
 # History navigation
 # -----------------
@@ -170,7 +173,6 @@ ctrl-l = "toggle_layout"
 # ----------------------------------------
 backspace = "delete_prev_char"
 ctrl-w = "delete_prev_word"
-ctrl-u = "delete_line"
 delete = "delete_next_char"
 left = "go_to_prev_char"
 right = "go_to_next_char"

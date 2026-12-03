@@ -209,8 +209,9 @@ A native version of `tv` for the channels in `~/.config/television/cable`
 lists the channels, the ones you used most first, then `custom` ones; a
 channel whose tools (`requirements`) are missing is marked. Enter opens a
 channel:
-type to filter, up/down (or `ctrl-n`/`ctrl-p`) to move, enter or a click to
-run the enter action, `esc` to close.
+type to filter, up/down (or `ctrl-n`/`ctrl-p`) to move, `ctrl-d`/`ctrl-u` half
+a page (a channel that binds `ctrl-d` itself keeps its own action), enter or a
+click to run the enter action, `esc` to close.
 
 `alt-m`, the icon next to Esc or the footer chip makes it full screen
 and back to the usual size (`width` in `mods/tv/mod.json`). An overlay can't be
@@ -290,7 +291,7 @@ machines itself); the default is `"focused"`.
 
 Row decoration: some channels use these optional `[source]` keys, templates
 like `display`, that tv ignores. A channel sets only the ones it wants; without
-them a row is its `display` text.
+them a row is its `display` text (or, with no `display`, its `filter`, else the title and the detail).
 
 - `color`: a status word. A bar in front of the row and the text take the
   colour and bar shape that `states` gives it. Empty: no bar.
@@ -320,6 +321,14 @@ them a row is its `display` text.
 `title` and `detail` replace `display` on screen only: filtering and
 highlighting still use `display`, and the match positions are moved onto the
 two parts (the detail is found in `display` first, then the title outside it).
+A channel with no `display` (television's own picker draws colours only for a
+line as printed, so a channel that colours its list there has none) sets
+`filter`, a template for the text the filter matches and highlights; without
+it that text is the title and the detail. tv ignores `filter`.
+
+Such channels end their rows with U+001E (`entry_delimiter`) and the mod gets
+them from `scripts/tv-rows` or `file-rows --ansi` as plain rows, because
+everything the mod runs has `HERDR_RUN_TARGET=app`; see television's README.
 
 Actions that type text into terminals (such as a channel's "paste the path"
 keys) paste without Enter through `mods/review/paste.py`, so the text waits in

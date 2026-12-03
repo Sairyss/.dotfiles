@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: file-rows [--hits] [--dirs] [--no-status] [--root DIR]
+# Usage: file-rows [--hits] [--dirs] [--no-status] [--root DIR] [--ansi CHANNEL.toml]
 # Turns a list of files (stdin, one path per line, relative to DIR (default: the current directory) or absolute)
 # into the rows the file channels show, with git's status of each file, so the tv mod can colour them like
 # fff-files does. Tab-separated, one row per input line:
@@ -11,17 +11,24 @@
 # git (the status column stays, empty): for a long list where the colours aren't worth the wait. What a row's keys do:
 # scripts/file-actions. A channel decorates its rows like this (see the tv mod's "row decoration"):
 #   display = "{split:\t:1}"   color = "{split:\t:2}"   title = "{split:\t:3}"   detail = "{split:\t:4}"
-# Needs git and awk (POSIX).
+# --ansi CHANNEL.toml prints for tv itself instead (not with --hits): one line per file, the relative path coloured by its
+# status with the channel's `[source] states` (lib/status-ansi.sh; tv draws colours only for a line as printed, so
+# a channel then has no `display`, and sets `ansi = true`). herdr-app's tv mod runs everything with
+# HERDR_RUN_TARGET=app and gets the rows above as before. A channel reads the path of either kind of line with
+# `{strip_ansi|split:\t:0|split:\u00a0:-1}` and runs scripts/file-actions with FILE_ACTIONS_ROOT=DIR when DIR is not
+# the git root (see there). Needs git and awk (POSIX).
 set -euo pipefail
+cfg=${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}
 
-hits=0 dirs=0 status=1 root=$PWD
+hits=0 dirs=0 status=1 root=$PWD ansi=
 while (($#)); do
   case $1 in
     --hits) hits=1 ;;
     --dirs) dirs=1 ;;
     --no-status) status=0 ;;
     --root) root=${2:?--root needs a directory}; shift ;;
-    *) echo "usage: file-rows [--hits] [--dirs] [--no-status] [--root DIR]" >&2; exit 2 ;;
+    --ansi) ansi=${2:?--ansi needs the channel file}; shift ;;
+    *) echo "usage: file-rows [--hits] [--dirs] [--no-status] [--root DIR] [--ansi CHANNEL.toml]" >&2; exit 2 ;;
   esac
   shift
 done
@@ -41,7 +48,8 @@ changes() {
   printf '\001\n'
 }
 
-awk -v top="$top" -v root="$root" -v lroot="$lroot" -v hits="$hits" -v dirs="$dirs" '
+rows() {
+  awk -v top="$top" -v root="$root" -v lroot="$lroot" -v hits="$hits" -v dirs="$dirs" '
   function word(xy,   x, y) {
     x = substr(xy, 1, 1); y = substr(xy, 2, 1)
     if (xy == "??") return "untracked"
@@ -98,3 +106,11 @@ awk -v top="$top" -v root="$root" -v lroot="$lroot" -v hits="$hits" -v dirs="$di
     if (hits) { gsub(/\t/, "    ", text); printf "\t%s\t%s", line, text }
     printf "\n"
   }' <(changes) -
+}
+
+if [[ -n $ansi && $hits -eq 0 && ${HERDR_RUN_TARGET:-} != app ]]; then
+  source "$cfg/scripts/lib/status-ansi.sh"
+  rows | status_ansi_paths "$ansi"
+else
+  rows
+fi

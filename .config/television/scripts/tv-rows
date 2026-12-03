@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Usage: tv-rows CHANNEL.toml STATUS_FIELD LABEL [DETAIL]
+# Puts the colours of a channel's `[source] states` on the list of tv itself. Stdin is the channel's rows (tab-separated
+# fields, one row per line); stdout is one entry per row ended by U+001E, so a channel using it sets
+#   ansi = true   entry_delimiter = "\u001e"   and no `display` (tv draws colours only for text as printed)
+# For tv an entry is two lines: the LABEL in the colour of the row's status (the text of field STATUS_FIELD run through
+# the states: first match wins) with a bar of the rule's shape, then DETAIL dim when given (the mod's `title` and
+# `detail`), and the row. tv shows only the first line and keeps the
+# second for its templates. LABEL is the text of the list line with {N} for field N, e.g. "{2}  {3}"; fields count from
+# 0 as in `{split:\t:N}`. A channel reads field N of its entries with `{strip_ansi|split:\n:-1|split:\t:N}`.
+# herdr-app's tv mod runs everything with HERDR_RUN_TARGET=app, colours rows itself and gets just the rows (ended by
+# U+001E too, whose delimiter it reads from the channel); there the template above reads the row as it is.
+# Library: lib/status-ansi.sh. Needs awk (POSIX).
+set -euo pipefail
+cfg=${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}
+source "$cfg/scripts/lib/status-ansi.sh"
+
+(($# == 3 || $# == 4)) || { echo "usage: tv-rows CHANNEL.toml STATUS_FIELD LABEL [DETAIL]" >&2; exit 2; }
+if [[ ${HERDR_RUN_TARGET:-} == app ]]; then
+  awk '{ printf "%s\036", $0 }'
+else
+  status_ansi_entries "$@"
+fi

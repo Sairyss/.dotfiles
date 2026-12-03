@@ -8,25 +8,31 @@ machine = "host"
 
 [source]
 # Output format: directory<TAB>workspace id (empty if not open)<TAB>name<TAB>marker<TAB>status<TAB>directory with ~<TAB>machine (empty: this computer)<TAB>display label
-command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/herdr-zoxide list"
-display = "{split:\t:7}"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/herdr-zoxide list | ${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/tv-rows ${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/cable/custom/herdr-zoxide.toml 4 '{7}'"
+# tv draws colours only for a list line as printed, so it gets the coloured label of each row and, after a newline, the row
+# itself (scripts/tv-rows); the templates below read the fields of either kind. The mod gets the plain rows.
+ansi = true
+entry_delimiter = "\u001e"
+# Used only by herdr-app's tv mod, which has no `display` for these rows: the text its filter matches and highlights
+filter = "{split:\t:7}"
 # Used only by herdr-app's tv mod (see mods/README.md, "row decoration"): open workspaces get a green bar, a
 # bold name, the directory dimmed after it and, in this order, pills: the machine (rows of another machine) and "open"; closed zoxide directories are plain
-color = "{split:\t:4}"
-title = "{split:\t:2}"
-detail = "{split:\t:5}"
+color = "{strip_ansi|split:\n:-1|split:\t:4}"
+title = "{strip_ansi|split:\n:-1|split:\t:2}"
+detail = "{strip_ansi|split:\n:-1|split:\t:5}"
 states = [{ match = "open", color = "green" }]
 badges = [
-  { text = "{split:\t:6}", color = "purple", icon = "server" },
-  { text = "{split:\t:4}", color = "{split:\t:4}" },
+  { text = "{strip_ansi|split:\n:-1|split:\t:6}", color = "purple", icon = "server" },
+  { text = "{strip_ansi|split:\n:-1|split:\t:4}", color = "{strip_ansi|split:\n:-1|split:\t:4}" },
 ]
 no_sort = true
 frecency = false
 
 [preview]
-command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/herdr-zoxide preview '{split:\t:0}' '{split:\t:1}' '{split:\t:6}'"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/herdr-zoxide preview '{strip_ansi|split:\n:-1|split:\t:0}' '{strip_ansi|split:\n:-1|split:\t:1}' '{strip_ansi|split:\n:-1|split:\t:6}'"
 
 [ui.preview_panel]
+header = "{strip_ansi|split:\n:-1|split:\t:2}  {strip_ansi|split:\n:-1|split:\t:5}"
 # tv's status bar can't list a channel's own keys, so they are shown here
 footer = "enter: jump  ^e: nvim  ^g: lazygit  ^a: claude  ^d: close workspace"
 
@@ -40,30 +46,30 @@ ctrl-d = "actions:close"
 
 [actions.open]
 description = "Jump to the directory (herdr-run: this pane if idle, else the workspace open there, else a new one)"
-command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/herdr-zoxide open '{split:\t:0}' '{split:\t:6}'"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/herdr-zoxide open '{strip_ansi|split:\n:-1|split:\t:0}' '{strip_ansi|split:\n:-1|split:\t:6}'"
 mode = "execute"
 
 [actions.nvim]
 description = "Jump to the directory (like open) and start nvim in it"
-command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/herdr-zoxide run '{split:\t:0}' 'nvim .' '{split:\t:6}'"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/herdr-zoxide run '{strip_ansi|split:\n:-1|split:\t:0}' 'nvim .' '{strip_ansi|split:\n:-1|split:\t:6}'"
 mode = "execute"
 
 [actions.lazygit]
 description = "Jump to the directory (like open) and start lazygit in it"
-command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/herdr-zoxide run '{split:\t:0}' lazygit '{split:\t:6}'"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/herdr-zoxide run '{strip_ansi|split:\n:-1|split:\t:0}' lazygit '{strip_ansi|split:\n:-1|split:\t:6}'"
 mode = "execute"
 
 [actions.claude]
 description = "Jump to the directory (like open) and start claude in it"
-command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/herdr-zoxide run '{split:\t:0}' 'claude --dangerously-skip-permissions' '{split:\t:6}'"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/herdr-zoxide run '{strip_ansi|split:\n:-1|split:\t:0}' 'claude --dangerously-skip-permissions' '{strip_ansi|split:\n:-1|split:\t:6}'"
 mode = "execute"
 
 [actions.close]
 description = "Close the herdr workspace of the selected directory (does nothing when none is open)"
-command = "[ -z '{split:\t:1}' ] || ${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/herdr-zoxide close '{split:\t:1}'"
+command = "[ -z '{strip_ansi|split:\n:-1|split:\t:1}' ] || ${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/herdr-zoxide close '{strip_ansi|split:\n:-1|split:\t:1}'"
 mode = "fork"
 
 [actions.remove]
 description = "Remove the selected directory from zoxide"
-command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/herdr-zoxide remove '{split:\t:0}' '{split:\t:6}'"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/herdr-zoxide remove '{strip_ansi|split:\n:-1|split:\t:0}' '{strip_ansi|split:\n:-1|split:\t:6}'"
 mode = "fork"

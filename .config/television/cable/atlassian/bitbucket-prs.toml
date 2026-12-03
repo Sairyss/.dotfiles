@@ -11,16 +11,21 @@ machine = "host"
 # Two sources, ctrl-s (cycle_sources) switches: the PRs you wrote, then everybody's (the last 50 each).
 # Settings (repository, account, tokens) are described at the top of the script.
 command = [
-  { name = "My PRs", run = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/bitbucket-prs list mine" },
-  { name = "All PRs", run = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/bitbucket-prs list all" },
+  { name = "My PRs", run = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/bitbucket-prs list mine | ${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/tv-rows ${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/cable/atlassian/bitbucket-prs.toml 2 '{8}'" },
+  { name = "All PRs", run = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/bitbucket-prs list all | ${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/tv-rows ${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/cable/atlassian/bitbucket-prs.toml 2 '{8}'" },
 ]
-display = "{split:\\t:8}"
+# tv draws colours only for a list line as printed, so it gets the coloured label of each row and, after a newline, the row
+# itself (scripts/tv-rows); the templates below read the fields of either kind. The mod gets the plain rows.
+ansi = true
+entry_delimiter = "\u001e"
+# Used only by herdr-app's tv mod, which has no `display` for these rows: the text its filter matches and highlights
+filter = "{split:\\t:8}"
 no_sort = true
 frecency = false
 # Used only by herdr-app's tv mod (see mods/README.md, "row decoration"): a bar in the colour of the review state,
 # the title in bold and pills for the review state, the branch (without "feature/"), the author, the approvals and the age
-color = "{split:\\t:2}"
-title = "{split:\\t:3}"
+color = "{strip_ansi|split:\\n:-1|split:\\t:2}"
+title = "{strip_ansi|split:\\n:-1|split:\\t:3}"
 # about 39 characters: a long title is cut with "…" so the badges (the author especially) stay visible
 title_max = 300
 states = [
@@ -30,15 +35,15 @@ states = [
   { match = ".", color = "blue" },
 ]
 badges = [
-  { text = "{split:\\t:2}", color = "{split:\\t:2}" },
-  { text = "{split:\\t:9}", color = "blue", icon = "layers", max = 260 },
-  { text = "{split:\\t:5}", color = "purple" },
-  { text = "{split:\\t:7}", color = "green", icon = "check" },
-  { text = "{split:\\t:6}", color = "dim", icon = "clock" },
+  { text = "{strip_ansi|split:\\n:-1|split:\\t:2}", color = "{strip_ansi|split:\\n:-1|split:\\t:2}" },
+  { text = "{strip_ansi|split:\\n:-1|split:\\t:9}", color = "blue", icon = "layers", max = 260 },
+  { text = "{strip_ansi|split:\\n:-1|split:\\t:5}", color = "purple" },
+  { text = "{strip_ansi|split:\\n:-1|split:\\t:7}", color = "green", icon = "check" },
+  { text = "{strip_ansi|split:\\n:-1|split:\\t:6}", color = "dim", icon = "clock" },
 ]
 
 [preview]
-command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/bitbucket-prs preview '{split:\\t:0}'"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/bitbucket-prs preview '{strip_ansi|split:\\n:-1|split:\\t:0}'"
 # Used only by herdr-app's tv mod: what `command` prints. The mod runs it with TV_PREVIEW_FORMAT=markdown and draws
 # the output itself (selectable text, links that open). tv does not know the key and gets the same command rendered
 # for the terminal
@@ -56,15 +61,15 @@ ctrl-b = "actions:branch"
 
 [actions.open]
 description = "Open the pull request in the browser"
-command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/bitbucket-prs open '{split:\\t:1}'"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/bitbucket-prs open '{strip_ansi|split:\\n:-1|split:\\t:1}'"
 mode = "execute"
 
 [actions.copy]
 description = "Copy the pull request's URL to the clipboard"
-command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/bitbucket-prs copy '{split:\\t:1}'"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/bitbucket-prs copy '{strip_ansi|split:\\n:-1|split:\\t:1}'"
 mode = "execute"
 
 [actions.branch]
 description = "Copy the pull request's full source branch name (with feature/) to the clipboard, looked up by id"
-command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/bitbucket-prs branch '{split:\\t:0}'"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/bitbucket-prs branch '{strip_ansi|split:\\n:-1|split:\\t:0}'"
 mode = "execute"

@@ -11,16 +11,21 @@ machine = "host"
 # Two sources, ctrl-s (cycle_sources) switches: your open issues, then everybody's recently updated ones (the last
 # 100 each). Settings (site, account, token, project, days) are described at the top of the script.
 command = [
-  { name = "My open issues", run = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/jira-issues list mine" },
-  { name = "Recently updated", run = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/jira-issues list all" },
+  { name = "My open issues", run = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/jira-issues list mine | ${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/tv-rows ${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/cable/atlassian/jira-issues.toml 2 '{8}'" },
+  { name = "Recently updated", run = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/jira-issues list all | ${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/tv-rows ${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/cable/atlassian/jira-issues.toml 2 '{8}'" },
 ]
-display = "{split:\\t:8}"
+# tv draws colours only for a list line as printed, so it gets the coloured label of each row and, after a newline, the row
+# itself (scripts/tv-rows); the templates below read the fields of either kind. The mod gets the plain rows.
+ansi = true
+entry_delimiter = "\u001e"
+# Used only by herdr-app's tv mod, which has no `display` for these rows: the text its filter matches and highlights
+filter = "{split:\\t:8}"
 no_sort = true
 frecency = false
 # Used only by herdr-app's tv mod (see mods/README.md, "row decoration"): a bar in the colour of the status
 # category, the summary in bold and pills for the key, the status, the type, the assignee and the age
-color = "{split:\\t:2}"
-title = "{split:\\t:3}"
+color = "{strip_ansi|split:\\n:-1|split:\\t:2}"
+title = "{strip_ansi|split:\\n:-1|split:\\t:3}"
 title_max = 410
 states = [
   { match = "^done", color = "green" },
@@ -29,15 +34,15 @@ states = [
   { match = ".", color = "blue" },
 ]
 badges = [
-  { text = "{split:\\t:0}", color = "blue" },
-  { text = "{split:\\t:4}", color = "{split:\\t:2}", max = 200 },
-  { text = "{split:\\t:6}", color = "dim", max = 160 },
-  { text = "{split:\\t:5}", color = "purple" },
-  { text = "{split:\\t:7}", color = "dim", icon = "clock" },
+  { text = "{strip_ansi|split:\\n:-1|split:\\t:0}", color = "blue" },
+  { text = "{strip_ansi|split:\\n:-1|split:\\t:4}", color = "{strip_ansi|split:\\n:-1|split:\\t:2}", max = 200 },
+  { text = "{strip_ansi|split:\\n:-1|split:\\t:6}", color = "dim", max = 160 },
+  { text = "{strip_ansi|split:\\n:-1|split:\\t:5}", color = "purple" },
+  { text = "{strip_ansi|split:\\n:-1|split:\\t:7}", color = "dim", icon = "clock" },
 ]
 
 [preview]
-command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/jira-issues preview '{split:\\t:0}'"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/jira-issues preview '{strip_ansi|split:\\n:-1|split:\\t:0}'"
 # Used only by herdr-app's tv mod: what `command` prints. The mod runs it with TV_PREVIEW_FORMAT=markdown and draws
 # the output itself (selectable text, links that open). tv does not know the key and gets the same command rendered
 # for the terminal
@@ -55,15 +60,15 @@ ctrl-k = "actions:key"
 
 [actions.open]
 description = "Open the issue in the browser"
-command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/jira-issues open '{split:\\t:1}'"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/jira-issues open '{strip_ansi|split:\\n:-1|split:\\t:1}'"
 mode = "execute"
 
 [actions.copy]
 description = "Copy the issue's URL to the clipboard"
-command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/jira-issues copy '{split:\\t:1}'"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/jira-issues copy '{strip_ansi|split:\\n:-1|split:\\t:1}'"
 mode = "execute"
 
 [actions.key]
 description = "Copy the issue's key to the clipboard"
-command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/jira-issues copy '{split:\\t:0}'"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/jira-issues copy '{strip_ansi|split:\\n:-1|split:\\t:0}'"
 mode = "execute"

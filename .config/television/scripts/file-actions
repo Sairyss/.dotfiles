@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Usage: file-actions open <path> [line] | preview <path> [git status] | stage <path> <git status> | copy <path>
-#        | copy-name <path> | paste <path> | agent <path>
+#        | copy-name <path> | paste <path> | agent <path> | abspath <path>
 # What a channel's actions do with a file or directory it lists, so every file channel behaves the same. `open`
 # hands a file to scripts/edit-file (herdr-run --edit: the nvim of its workspace, else a new tab; else $EDITOR;
 # at <line> when given) and a directory to herdr-run --work-dir --track-dir (you are taken to the workspace there, and
@@ -14,6 +14,10 @@
 # the same tab, else the same space: both like a person pasting, no Enter, so the text waits in the prompt
 # (herdr-app's mods/review/paste.py; a path under the target's folder is made relative to it, else it stays
 # absolute).
+# A path may also be relative to the project (the git root of the current directory, else the directory itself, or
+# $FILE_ACTIONS_ROOT when a channel's paths start elsewhere), as television lists files that way: it is made
+# absolute, and with no status given, git's is looked up. `abspath` prints the absolute path, for a command that is
+# not one of these.
 # Needs git, bat (preview, falls back to head), herdr-run (open), python3 and jq (paste, agent); delta is optional.
 set -euo pipefail
 cfg=${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}
@@ -85,7 +89,19 @@ agent_of() {
     | first | select(. != null) | "\(.term)\t\(.app)"'
 }
 
+# a relative path (and its git status, when none was given) is resolved against the project, see the usage above
+if [[ -n ${2:-} && $2 != /* ]]; then
+  top=${FILE_ACTIONS_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}
+  if [[ -e $top/$2 || ! -e $2 ]]; then
+    rel=$2; set -- "$1" "$top/$rel" "${@:3}"
+    if [[ $1 == preview || $1 == stage ]] && [[ -z ${3:-} ]]; then
+      set -- "$1" "$2" "$(printf '%s\n' "$rel" | "$cfg/scripts/file-rows" --root "$top" | cut -f3)" "${@:4}"
+    fi
+  fi
+fi
+
 case ${1:-} in
+  abspath) printf '%s\n' "${2:?usage: file-actions abspath <path>}" ;;
   open)    if [[ -d ${2:?usage: file-actions open <path> [line]} ]]; then exec "$(herdr_run_bin)" --work-dir "$2" --track-dir
            else exec "$cfg/scripts/edit-file" "$2" "${3:-}"; fi ;;
   preview) if [[ -d ${2:?} ]]; then exec "$cfg/scripts/dir-preview" "$2" 2
@@ -107,5 +123,5 @@ case ${1:-} in
            [[ -n ${term:-} ]] || { echo "file-actions: no agent in this tab or space" >&2; exit 1; }
            # claude code reads @path as a file reference; other agents get the plain path
            paste_into "$term" "${2:?}" agent "$([[ ${app:-} == claude* ]] && printf @ || true)" ;;
-  *) echo "usage: file-actions open <path> [line] | preview <path> [git status] | stage <path> <git status> | copy <path> | copy-name <path> | paste <path> | agent <path>" >&2; exit 2 ;;
+  *) echo "usage: file-actions open <path> [line] | preview <path> [git status] | stage <path> <git status> | copy <path> | copy-name <path> | paste <path> | agent <path> | abspath <path>" >&2; exit 2 ;;
 esac

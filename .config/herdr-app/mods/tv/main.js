@@ -8,7 +8,7 @@
 // on every keystroke with {} = the query (also for the first list, with an empty query: the plain source
 // command is for tv alone) and its output order is kept: the filter only highlights. Meant for a ranking the
 // channel's own tool does (the fff-files channel: fff's). `live_highlight = false` stops the rows being marked
-// with the filter's terms, for a command whose query language is its own (the text channel: ripgrep's).
+// with the filter's terms, for a command whose query language is its own (the grep channel: ripgrep's).
 //
 // Without a live_command the filter itself speaks fzf's language (see "The filter language" below); `[ui] filter_help`
 // (tv ignores it) replaces the line of hints always shown under the input.
@@ -22,7 +22,8 @@
 //          The mod knows no status words itself: every channel brings its own rules.
 //   title_max  optional (a number, px): the widest the title gets (default 420); longer is cut with "…"
 //   title  the bold part of the row, and detail: the dim part after it. They replace `display` on screen only:
-//          filtering and highlighting still use `display`, whose characters are mapped onto the two parts
+//          filtering and highlighting still use `display`, whose characters are mapped onto the two parts. With no `display`
+//   filter the text the filter matches and highlights, when there is no `display` (tv ignores it): else title and detail
 //   program a program's name or key (an agent's `app`, e.g. the one a terminal reports): the row starts with that
 //          program's icon from the app's program table, as the agents list draws it. Only programs of agents the app lists
 //          right now have one: unknown or not running: no icon, no gap.
@@ -764,7 +765,12 @@ export default class Tv extends View {
         .slice(0, MAX_ENTRIES)
         .map((raw) => {
           const clean = stripAnsi(raw);
-          const text = (display ? stripAnsi(expand(display, clean, { quote: false })) : clean).replace(/\t/g, "    ");
+          // no `display` (tv needs none for rows it colours itself): the match text is `filter`, else the title and the
+          // detail, else the row
+          const part = (tpl) => (tpl ? stripAnsi(expand(tpl, clean, { quote: false })).replace(/\s+/g, " ").trim() : "");
+          const tpl = display || src2.filter;
+          const own = tpl ? "" : [part(src2.title), part(src2.detail)].filter(Boolean).join("  ");
+          const text = (tpl ? stripAnsi(expand(tpl, clean, { quote: false })) : own || clean).replace(/\t/g, "    ");
           return new Entry(clean, text, src2);
         });
       this.refilter(!keepSel);
@@ -1097,6 +1103,8 @@ export default class Tv extends View {
     if (this.ch && k !== "enter" && this.bindings()[k]) return this.act(this.bindings()[k], cx), cx.stop_propagation();
     if (MAX_KEYS.includes(k)) return this.toggleMax(), cx.stop_propagation();
     if (k in NAV) return this.move(NAV[k], cx), cx.stop_propagation();
+    // like neovim: half the visible rows (a channel's own ctrl-d, such as "delete", was taken above)
+    if (k === "ctrl-d" || k === "ctrl-u") return this.move((k === "ctrl-d" ? 1 : -1) * Math.max(1, Math.floor(this.listPx / ROW / 2)), cx), cx.stop_propagation();
     if (k in HISTORY_KEYS) return this.stepHistory(HISTORY_KEYS[k], cx), cx.stop_propagation();
     if (k === "ctrl-t" && this.ch) return this.back(cx), cx.stop_propagation();
     if (k === "ctrl-s" && this.ch && sourcesOf(this.ch.def).length > 1) {

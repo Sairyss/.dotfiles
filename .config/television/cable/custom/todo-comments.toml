@@ -5,13 +5,18 @@ requirements = ["rg", "bat", "git"]
 
 [source]
 # stdin from /dev/null: without a path rg reads stdin when that is no terminal (the herdr app's picker)
-command = "rg -n --no-heading '(TODO|FIXME|HACK|XXX|BUG|WARN):?' < /dev/null | ${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-rows --hits"
-display = "{split:\\t:1}:{split:\\t:5}  {split:\\t:6}"
+command = "rg -n --no-heading '(TODO|FIXME|HACK|XXX|BUG|WARN):?' < /dev/null | ${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-rows --hits | ${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/tv-rows ${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/cable/custom/todo-comments.toml 2 '{1}:{5}' '{6}'"
+# tv draws colours only for a list line as printed, so it gets the coloured label of each row and, after a newline, the row
+# itself (scripts/tv-rows); the templates below read the fields of either kind. The mod gets the plain rows.
+ansi = true
+entry_delimiter = "\u001e"
+# Used only by herdr-app's tv mod, which has no `display` for these rows: the text its filter matches and highlights
+filter = "{split:\\t:1}:{split:\\t:5}  {split:\\t:6}"
 # Used only by herdr-app's tv mod (see mods/README.md, "row decoration"): a bar, the name and a pill in the colour
 # of the git status (scripts/file-rows), and the rest dimmed after the name, like the fff-files channel
-color = "{split:\\t:2}"
-title = "{split:\\t:1}:{split:\\t:5}"
-detail = "{split:\\t:6}"
+color = "{strip_ansi|split:\\n:-1|split:\\t:2}"
+title = "{strip_ansi|split:\\n:-1|split:\\t:1}:{strip_ansi|split:\\n:-1|split:\\t:5}"
+detail = "{strip_ansi|split:\\n:-1|split:\\t:6}"
 states = [
   { match = "^(clean)?$", color = "none" },
   { match = "ignored", color = "dim", shape = "dots" },
@@ -24,16 +29,16 @@ states = [
   { match = "new", color = "green", shape = "hollow" },
   { match = ".", color = "amber" },
 ]
-badges = [{ text = "{split:\\t:2}", color = "{split:\\t:2}" }]
+badges = [{ text = "{strip_ansi|split:\\n:-1|split:\\t:2}", color = "{strip_ansi|split:\\n:-1|split:\\t:2}" }]
 
 [preview]
-command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/bat-line '{split:\\t:0}' '{split:\\t:5}'"
-offset = "{split:\\t:5}"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/bat-line '{strip_ansi|split:\\n:-1|split:\\t:0}' '{strip_ansi|split:\\n:-1|split:\\t:5}'"
+offset = "{strip_ansi|split:\\n:-1|split:\\t:5}"
 # rows of one file keep the preview on screen while the next one is drawn (no flash)
-group = "{split:\\t:0}"
+group = "{strip_ansi|split:\\n:-1|split:\\t:0}"
 
 [ui.preview_panel]
-header = "{split:\\t:1}:{split:\\t:5}"
+header = "{strip_ansi|split:\\n:-1|split:\\t:1}:{strip_ansi|split:\\n:-1|split:\\t:5}"
 footer = "enter: open in nvim  ^s: stage/unstage  ^y: copy path  ⌥y: copy name  ^o: paste in terminal  ^l: paste to agent"
 
 [keybindings]
@@ -46,30 +51,30 @@ ctrl-l = "actions:agent"
 
 [actions.edit]
 description = "Open the file at the matched line: in neovim through herdr-run --edit inside herdr, else in $EDITOR (falls back to vim)"
-command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-actions open '{split:\\t:0}' '{split:\\t:5}'"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-actions open '{strip_ansi|split:\\n:-1|split:\\t:0}' '{strip_ansi|split:\\n:-1|split:\\t:5}'"
 mode = "execute"
 
 [actions.stage]
 description = "Stage the file (git add), or unstage it when it is staged; the list is reloaded"
-command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-actions stage '{split:\\t:0}' '{split:\\t:2}'"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-actions stage '{strip_ansi|split:\\n:-1|split:\\t:0}' '{strip_ansi|split:\\n:-1|split:\\t:2}'"
 mode = "fork"
 
 [actions.copy]
 description = "Copy the file's absolute path to the clipboard"
-command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-actions copy '{split:\\t:0}'"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-actions copy '{strip_ansi|split:\\n:-1|split:\\t:0}'"
 mode = "execute"
 
 [actions.name]
 description = "Copy the file's name (without its folder) to the clipboard"
-command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-actions copy-name '{split:\\t:0}'"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-actions copy-name '{strip_ansi|split:\\n:-1|split:\\t:0}'"
 mode = "execute"
 
 [actions.paste]
 description = "Type the file's path into the terminal that was focused before this picker (relative to its folder when below it); no Enter. Needs herdr-app's tv mod"
-command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-actions paste '{split:\\t:0}'"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-actions paste '{strip_ansi|split:\\n:-1|split:\\t:0}'"
 mode = "execute"
 
 [actions.agent]
 description = "Type @path (the plain path for agents other than claude code) into the agent running in this tab, else this space; no Enter, so you can finish the prompt. Needs herdr-app's tv mod"
-command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-actions agent '{split:\\t:0}'"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-actions agent '{strip_ansi|split:\\n:-1|split:\\t:0}'"
 mode = "execute"

@@ -118,7 +118,7 @@ case ${1:-} in
         done < <(tail -n +2 "$tmp/$i")
       done
     # the machine is also added to the display text, so typing its name filters by it
-    } | align_rows 3 6 20 4 | awk -F'\t' -v OFS='\t' '$7 != "" { $8 = $8 "   " $7 } { print }' ;;
+    } | align_rows 3 6 20 | awk -F'\t' -v OFS='\t' '$7 != "" { $8 = $8 "   " $7 } { print }' ;;
   preview)
     # preview <dir> [workspace-id] [machine]
     state="not open"; [[ -z ${3:-} ]] || state=open

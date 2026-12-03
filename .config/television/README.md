@@ -46,7 +46,7 @@ mixes with them.
 - `scripts/bat-line`: a file preview with one line highlighted, and what a
   search matched in it marked.
 - `scripts/text-search` and `scripts/lib/text-query.sh`: the ripgrep search of
-  a text-search channel and its query language (pattern, `ext:`, `path:`,
+  the grep channel and its query language (pattern, `ext:`, `path:`,
   `type:`, `-w`/`-F`/`-i`/`-s`).
 - `scripts/dir-preview`: the preview of a directory (top-level directories as a
   tree, like yazi's). Channels pass the depth as a second argument.
@@ -63,8 +63,8 @@ Before copying a block between scripts, check whether it belongs in a library.
   from 0) in the display, preview and actions. When a script adds a display
   field, the channel has to point `display` at its new index.
 - **No styling in `display`.** television does not parse ANSI codes in a
-  `display` template (the raw codes show up), so a row can't have a bold or
-  coloured part. Alignment with spaces is what is possible.
+  `display` template (the raw codes show up), only in a list line printed as
+  it is. See "Colours in tv" below for how the channels get colours anyway.
 - **Keys are not listed in the status bar.** The bar at the bottom only shows
   television's own keys and can't be extended. A channel's own keys go in the
   preview panel footer (`[ui.preview_panel] footer`), which is only visible
@@ -93,3 +93,45 @@ Before copying a block between scripts, check whether it belongs in a library.
   in the TOML shows up there.
 - How a channel looks (columns, footer, theme) can only be seen by opening it
   in `tv`. Say so when it wasn't.
+
+## Colours in tv
+
+The bar and colour of a row (the mod's `states`, `color`, `title` and `detail`)
+also show in tv. A channel with `[source] ansi = true` prints each list line
+coloured, and it has no `display`:
+
+- **File channels** pipe through `file-rows --ansi CHANNEL.toml`: one line per
+  file, a bar and the relative path, in the colour of the git status. A path
+  is read back with `{strip_ansi|split:\t:0|split:\u00a0:-1}` (the bar and a
+  no-break space come before it); `file-actions` accepts a path relative to the
+  project (or `$FILE_ACTIONS_ROOT`), and `file-actions abspath` prints it
+  absolute.
+- **Other channels** pipe through `tv-rows CHANNEL.toml STATUS_FIELD LABEL
+  [DETAIL]` and set `entry_delimiter = "\u001e"`. An entry is the coloured
+  label and, on a second line, the row; tv draws the first line and keeps the
+  second for templates, so fields are read with
+  `{strip_ansi|split:\n:-1|split:\t:N}`.
+- Both read the channel's own `[source] states` (`lib/status-ansi.sh`), so tv
+  and the mod share one list of rules. Colours are the terminal's own 16, as
+  the mod's palette.
+- The herdr-app mod runs everything with `HERDR_RUN_TARGET=app` and gets plain
+  rows (ended by U+001E for `tv-rows`), so the same templates serve both. The
+  mod has no `display` for these channels: its filter matches `[source]
+  filter` (else the title and detail).
+
+What this costs in tv:
+
+- tv's fuzzy filter matches the whole entry, hidden row included: a word that
+  is only in the second line (an absolute path, a status, a URL) still matches.
+- On the file channels a `^` anchor never matches, because the bar and a space
+  come before the path.
+- A file name with a no-break space (U+00A0) is cut by the path template.
+- If the mod ever runs a source on another machine, that machine does not have
+  `HERDR_RUN_TARGET`, and the file channels' rows come out coloured there.
+
+tv has no live search: a channel's `live_command` is read only by the mod (tv
+0.15.9 runs the source once and filters it itself; see television issue #973).
+
+`config.toml` binds `ctrl-d` and `ctrl-u` to a page down and up of the results
+(a channel that binds `ctrl-d` itself keeps its action); `ctrl-u` no longer
+clears the filter, use `ctrl-w`. The mod moves half a page, as neovim does.

@@ -9,13 +9,15 @@ command = [
   # outside git or with none, what changed this week. git prints paths from the repo's root: --show-cdup makes
   # them relative to this directory, as the rows want. `grep .` fails on an empty list, which picks the fallback
   # (a pipeline's status is its last command's)
-  { name = "Recent",    run = '''( { cdup=$(git rev-parse --show-cdup 2>/dev/null) && git -c core.quotePath=false log -n 10 --name-only --format= --diff-filter=d HEAD 2>/dev/null | awk 'NF && !seen[$0]++' | sed "s|^|$cdup|" | while IFS= read -r f; do [ -e "$f" ] && printf '%s\n' "$f"; done | grep .; } || find . -type f -mtime -7 -not -path '*/.*' 2>/dev/null | head -100) | ${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-rows''' },
-  { name = "Last hour", run = "find . -type f -mmin -60 -not -path '*/.*' 2>/dev/null | head -100 | ${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-rows" },
+  { name = "Recent",    run = '''( { cdup=$(git rev-parse --show-cdup 2>/dev/null) && git -c core.quotePath=false log -n 10 --name-only --format= --diff-filter=d HEAD 2>/dev/null | awk 'NF && !seen[$0]++' | sed "s|^|$cdup|" | while IFS= read -r f; do [ -e "$f" ] && printf '%s\n' "$f"; done | grep .; } || find . -type f -mtime -7 -not -path '*/.*' 2>/dev/null | head -100) | ${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-rows --ansi ${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/cable/custom/recent-files.toml''' },
+  { name = "Last hour", run = "find . -type f -mmin -60 -not -path '*/.*' 2>/dev/null | head -100 | ${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-rows --ansi ${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/cable/custom/recent-files.toml" },
 ]
-display = "{split:\\t:1}"
+ansi = true
+# Used only by herdr-app's tv mod, which has no `display` for these rows: the text its filter matches and highlights
+filter = "{split:\\t:1}"
 # Used only by herdr-app's tv mod (see mods/README.md, "row decoration"): a bar, the name and a pill in the colour
 # of the git status (scripts/file-rows), and the rest dimmed after the name, like the fff-files channel
-color = "{split:\\t:2}"
+color = "{strip_ansi|split:\\t:2}"
 title = "{split:\\t:3}"
 detail = "{split:\\t:4}"
 states = [
@@ -30,10 +32,10 @@ states = [
   { match = "new", color = "green", shape = "hollow" },
   { match = ".", color = "amber" },
 ]
-badges = [{ text = "{split:\\t:2}", color = "{split:\\t:2}" }]
+badges = [{ text = "{strip_ansi|split:\\t:2}", color = "{strip_ansi|split:\\t:2}" }]
 
 [preview]
-command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-actions preview '{split:\\t:0}' '{split:\\t:2}'"
+command = "FILE_ACTIONS_ROOT=\"$PWD\" ${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-actions preview '{strip_ansi|split:\\t:0|split:\u00a0:-1}' '{strip_ansi|split:\\t:2}'"
 
 [ui.preview_panel]
 footer = "^s: recent / last hour  enter: open in nvim  ⌥s: stage/unstage  ^y: copy path  ⌥y: copy name  ^o: paste in terminal  ^l: paste to agent"
@@ -48,30 +50,30 @@ ctrl-l = "actions:agent"
 
 [actions.edit]
 description = "Open the file: in neovim through herdr-run --edit inside herdr, else in $EDITOR (falls back to vim)"
-command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-actions open '{split:\\t:0}'"
+command = "FILE_ACTIONS_ROOT=\"$PWD\" ${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-actions open '{strip_ansi|split:\\t:0|split:\u00a0:-1}'"
 mode = "execute"
 
 [actions.stage]
 description = "Stage the file (git add), or unstage it when it is staged; the list is reloaded"
-command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-actions stage '{split:\\t:0}' '{split:\\t:2}'"
+command = "FILE_ACTIONS_ROOT=\"$PWD\" ${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-actions stage '{strip_ansi|split:\\t:0|split:\u00a0:-1}' '{strip_ansi|split:\\t:2}'"
 mode = "fork"
 
 [actions.copy]
 description = "Copy the file's absolute path to the clipboard"
-command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-actions copy '{split:\\t:0}'"
+command = "FILE_ACTIONS_ROOT=\"$PWD\" ${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-actions copy '{strip_ansi|split:\\t:0|split:\u00a0:-1}'"
 mode = "execute"
 
 [actions.name]
 description = "Copy the file's name (without its folder) to the clipboard"
-command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-actions copy-name '{split:\\t:0}'"
+command = "FILE_ACTIONS_ROOT=\"$PWD\" ${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-actions copy-name '{strip_ansi|split:\\t:0|split:\u00a0:-1}'"
 mode = "execute"
 
 [actions.paste]
 description = "Type the file's path into the terminal that was focused before this picker (relative to its folder when below it); no Enter. Needs herdr-app's tv mod"
-command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-actions paste '{split:\\t:0}'"
+command = "FILE_ACTIONS_ROOT=\"$PWD\" ${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-actions paste '{strip_ansi|split:\\t:0|split:\u00a0:-1}'"
 mode = "execute"
 
 [actions.agent]
 description = "Type @path (the plain path for agents other than claude code) into the agent running in this tab, else this space; no Enter, so you can finish the prompt. Needs herdr-app's tv mod"
-command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-actions agent '{split:\\t:0}'"
+command = "FILE_ACTIONS_ROOT=\"$PWD\" ${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-actions agent '{strip_ansi|split:\\t:0|split:\u00a0:-1}'"
 mode = "execute"
