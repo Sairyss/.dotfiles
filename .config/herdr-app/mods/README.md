@@ -491,7 +491,9 @@ height and offset (`mod.json`, `POPUP_H` in `main.js`) are in pixels, tuned to
 a maximized 1080p window. Bold needs a `ui_font` with real bold faces (a
 variable font such as Adwaita Sans shows none).
 
-The answer comes from a Claude Code hook, not from parsing transcripts:
+The answer comes from a Claude Code hook (the final answer is the hook's own
+`last_assistant_message`; only the in-between messages are read from the
+transcript):
 `claude/answers.mjs` (`Stop` and, with `prompt`, `UserPromptSubmit`, in the
 Claude plugin, see "Claude Code hooks" in the README) adds each turn's final
 answer, and the prompt that led to it, to a small file per terminal, the last
@@ -562,14 +564,19 @@ failed one is red, one sent to the background is marked so). A turn keeps up to
 a file keeps its line without its diff. The hook collects them from
 `PostToolUse` (Bash, Write, Edit, MultiEdit, NotebookEdit) into
 `<terminal>.steps` next to the answers file, and `Stop` moves them into the
-answer.
+answer. What Claude wrote between tool calls is a third group, "messages"
+(`{ t: "text" }` steps, up to 8,000 characters each and 30,000 per turn, the
+rest counted in a "more" step): the hook reads the end of the transcript back to
+the turn's prompt at each of those `PostToolUse` calls and at `Stop`, and stores
+each message once (by its uuid; the final answer stays the answer). The cursor
+reaches the group like the others (`k` above the first block, `l`, Enter, `y`);
+`S` cycles the files, else the commands, else the messages.
 
 While Claude works the popup shows the turn live: a card under the answers with
 your prompt, a spinner ("Thinking…", then "Working…" once there are steps; the
 spinner is the app's own, drawn by the GPU, so it costs no redraws) and the
-latest commands and file changes as they arrive. The answer's text only comes
-with `Stop` (there is no hook for text mid-turn, and no transcript is read), and
-then replaces the card. This needs no extra hook data: `UserPromptSubmit` also
+latest messages, commands and file changes as they arrive. The final answer's
+text only comes with `Stop`, and then replaces the card. This needs no extra hook data: `UserPromptSubmit` also
 stores `promptAt` in the answers file, and the mod reads the answers file and
 the `.steps` file in one `exec`, so it costs one round trip on a remote machine.
 The mod polls every second while a turn runs and every 4 seconds otherwise (to

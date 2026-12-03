@@ -29,11 +29,22 @@ const ATUIN_SH = 'a=${ATUIN_BIN:-}; [ -n "$a" ] || a=$(command -v atuin 2>/dev/n
 
 // first words that are no command worth running again
 export const SKIP = new Set(["cd", "z", "zi", "pushd", "popd", "ls", "ll", "la", "l", "eza", "pwd", "clear", "exit", "history"]);
+// Interactive programs (the list of JOBS_IGNORE in bin/herdr-app-run: keep in step). Not worth running again when
+// started bare (`lazygit`, `btop`); `python manage.py migrate` or `ssh host cmd` are commands, so they stay.
+const INTERACTIVE = new Set((
+  "nvim vim vi emacs nano less more man ssh mosh tmux screen zellij htop top btop lazygit lazydocker " +
+  "tig fzf yazi ranger broot k9s herdr claude zsh bash sh fish dash su python python3 node psql mysql " +
+  "sqlite3 codex gemini opencode amp copilot crush pi cursor goose helix hx bottom btm nnn lf gitui " +
+  "lnav"
+).split(" "));
+// `..`, `...`, `../` and so on: autocd, as little a command as `cd`
+const isDots = (p) => /^\.{2,}\/?$/.test(p);
 const WRAPPERS = new Set(["sudo", "doas", "command", "builtin", "exec", "nohup", "time", "nice", "env"]);
 
 // The program of a command line: its first word that is no assignment, option or wrapper ("sudo -E make" -> make).
 export function programOf(cmd) {
   for (const w of cmd.trim().split(/\s+/)) {
+    if (isDots(w)) return w;
     if (w.includes("=") || w.startsWith("-") || WRAPPERS.has(w)) continue;
     return w.split("/").pop() || "shell";
   }
@@ -72,7 +83,11 @@ export async function shellHistory({ dir, since = null, limit = 2000, max = 300,
     seen.add(cmd);
     // `cd app && make` is worth running again, `cd a; ls` is not: kept when one of its parts is no SKIP program,
     // and named after the first such part
-    const name = cmd.split(/&&|\|\||[;|]/).filter((p) => p.trim()).map(programOf).find((p) => !SKIP.has(p));
+    const name = cmd.split(/&&|\|\||[;|]/).filter((p) => p.trim()).map((part) => {
+      const p = programOf(part);
+      const bare = part.trim().split(/\s+/).length === 1;
+      return SKIP.has(p) || isDots(p) || (INTERACTIVE.has(p) && bare) ? null : p;
+    }).find(Boolean);
     if (!name || looksSecret(cmd)) continue;
     // -1: not over yet, or its shell went away first (atuin writes the exit at the next prompt)
     const code = exit === "" || exit === "-1" ? null : Number(exit);

@@ -8,11 +8,13 @@
 // It reads it again by a timer (schedulePoll): every second while a turn is running (the hook's `prompt` is set until
 // the Stop that ends it) and every few seconds otherwise, never while the app window is hidden. The running turn is
 // drawn as a card under the answers (liveCard): the prompt, "working" and the commands and file changes so far (the
-// steps file is read in the same `exec`). The answer text itself comes with the Stop; no transcript is read.
+// steps file is read in the same `exec`). The final answer comes with the Stop; the text written between tool calls
+// comes as `text` steps (the hook reads it from the transcript).
 // The agent's sub-agents are a second card (subsCard), from the app's live terminals() list: no hook, no file.
 // File: { session, next, answers: [{ n, at, text, prompt?, steps? }] } (oldest first; `n` counts up for the life of the
 // file). `steps`: the commands Claude ran and the diffs of the files it changed in that turn (the step shapes are at
-// the top of claude/answers.mjs), drawn folded above the answer in two groups, commands and files (stepsRows; edits of
+// the top of claude/answers.mjs), drawn folded above the answer in three groups, messages (what Claude wrote between
+// tool calls), commands and files (stepsRows; edits of
 // one file are joined). The cursor reaches them with k above the first block (stepCur, stepsKey): l / Enter open a
 // group or an entry, h closes, y copies; S opens the files, again all of them, again closes. l on an open file goes
 // into its diff (lib/diffview.js; diffIn, diffKeyed): j k v y as in the diff view, c comments on lines (to Review, with
@@ -1575,14 +1577,14 @@ export default class Annotate extends View {
     const g = this.stepGroups(live), mono = (el) => el.font_family("monospace").text_size(12);
     const green = t.ansi2 ?? t.accent, red = t.ansi1 ?? t.blocked, hue = t.working ?? t.accent;
     const count = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
-    const summary = [g.commands.length ? count(g.commands.length, "command") : null, g.files.length ? count(g.files.length, "file") : null]
+    const summary = [g.notes.length ? count(g.notes.length, "message") : null, g.commands.length ? count(g.commands.length, "command") : null, g.files.length ? count(g.files.length, "file") : null]
       .filter(Boolean).join(" · ");
     const spin = (n) => svg("mods/workspace-chrome/spinner.svg").size(n).flex_none().text_color(hue).spin(900);
     const now = Date.now(), job = this.jobNow();
     const elapsed = live.at ? clock((now - live.at) / 1000) : null;
     // the newest steps, a command by its first line, a file by its path and size of change; each keeps its index in the
     // turn's steps, so a step that was drawn once does not fade again when the list slides
-    const recent = live.steps.map((s, n) => ({ s, n })).filter(({ s }) => s.t === "bash" || s.t === "edit").slice(-LIVE_STEPS);
+    const recent = live.steps.map((s, n) => ({ s, n })).filter(({ s }) => s.t === "bash" || s.t === "edit" || s.t === "text").slice(-LIVE_STEPS);
     // what it is doing now: the command that has run for a while (jobs hook), else thinking or working
     const label = div().flex_none().text_size(12).font_medium().text_color(hue).child(job ? "Running" : live.steps.length ? "Working…" : "Thinking…")
       .when(!job && !live.steps.length, (el) => el.loop("opacity", { from: 0.45, to: 1, period: 1400 }));
@@ -1617,7 +1619,11 @@ export default class Annotate extends View {
         .when(Boolean(elapsed), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(elapsed)))
         .child(jobRow)
         .when(Boolean(summary), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(`· ${summary}`))))
-      .children(recent.map(({ s, n }) => this.appear(s.t === "bash"
+      .children(recent.map(({ s, n }) => this.appear(s.t === "text"
+        ? h_flex().id(`lv${n}`).gap(8).items_center().min_w(0).px(6).py(1)
+          .child(div().flex_none().w(12).text_size(11.5).text_color(t.dim).child("¶"))
+          .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.foreground).child(s.text.split("\n").find((l) => l.trim()) ?? ""))
+        : s.t === "bash"
         ? h_flex().id(`lv${n}`).gap(8).items_center().min_w(0).px(6).py(1)
           .child(div().flex_none().w(12).text_size(11.5).text_color(s.ok ? green : red).child(s.ok ? "✓" : "✗"))
           .child(mono(div().flex_1().min_w(0).truncate().text_color(t.muted)).child(String(s.desc || s.cmd).split("\n")[0]))
@@ -1819,16 +1825,17 @@ export default class Annotate extends View {
   // above the first block (or j from the answer before, in the chat view) reaches them; stepCur is then a stop ("C" the
   // commands' title, "C<i>" a command, "F" the files' title, "F<j>" a file) and no block is lit.
 
-  // An answer's steps as the two groups: commands [{ i, s }] (i: index in steps) and files [{ path, diffs, add, del,
-  // created, cut }] in the order they were first changed; `more`: steps not kept, `moreFiles`: changed files not listed.
+  // An answer's steps as the groups: notes [{ i, s }] (what Claude wrote between tool calls), commands [{ i, s }] (i:
+  // index in steps) and files [{ path, diffs, add, del, created, cut }] in the order they were first changed; `more`: steps not kept, `moreFiles`: changed files not listed.
   stepGroups(answer) {
     this.groupCache ??= new WeakMap();
     let g = this.groupCache.get(answer);
     if (g) return g;
     const steps = answer?.steps ?? [], files = new Map();
-    g = { commands: [], files: [], more: 0, moreFiles: 0 };
+    g = { notes: [], commands: [], files: [], more: 0, moreFiles: 0 };
     steps.forEach((s, i) => {
-      if (s.t === "bash") g.commands.push({ i, s });
+      if (s.t === "text") g.notes.push({ i, s });
+      else if (s.t === "bash") g.commands.push({ i, s });
       else if (s.t === "more") { if (s.what) g.moreFiles += s.count ?? 0; else g.more += s.count ?? 0; }
       else if (s.t === "edit") {
         let f = files.get(s.path);
@@ -1848,6 +1855,7 @@ export default class Annotate extends View {
     const turn = this.turnKeyOf(answer);
     if (!turn || (this.view === "chat" && this.collapsed.has(turn))) return [];
     const g = this.stepGroups(answer), stops = [];
+    if (g.notes.length) { stops.push("N"); if (this.stepsOpen.has(`${turn}:N`)) g.notes.forEach((_c, i) => stops.push(`N${i}`)); }
     if (g.commands.length) { stops.push("C"); if (this.stepsOpen.has(`${turn}:C`)) g.commands.forEach((_c, i) => stops.push(`C${i}`)); }
     if (g.files.length) { stops.push("F"); if (this.stepsOpen.has(`${turn}:F`)) g.files.forEach((_f, j) => stops.push(`F${j}`)); }
     return stops;
@@ -1860,8 +1868,10 @@ export default class Annotate extends View {
   // The header's "where": commands, command 2/5, files, file 1/3.
   stepWhere() {
     const g = this.stepGroups(this.current()), stop = this.stepCur;
+    if (stop === "N") return "messages";
     if (stop === "C") return "commands";
     if (stop === "F") return "files";
+    if (stop[0] === "N") return `message ${+stop.slice(1) + 1}/${g.notes.length}`;
     return stop[0] === "C" ? `command ${+stop.slice(1) + 1}/${g.commands.length}` : `file ${+stop.slice(1) + 1}/${g.files.length}`;
   }
 
@@ -1869,6 +1879,8 @@ export default class Annotate extends View {
   stopText(stop) {
     const g = this.stepGroups(this.current());
     const fileText = (f) => [f.path, ...f.diffs].join("\n");
+    if (stop === "N") return g.notes.map((n) => n.s.text).join("\n\n");
+    if (stop[0] === "N") return g.notes[+stop.slice(1)]?.s.text ?? "";
     if (stop === "C") return g.commands.map((c) => `$ ${c.s.cmd}`).join("\n");
     if (stop === "F") return g.files.map(fileText).join("\n\n");
     return stop[0] === "C" ? g.commands[+stop.slice(1)]?.s.cmd ?? "" : fileText(g.files[+stop.slice(1)] ?? { path: "", diffs: [] });
@@ -1911,7 +1923,7 @@ export default class Annotate extends View {
         open ? set.delete(k) : set.add(k);
         return this.focusSteps(stop, cx);
       case "y": {
-        const what = stop === "C" ? "commands" : stop === "F" ? "diffs" : stop[0] === "C" ? "command" : "diff";
+        const what = stop === "N" ? "messages" : stop[0] === "N" ? "message" : stop === "C" ? "commands" : stop === "F" ? "diffs" : stop[0] === "C" ? "command" : "diff";
         this.copy(this.stopText(stop), `copied ${what}`, cx);
         return true;
       }
@@ -1928,9 +1940,9 @@ export default class Annotate extends View {
   cycleSteps(cx) {
     if (this.busyBox()) return true;
     const a = this.current(), turn = this.turnKey(), g = this.stepGroups(a);
-    const group = g.files.length ? "F" : g.commands.length ? "C" : null;
-    if (!turn || !group) { notify({ title: "Annotate", body: "No commands or edits in this answer", level: "warning", timeout: 2000 }); return true; }
-    const keys = (group === "F" ? g.files : g.commands).map((_x, i) => `${turn}:${group}${i}`);
+    const group = g.files.length ? "F" : g.commands.length ? "C" : g.notes.length ? "N" : null;
+    if (!turn || !group) { notify({ title: "Annotate", body: "No messages, commands or edits in this answer", level: "warning", timeout: 2000 }); return true; }
+    const keys = (group === "F" ? g.files : group === "N" ? g.notes : g.commands).map((_x, i) => `${turn}:${group}${i}`);
     if (!this.stepsOpen.has(`${turn}:${group}`)) this.stepsOpen.add(`${turn}:${group}`);
     else if (!keys.every((k) => this.stepOpen.has(k))) keys.forEach((k) => this.stepOpen.add(k));
     else { this.stepsOpen.delete(`${turn}:${group}`); keys.forEach((k) => this.stepOpen.delete(k)); }
@@ -1958,7 +1970,7 @@ export default class Annotate extends View {
     const active = n === this.idx;
     if (active) this.stepRowAt = {};
     const g = this.stepGroups(answer);
-    if (!g.commands.length && !g.files.length) return;
+    if (!g.notes.length && !g.commands.length && !g.files.length) return;
     const turn = this.turnKeyOf(answer);
     const plural = (x, w) => `${x} ${w}${x === 1 ? "" : "s"}`;
     const green = t.ansi2 ?? t.accent, red = t.ansi1 ?? t.blocked;
@@ -1985,6 +1997,17 @@ export default class Annotate extends View {
         .children(extra)));
       return open;
     };
+    if (g.notes.length && title("N", plural(g.notes.length, "message"), [])) {
+      g.notes.forEach(({ s }, i) => {
+        const stop = `N${i}`, on = this.stepOpen.has(`${turn}:${stop}`);
+        const label = s.text.split("\n").find((l) => l.trim()) ?? "";
+        children.push(row(`${id}-${stop}`, stop).child(line(`${id}-${stop}h`, stop).ml(16).when(on, (el) => el.bg(t.background))
+          .child(div().flex_none().w(10).text_color(t.dim).child(on ? "▾" : "¶"))
+          .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.muted).child(label))
+          .when(on, (el) => el.child(copyButton(`${id}-${stop}c`, s.text, "message")))));
+        if (on) children.push(row(`${id}-${stop}b`, null).child(div().ml(34).mr(4).mb(4).child(this.promptBody(`${id}-${stop}-${s.id ?? i}`, s.text, t))));
+      });
+    }
     const failed = g.commands.filter((c) => !c.s.ok).length;
     if (g.commands.length && title("C", plural(g.commands.length, "command"), failed ? [small(red, `${failed} failed`)] : [])) {
       g.commands.forEach(({ s }, i) => {

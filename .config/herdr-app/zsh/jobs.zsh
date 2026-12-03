@@ -57,6 +57,9 @@ _hj_preexec() {
   # the flag only exists after a command that ran
   [[ ! -e $_hj_flag ]] || zf_rm -f $_hj_flag
   (( _hj_marked )) && _hj_clear
+  # `..`, `...` (autocd) are no jobs, like cd
+  local -a words=(${(z)1})
+  [[ ${words[1]} =~ '^\.{2,}/?$' ]] && return 0
   _hj_program "$1"
   [[ ${_hj_ignore[(Ie)$REPLY]} -eq 0 ]] || return 0
   # without leading spaces (herdr-app-run types its commands with one, to keep them out of the history)

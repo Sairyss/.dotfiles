@@ -12,6 +12,7 @@
 // does not show these. <terminal>.ctx ({ pct, model, branch, dirty }: the context used, the model, the git branch) is not written here but by claude/statusline.sh.
 // File: <runtime dir>/herdr-app-answers-<uid>/<terminal>.json = { session, next, prompt?, promptAt?, answers: [{ n, at,
 // text, prompt?, steps? }] }, where a step is { t: "bash", cmd, desc?, ok, bg? } (bg: sent to the background, still running),
+// { t: "text", id, text } (what Claude wrote between tool calls, from the transcript; id: its uuid),
 // { t: "edit", path, add, del, diff?, created?, cut? } (also for the files a command changed; diff: the unified hunks,
 // "@@ ... @@" and " ", "-", "+" lines) or { t: "more", count, what? } (steps, or with `what` changed files, not kept).
 // `prompt` + `promptAt` (ms) exist while a turn runs (set by `prompt`, removed by the Stop that ends it); with the
@@ -32,6 +33,8 @@ const resumeMode = process.argv[2] === "resume";
 const compactMode = process.argv[2] === "compacting" || process.argv[2] === "compacted";
 // Steps are capped so the file stays quick to rewrite and to read through `exec`: a command, a diff, and all of a turn.
 const CMD_MAX = 2000, DIFF_MAX = 6000, STEPS_MAX = 30000, STEPS_COUNT = 200;
+const TEXT_STEP_MAX = 8000; // characters of one in-between message kept
+const TEXT_STEPS_TOTAL = 30000; // and of all of a turn's: the rest is counted in a "more" step
 const TEXT_MAX = 200000; // characters of one answer kept: all of them are re-read and written on every turn
 const TAIL = 2 * 1024 * 1024; // how much of the transcript's end is searched when the hook has no message
 const term = process.env.HC_TERMINAL_ID;
@@ -85,10 +88,14 @@ function stepsOf(inp) {
 // diffs while they fit in STEPS_MAX, later ones keep their title (marked cut). A "more" step in `list` is carried over.
 function capSteps(list) {
   const steps = [];
-  let size = 0, dropped = 0;
+  let size = 0, texts = 0, dropped = 0;
   for (const step of list) {
     if (step.t === "more" && !step.what) { dropped += step.count ?? 0; continue; }
     if (steps.length >= STEPS_COUNT) { dropped++; continue; }
+    if (step.t === "text") {
+      if (texts + step.text.length > TEXT_STEPS_TOTAL) { dropped++; continue; }
+      texts += step.text.length;
+    }
     if (step.diff) {
       if (size + step.diff.length > STEPS_MAX) { delete step.diff; step.cut = true; }
       else size += step.diff.length;
@@ -129,6 +136,49 @@ function fromTranscript(path) {
     }
   } catch { /* unreadable */ }
   return "";
+}
+
+// The text Claude wrote between tool calls in the running turn, as { t: "text", id, text } steps (id: the transcript
+// entry's uuid, so a text is stored once, whichever hook sees it first). Read from the end of the transcript back to
+// the turn's prompt; `skip` is a final answer that is stored as the answer itself, `seen` the ids already stored,
+// `prev` the text of the answer stored before (a Stop hook that lets the turn go on: what came before is stored).
+function textSteps(path, seen, skip = "", prev = "") {
+  const out = [];
+  try {
+    const size = statSync(path).size, start = Math.max(0, size - TAIL);
+    const buf = Buffer.alloc(size - start);
+    const fd = openSync(path, "r");
+    try { readSync(fd, buf, 0, buf.length, start); } finally { closeSync(fd); }
+    const lines = buf.toString("utf8").split("\n");
+    for (let i = lines.length - 1; i >= 0; i--) {
+      let entry;
+      try { entry = JSON.parse(lines[i]); } catch { continue; }
+      const content = entry?.message?.content;
+      if (entry?.isSidechain) continue; // a sub-agent's own messages
+      if (entry?.type === "user") {
+        // a tool's result and Claude Code's own messages belong to the turn; anything else the user sent starts it
+        const typed = typeof content === "string" ? content : (Array.isArray(content) ? content : []).map((b) => b?.text ?? "").join("");
+        if (entry.isMeta || (Array.isArray(content) && content.some((b) => b?.type === "tool_result")) || SYSTEM_PROMPT.test(typed)) continue;
+        break;
+      }
+      if (entry?.type !== "assistant" || !entry.uuid || seen.has(entry.uuid)) continue;
+      const text = (Array.isArray(content) ? content : []).filter((b) => b?.type === "text").map((b) => b.text).join("\n\n").trim();
+      if (prev && text === prev) break;
+      if (text && text !== skip) out.push({ t: "text", id: entry.uuid, text: text.slice(0, TEXT_STEP_MAX) });
+    }
+  } catch { /* unreadable */ }
+  return out.reverse();
+}
+// The ids of the text steps already in the steps file.
+function seenTexts(path) {
+  const seen = new Set();
+  try {
+    for (const line of readFileSync(path, "utf8").split("\n")) {
+      if (!line.includes('"text"')) continue;
+      try { const x = JSON.parse(line); if (x.t === "text" && x.id) seen.add(x.id); } catch { /* cut line */ }
+    }
+  } catch { /* none */ }
+  return seen;
 }
 
 const text = promptMode || endMode || stepMode || todosMode || compactMode || resumeMode ? "" : (typeof input.last_assistant_message === "string" && input.last_assistant_message.trim()
@@ -228,12 +278,16 @@ if (compactMode) {
   process.exit(0);
 }
 // One write for all of a call's steps, so another call's steps can't land between them.
-if (stepMode) { appendFileSync(stepsPath, newSteps.map((x) => `${JSON.stringify(x)}\n`).join(""), { mode: 0o600 }); process.exit(0); }
+if (stepMode) {
+  const before = input.transcript_path ? textSteps(input.transcript_path, seenTexts(stepsPath)) : [];
+  appendFileSync(stepsPath, [...before, ...newSteps].map((x) => `${JSON.stringify(x)}\n`).join(""), { mode: 0o600 });
+  process.exit(0);
+}
 // A prompt that is not the user's (see SYSTEM_PROMPT) is no new turn: leave the running turn, and its steps, alone.
 if (promptMode && !promptText) process.exit(0);
 // A prompt starts a turn: steps left over (a turn cut short with no Stop) belong to none.
 if (promptMode) { drop(stepsPath); drop(todosPath); }
-const steps = promptMode ? [] : readSteps(stepsPath);
+let steps = promptMode ? [] : readSteps(stepsPath).filter((x) => !(x.t === "text" && x.text === text.slice(0, TEXT_STEP_MAX)));
 if (!promptMode) drop(stepsPath);
 if (promptMode ? !promptText : !text) process.exit(0);
 let file = { session: input.session_id ?? null, next: 1, answers: [] };
@@ -241,6 +295,13 @@ try {
   const old = JSON.parse(readFileSync(path, "utf8"));
   if (old && Array.isArray(old.answers) && Number.isInteger(old.next) && old.session === file.session) file = old;
 } catch { /* first answer, or a new session: start again */ }
+// the messages after the last recorded tool call (the final answer is stored as the answer, not as a step); what
+// came before the previous answer is stored with it
+if (!promptMode && text && input.transcript_path) {
+  const seen = new Set(steps.filter((x) => x.t === "text" && x.id).map((x) => x.id));
+  for (const x of file.answers.at(-1)?.steps ?? []) if (x.t === "text" && x.id) seen.add(x.id);
+  steps = capSteps([...steps, ...textSteps(input.transcript_path, seen, text, file.answers.at(-1)?.text ?? "")]);
+}
 
 const save = () => {
   const tmp = `${path}.${process.pid}.tmp`; // two hooks of one terminal at once must not share it
