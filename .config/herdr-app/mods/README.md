@@ -750,7 +750,8 @@ search or handoff box). Esc reaches the mod as a command (`mod:annotate` in
 
 `c` opens a comment box under the selected blocks (under the item, in a list),
 inside the dialog: `Enter` saves, `Shift-Enter` is a new line, `ctrl-t` picks a
-tag (not `Tab`: the app takes it for the keyboard focus), `Esc` drops it. `c`
+tag (not `Tab`: the app takes it for the keyboard focus), `Esc` goes to vim normal
+mode and, pressed again there, drops it. `c`
 on exactly what a comment is on (the same blocks or part, the same diff lines)
 opens that comment in the box to edit it instead. The comment goes into
 Review's list (`review.items`, see `mods/review`) like any other, with an

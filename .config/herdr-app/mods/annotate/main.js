@@ -575,7 +575,7 @@ export default class Annotate extends View {
     if (this.chat.on) this.chatEscape();
     else if (this.search) this.search = null;
     else if (this.handoff) this.handoff = null;
-    else if (this.comp) this.comp = null;
+    else if (this.comp) this.commentEscape();
     else if (!this.frameKey("escape", cx)) return closeOverlay(this.overlay);
     cx.notify();
   }
@@ -1082,10 +1082,18 @@ export default class Annotate extends View {
     return true;
   }
 
+  // Esc in the comment box: insert mode -> vim normal mode; from normal mode it closes the box (as in the chat box)
+  commentEscape() {
+    const ed = this.ed;
+    if (ed.mode !== "normal") ed.handle({ key: ed.normalKey, modifiers: {} }, ed.normalKey);
+    else if (ed.pending) ed.pending = "";
+    else this.comp = null;
+  }
+
   commentKey(e, cx) {
     const c = this.comp;
     const k = (e.keystroke ?? e.key ?? "").toLowerCase();
-    if (e.key === "escape") { this.comp = null; cx.notify(); }
+    if (e.key === "escape") { this.commentEscape(); cx.notify(); }
     else if (e.key === "enter" && !e.modifiers?.shift) { this.saveComment(); cx.notify(); }
     // ctrl-t, not Tab: the app takes Tab (focus) before a mod sees it
     else if (k === "ctrl-t") { c.kind = nextKind(c.kind); cx.notify(); }

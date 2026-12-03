@@ -915,8 +915,13 @@ export default class Review extends View {
     return v_flex().id("review-compose").track_focus(this.handle)
       .on_key_down((e, cx) => {
         const k = (e.keystroke ?? e.key ?? "").toLowerCase();
-        if (e.key === "escape") { closeOverlay(props().overlay); cx.stop_propagation(); }
-        else if (e.key === "enter" && !e.modifiers.shift) { this.save(); cx.stop_propagation(); } // ctrl-enter too
+        if (e.key === "escape") { // insert mode -> vim normal mode; from normal mode it closes the box
+          const ed = this.ed;
+          if (ed.mode !== "normal") ed.handle({ key: ed.normalKey, modifiers: {} }, ed.normalKey), cx.notify();
+          else if (ed.pending) ed.pending = "", cx.notify();
+          else closeOverlay(props().overlay);
+          cx.stop_propagation();
+        } else if (e.key === "enter" && !e.modifiers.shift) { this.save(); cx.stop_propagation(); } // ctrl-enter too
         else {
           const r = this.ed.handle(e, k, { paste: () => cx.read_from_clipboard() ?? "" });
           if (r !== NONE) { cx.stop_propagation(); cx.notify(); }
@@ -946,7 +951,7 @@ export default class Review extends View {
           .child(fieldBox(t, this.ed, { cols: this.cols, size: 13, placeholder: "What should change?" }))))
       .child(h_flex().items_center().gap(8)
         .child(h_flex().flex_1().items_center().gap(14)
-          .child(hint(["↵"], "save")).child(hint(["⇧", "↵"], "new line")).child(hint(["esc"], "cancel")).child(hint(["^q"], "vim mode")))
+          .child(hint(["↵"], "save")).child(hint(["⇧", "↵"], "new line")).child(hint(["esc"], "normal mode, again: cancel")).child(hint(["^q"], "vim mode")))
         .child(button("rc-cancel", "Cancel", false, () => closeOverlay(props().overlay)))
         .child(button("rc-save", this.item ? "Save" : "Add comment", true, () => this.save())));
   }
