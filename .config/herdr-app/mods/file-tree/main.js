@@ -8,7 +8,10 @@
 // toggle, keyboard navigation. Needs: git, find, stat (GNU or BSD) on the machine of the folder.
 // Keys (list focused): j/k or arrows, ctrl-u/ctrl-d half a page, PgUp/PgDn, Home/End, l/h open or close a folder, Enter or double-click
 // opens a file in nvim (a folder toggles), Space toggles a folder, y copies the relative path, Y the absolute
-// one, d deletes the row after a y/n question, ]/[ next/previous git-changed file (opens folders, wraps round), .
+// one, d deletes the row after a y/n question, c creates a file in the row's folder (a name ending in / makes a
+// folder, a/b.txt makes the folders on the way), O opens the row's folder in the desktop's file manager (xdg-open,
+// local folders only), ]/[ next/previous git-changed file (opens folders, wraps round), g (or the ± button) shows
+// only the files git sees as changed, staged, new or deleted and the folders above them (again: the whole tree), .
 // dotfiles, / filter (Enter moves to the matches, Enter again opens one), Esc clears, ? shows this list in a popup
 // (mods/keys-help).
 // Claude: `a` (or the @ button) types "@path " into the agent of the shown tab and gives it the keyboard.
@@ -80,9 +83,12 @@ const ACTIONS = {
   "copy-rel": { keys: ["y"], desc: "copy the relative path", group: "ON THE ROW" },
   "copy-abs": { keys: ["shift-y"], desc: "copy the absolute path", group: "ON THE ROW" },
   delete: { keys: ["d"], desc: "delete the file or folder (asks first)", group: "ON THE ROW" },
+  create: { keys: ["c"], desc: "new file in the row's folder (name/ for a folder)", group: "ON THE ROW" },
+  reveal: { keys: ["shift-o"], desc: "open the row's folder in the file manager", group: "ON THE ROW" },
   send: { keys: ["a"], desc: "send @path to the agent of the shown tab", group: "ON THE ROW" },
   filter: { keys: ["/"], desc: "filter (also finds files in closed folders); Enter moves to the matches", group: "VIEW" },
   dotfiles: { keys: ["."], desc: "show or hide dotfiles", group: "VIEW" },
+  changes: { keys: ["g"], desc: "only changed files, or the whole tree again", group: "VIEW" },
   back: { keys: ["escape"], desc: "clear the filter, then back to the terminal", group: "VIEW" },
   help: { keys: ["?"], desc: "this help", group: "VIEW" },
 };
@@ -220,6 +226,12 @@ export default class FileTree extends View {
     this.input.on("submit", (_e, cx) => { this.submittedAt = Date.now(); this.handle.focus(); cx.notify(); });
     this.input.on("focus", (_e, cx) => { this.typing = true; cx.notify(); });
     this.input.on("blur", (_e, cx) => { this.typing = false; cx.notify(); });
+    // `c`: the name of a new file, in a field of its own under the filter; Enter creates, Esc or a click away cancels
+    this.changesOnly = false;
+    this.nameInput = InputState.new({ placeholder: "name, or name/ for a folder" });
+    this.nameInput.on("submit", (_e, cx) => { this.submittedAt = Date.now(); this.doCreate(cx); });
+    this.nameInput.on("focus", (_e, cx) => { this.naming = true; cx.notify(); });
+    this.nameInput.on("blur", (_e, cx) => { this.naming = false; this.creating = null; cx.notify(); });
     this.reset(null, null);
     cx.spawn(async (cx) => {
       try { ICONS ??= JSON.parse(await readTextFile(`${appHome()}/mods/${NAME}/icons.json`)); } catch (e) { notify({ title: "file-tree: icons.json is not readable", body: String(e).slice(0, 160), level: "warning", timeout: 4000 }); }
@@ -263,7 +275,9 @@ export default class FileTree extends View {
     this.ctx = { key, root, on }; this.root = root; this.on = on;
     this.entries = new Map(); this.folders = new Set(s?.folders); this.pending = new Set();
     this.cursor = s?.cursor ?? ""; this.git = emptyGit(); this.index = null; this.hits = null;
-    this.error = null; this.limited = false; this.confirm = null;
+    this.error = null; this.limited = false; this.confirm = null; this.shut = new Set();
+    // a folder switch drops an open name field: the keyboard goes back to the list (its blur may not come)
+    if (this.creating) { this.creating = null; this.naming = false; this.handle?.focus(); }
     this.loading = false; this.again = false; this.watched = null; this.scrollTo = this.cursor || null;
     this.query = "";
   }
@@ -356,7 +370,9 @@ export default class FileTree extends View {
   }
 
   toggle(path, cx) {
-    if (this.folders.has(path)) {
+    if (this.changesOnly && this.changeDirs?.has(path)) {
+      if (!this.shut.delete(path)) this.shut.add(path);
+    } else if (this.folders.has(path)) {
       for (const folder of [...this.folders]) if (folder === path || folder.startsWith(path + "/")) { this.folders.delete(folder); this.entries.delete(folder); }
     } else this.open([path], cx);
     cx.notify();
@@ -380,7 +396,11 @@ export default class FileTree extends View {
     });
   }
 
-  collapseAll(cx) { this.folders = new Set(); for (const k of [...this.entries.keys()]) if (k) this.entries.delete(k); cx.notify(); }
+  collapseAll(cx) {
+    if (this.changesOnly) for (const d of this.changeDirs ?? []) if (d) this.shut.add(d);
+    this.folders = new Set(); for (const k of [...this.entries.keys()]) if (k) this.entries.delete(k);
+    cx.notify();
+  }
 
   // ── search ───────────────────────────────────────────────────────────────────────────
   search(query, cx) {
@@ -397,7 +417,9 @@ export default class FileTree extends View {
           this.index = index;
         }
         if (seq !== this.searchSeq) return;
-        const matches = this.index.all.filter((rel) => rel.toLowerCase().includes(q) && (this.showHidden || !rel.split("/").some((s) => s.startsWith("."))));
+        const changed = (rel) => this.git.status.has(rel) || this.inSet(this.git.untracked, rel);
+        const matches = this.index.all.filter((rel) => rel.toLowerCase().includes(q) && (this.showHidden || !rel.split("/").some((s) => s.startsWith(".")))
+          && (!this.changesOnly || changed(rel)));
         const named = matches.filter((rel) => baseOf(rel).toLowerCase().includes(q));
         this.hits = [...new Set([...named, ...matches])].slice(0, FIND_LIMIT);
         this.cursor = this.hits[0] ?? "";
@@ -451,8 +473,55 @@ export default class FileTree extends View {
         if (open && depth < 40) walk(rel, depth + 1);
       }
     };
-    walk("", 0);
+    if (this.changesOnly) this.changedRows(out, walk);
+    else walk("", 0);
     return out;
+  }
+
+  // The changes view: the paths of git status (they include the folders above each change, see parseStatus) as a
+  // tree, every folder open unless closed here (this.shut). An untracked folder is one entry of git status: it opens
+  // like a folder of the full tree (walk). Deleted files have no entry on disk: they show crossed out.
+  changedRows(out, walk) {
+    const g = this.git, kids = new Map();
+    this.changeDirs = new Set();
+    for (const rel of g.status.keys()) {
+      if (!this.showHidden && rel.split("/").some((x) => x.startsWith("."))) continue;
+      const p = dirOf(rel);
+      if (!kids.has(p)) kids.set(p, []);
+      kids.get(p).push(rel);
+      this.changeDirs.add(p);
+    }
+    // a Map per listing and one lookup per path: rows() runs a few times per key press, change sets can be large
+    const byName = new Map(), dirs = new Map();
+    const entry = (rel) => {
+      const p = dirOf(rel);
+      if (!byName.has(p)) byName.set(p, new Map((this.entries.get(p) ?? []).map((x) => [x.name, x])));
+      return byName.get(p).get(baseOf(rel));
+    };
+    const isDir = (rel) => {
+      if (!dirs.has(rel)) dirs.set(rel, kids.has(rel) || g.untracked.has(rel) || Boolean(entry(rel)?.dir));
+      return dirs.get(rel);
+    };
+    const tree = (p, depth) => {
+      const list = (kids.get(p) ?? []).sort((a, b) => Number(isDir(b)) - Number(isDir(a)) || collator.compare(baseOf(a), baseOf(b)));
+      for (const rel of list) {
+        const e = entry(rel) ?? { name: baseOf(rel), dir: isDir(rel) };
+        const open = kids.has(rel) ? !this.shut.has(rel) : e.dir && this.folders.has(rel);
+        out.push({ rel, e, depth, open });
+        if (open && depth < 40) (kids.has(rel) ? tree : walk)(rel, depth + 1);
+      }
+    };
+    tree("", 0);
+  }
+
+  // `g` and the ± button. The filter shows its matches in either view; in the changes view only changed paths match,
+  // so an active filter runs again.
+  toggleChanges(cx) {
+    this.changesOnly = !this.changesOnly;
+    this.shut = new Set();
+    this.scrollTo = this.cursor || null;
+    if (this.query) this.search(this.query, cx);
+    cx.notify();
   }
 
   inSet(set, rel) {
@@ -626,7 +695,70 @@ export default class FileTree extends View {
     const target = !cur ? (delta > 0 ? leaves[0] : leaves.at(-1))
       : delta > 0 ? leaves.find((l) => cmp(l, cur) > 0) ?? leaves[0] : leaves.findLast((l) => cmp(l, cur) < 0) ?? leaves.at(-1);
     this.cursor = target;
+    for (const d of ancestors(target)) this.shut.delete(d);
     this.open(ancestors(target), cx, () => { this.scrollTo = target; });
+  }
+
+  // ── new files ────────────────────────────────────────────────────────────────────────
+  // `c`: the folder of the row (a folder row: inside it; a file: beside it; no row: the root).
+  askCreate(cx, row) {
+    const dir = !row ? "" : row.e.dir ? row.rel : dirOf(row.rel);
+    this.confirm = null;
+    this.creating = { dir, ctx: this.ctx };
+    this.nameInput.set_value("");
+    this.focusName = true; // render focuses the field once it is in the tree
+    cx.notify();
+  }
+
+  // Creates the file (or the folder, for a name ending in /) and the folders on the way. Never overwrites: noclobber
+  // (set -C) makes `: >` fail on a file that is there, and a folder that is there is refused before mkdir.
+  doCreate(cx) {
+    const c = this.creating, name = this.nameInput.value().trim();
+    this.creating = null;
+    this.handle.focus();
+    cx.notify();
+    if (c && name && this.current(c.ctx)) cx.spawn((cx) => this.createPath(c, name, cx));
+  }
+
+  async createPath(c, name, cx) {
+    const parts = name.replace(/\/+$/, "").split("/");
+    if (name.startsWith("/") || parts.some((x) => !x || x === "." || x === "..")) {
+      notify({ title: "Not a name for a new file", body: name, level: "warning", timeout: 3000 });
+      return;
+    }
+    const rel = c.dir ? `${c.dir}/${parts.join("/")}` : parts.join("/"), folder = name.endsWith("/");
+    const script = 'set -C; [ -e "$1" ] || [ -L "$1" ] && { echo "$1 already exists" >&2; exit 1; }; '
+      + 'if [ "$2" = 1 ]; then mkdir -p -- "$1"; else mkdir -p -- "$(dirname -- "$1")" && : > "$1"; fi';
+    try {
+      const r = await exec("sh", ["-c", script, NAME, join(c.ctx.root, rel), folder ? "1" : "0"], { on: c.ctx.on });
+      if (r.code !== 0) throw new Error((r.stderr || `sh exited with ${r.code}`).trim());
+    } catch (e) {
+      notify({ title: "Could not create it", body: String(e?.message ?? e), level: "error", timeout: 4000 });
+      return;
+    }
+    if (!this.current(c.ctx)) return;
+    if (this.query) this.clearSearch(cx);
+    this.index = null;
+    this.cursor = rel;
+    for (const d of ancestors(rel)) this.shut.delete(d);
+    this.open(ancestors(rel), cx, () => { this.scrollTo = rel; });
+    this.refresh(cx);
+  }
+
+  // `O`: the row's folder (a file: the folder it is in) in the desktop's file manager. xdg-open runs on this
+  // computer, so a folder on another machine can't be shown.
+  revealInFiles(row) {
+    if (!this.root) return;
+    if (this.on) { notify({ title: "Only for folders on this computer", body: "", level: "info", timeout: 2500 }); return; }
+    const dir = join(this.root, !row ? "" : row.e.dir ? row.rel : dirOf(row.rel));
+    // a deleted folder (crossed out in the changes view): its nearest parent that is there. `open` is the opener on
+    // macOS only (on Linux it can be openvt).
+    const script = 'd=$1; while [ ! -d "$d" ] && [ "$d" != / ]; do d=$(dirname -- "$d"); done; '
+      + 'if command -v xdg-open >/dev/null 2>&1; then nohup xdg-open "$d" >/dev/null 2>&1 & '
+      + 'elif [ "$(uname)" = Darwin ]; then open "$d" >/dev/null 2>&1 & else exit 9; fi';
+    exec("sh", ["-c", script, NAME, dir])
+      .then((r) => { if (r.code === 9) notify({ title: "No xdg-open or open on this computer", body: "", level: "warning", timeout: 3000 }); })
+      .catch(() => {});
   }
 
   // ── keyboard ─────────────────────────────────────────────────────────────────────────
@@ -650,10 +782,14 @@ export default class FileTree extends View {
     cx.notify();
   }
 
-  async doDelete(cx) {
+  // The key handler's cx dies with the call: everything after the await runs in a task, whose cx lives on.
+  doDelete(cx) {
     const { rel, ctx } = this.confirm;
     this.confirm = null; cx.notify();
-    if (!this.current(ctx)) return;
+    if (this.current(ctx)) cx.spawn((cx) => this.deleteRow(rel, ctx, cx));
+  }
+
+  async deleteRow(rel, ctx, cx) {
     try {
       const r = await exec("rm", ["-rf", "--", join(ctx.root, rel)], { on: ctx.on });
       if (r.code !== 0) throw new Error((r.stderr || `rm exited with ${r.code}`).trim());
@@ -661,6 +797,7 @@ export default class FileTree extends View {
     } catch (e) {
       notify({ title: "Could not delete", body: String(e?.message ?? e), level: "error", timeout: 4000 });
     }
+    if (!this.current(ctx)) return;
     // keep the cursor near where it was: the next row, else the previous one
     const rows = this.rows(), at = rows.findIndex((x) => x.rel === rel);
     const near = rows.slice(at + 1).find((x) => !x.rel.startsWith(`${rel}/`)) ?? rows[at - 1];
@@ -678,6 +815,7 @@ export default class FileTree extends View {
       if (k === "y") this.doDelete(cx); else this.confirm = null;
       cx.stop_propagation(); cx.notify(); return;
     }
+    if (this.naming && this.creating) return;
     if (this.typing) {
       if (k === "escape") this.escape(cx);
       else if (k === "down" || k === "up") this.move(rows, k === "down" ? 1 : -1);
@@ -697,6 +835,8 @@ export default class FileTree extends View {
     if (!Object.hasOwn(ACTIONS, act)) return;
     // Esc is a bound key, so it comes here (not to key()) even while the filter has the keyboard
     if (act === "back" && this.confirm) { this.confirm = null; cx.stop_propagation(); cx.notify(); return; }
+    if (act === "back" && this.creating) { this.creating = null; this.naming = false; this.handle.focus(); cx.stop_propagation(); cx.notify(); return; }
+    if (this.naming && this.creating) return;
     if (act === "back") { this.escape(cx); cx.stop_propagation(); cx.notify(); return; }
     if (this.typing) return;
     const rows = this.rows(), cur = rows.find((r) => r.rel === this.cursor);
@@ -714,6 +854,9 @@ export default class FileTree extends View {
     else if (act === "help") this.openHelp();
     else if (act === "filter") this.input.focus();
     else if (act === "dotfiles") { this.showHidden = !this.showHidden; this.savePrefs(); }
+    else if (act === "changes") this.toggleChanges(cx);
+    else if (act === "create") { if (this.root) this.askCreate(cx, cur); }
+    else if (act === "reveal") this.revealInFiles(cur);
     else if (!cur) return;
     else if (act === "open" && cur.e.dir && !cur.open) this.toggle(cur.rel, cx);
     else if (act === "close") { if (cur.e.dir && cur.open && !this.hits) this.toggle(cur.rel, cx); else if (dirOf(cur.rel) || cur.depth) { this.cursor = dirOf(cur.rel); this.scrollTo = this.cursor; } }
@@ -781,6 +924,7 @@ export default class FileTree extends View {
       const was = focused();
       if (was?.terminal) this.back = was.terminal;
     }
+    if (this.focusName && this.creating) { this.focusName = false; cx.timer.after(0, () => { if (this.creating) this.nameInput.focus(); }); }
     const t = theme(), rows = this.rows();
     if (this.scrollTo !== null && this.scrollTo !== undefined) {
       const at = rows.findIndex((r) => r.rel === this.scrollTo);
@@ -790,6 +934,7 @@ export default class FileTree extends View {
     const btn = (id, label, tip, on, fn) => this.button(id, label, tip, on, fn, t);
     const note = this.error || (!this.root ? "No folder"
       : this.searching && !rows.length ? "Searching…" : this.hits ? (rows.length ? null : "No matches")
+      : this.changesOnly && !rows.length ? (this.loading ? "Loading changes…" : this.git.top ? "No changes" : "Not in a git repository")
       : this.loading && !rows.length ? "Loading files…" : !rows.length ? "Empty folder" : null);
     // The same frame as the other sidebar panels (mods/nvim): the sidebar's own background, a line above.
     return v_flex().id(NAME).size_full().min_h(0).overflow_hidden().bg(t.chrome).border_t(1).border_color(t.border).text_color(t.foreground).text_size(13)
@@ -800,6 +945,7 @@ export default class FileTree extends View {
         .child(h_flex().flex_none().gap(2).items_center().children([
           btn("ft-up", "↑", "Up a folder", false, () => { if (!this.root) return; this.follow = false; this.pinned = this.root.replace(/\/[^/]+\/?$/, "") || "/"; this.pinnedOn = this.on; }),
           btn("ft-home", "⌂", this.follow ? "Following the focused pane" : "Back to the focused pane's folder", this.follow, () => { this.follow = true; this.pinned = null; }),
+          btn("ft-changes", "±", this.changesOnly ? "Show the whole tree (g)" : "Only changed files (g)", this.changesOnly, (cx) => this.toggleChanges(cx)),
           btn("ft-hidden", this.showHidden ? "◉" : "○", this.showHidden ? "Hide dotfiles (.)" : "Show dotfiles (.)", this.showHidden, () => { this.showHidden = !this.showHidden; this.savePrefs(); }),
           btn("ft-send", "@", "Send the selected file to Claude (a)", false, (cx) => { const r = this.rows().find((x) => x.rel === this.cursor); if (r && !r.e.dir) this.sendToAgent(cx, r.rel); else notify({ title: "Select a file first", body: "", level: "info", timeout: 2000 }); }),
           btn("ft-collapse", "⊟", "Collapse all", false, (cx) => this.collapseAll(cx)),
@@ -810,6 +956,10 @@ export default class FileTree extends View {
         .child(svg(ICON("search")).size(12).flex_none().text_color(t.dim))
         .child(Input.new(this.input).flex_1().h_full().text_size(11.5).text_color(t.foreground))
         .when(Boolean(this.query), (el) => el.child(div().id("ft-clear").flex_none().text_size(12).text_color(t.dim).cursor_pointer().hover((s) => s.text_color(t.foreground)).on_click((_e, cx) => this.clearSearch(cx)).child("×"))))
+      .when(Boolean(this.creating), (el) => el.child(h_flex().flex_none().mx(8).mb(4).h(22).px(8).gap(6).items_center().rounded(6).bg(t.raised ?? t.canvas ?? t.background).border_1().border_color(t.accent).cursor_text()
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .child(div().flex_none().max_w(this.width * 0.45).truncate().text_size(11.5).text_color(t.dim).child(`+ ${this.creating.dir ? `${this.creating.dir}/` : "./"}`))
+        .child(Input.new(this.nameInput).flex_1().h_full().text_size(11.5).text_color(t.foreground))))
       .child(div().flex_1().min_h(0).relative().px(8)
         .child(v_virtual_list("ft-rows", rows.length, ROW, (i) => rows[i]?.rel ?? String(i), (range) => rows.slice(range.start, range.end).map((r) => this.row(r, t)))
           .track_scroll(this.scroll).size_full()

@@ -209,9 +209,12 @@
     "y": "file-tree.copy-rel",
     "shift-y": "file-tree.copy-abs",
     "d": "file-tree.delete",
+    "c": "file-tree.create",
+    "shift-o": "file-tree.reveal",
     "a": "file-tree.send",
     "/": "file-tree.filter",
     ".": "file-tree.dotfiles",
+    "g": "file-tree.changes",
     "?": "file-tree.help"
   },
   "mod:over9k-switcher": {
