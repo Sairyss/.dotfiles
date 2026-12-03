@@ -543,7 +543,7 @@ export default class Annotate extends View {
 
   // The model, the context the agent has used and its git branch, from claude/statusline.sh (what Claude Code reports to
   // its status line, and the branch of the agent's folder): at the left of the bottom bar, a pill with the model's name,
-  // a bar and "ctx 42%" (green below 60 %, amber from 60 %, red from 85 %), and next to it the branch ("*" when it has
+  // a bar and "ctx 42%" (green below 60 %, amber from 60 %, red from 85 %; the name is bold red for Fable, bold orange for Opus, dimmer for Haiku), and next to it the branch ("*" when it has
   // changes). Nothing when there is no status line of ours (or no reading yet); a part that is not known is left out.
   ctxPill(t) {
     const c = this.file?.ctx;
@@ -553,9 +553,14 @@ export default class Annotate extends View {
     const bar = has ? Math.max(2, Math.round(30 * Math.min(100, c.pct) / 100)) : 0;
     const pill = (hue2) => h_flex().flex_none().gap(6).items_center().h(20).px(8).rounded(10).bg(alpha(hue2, 0.13));
     const branchHue = t.ansi5 ?? t.accent;
+    // the model's name by what it costs: Fable (the dearest) red, Opus orange, both bold; Sonnet the regular colour,
+    // Haiku dimmer
+    const m = c.model ?? "";
+    const model = /fable/i.test(m) ? { hue: t.ansi1 ?? t.blocked, bold: true } : /opus/i.test(m) ? { hue: t.ansi3 ?? t.accent, bold: true }
+      : /haiku/i.test(m) ? { hue: t.dim } : { hue: t.muted };
     return h_flex().flex_none().gap(6).items_center().mr(6)
       .when(Boolean(c.model) || has, (el) => el.child(pill(hue)
-        .when(Boolean(c.model), (e2) => e2.child(div().flex_none().max_w(170).truncate().text_size(10.5).font_medium().text_color(t.muted).child(c.model)))
+        .when(Boolean(c.model), (e2) => e2.child(div().flex_none().max_w(170).truncate().text_size(10.5).font_medium().when(Boolean(model.bold), (e3) => e3.font_bold()).text_color(model.hue).child(c.model)))
         .when(has, (e2) => e2
           .child(div().flex_none().w(30).h(4).rounded(2).bg(alpha(hue, 0.27)).child(div().h(4).rounded(2).bg(hue).w(bar)))
           .child(div().flex_none().text_size(10.5).font_medium().text_color(hue).child(`ctx ${Math.round(c.pct)}%`)))))
@@ -2210,10 +2215,13 @@ export default class Annotate extends View {
   saveQueues() { setShared("annotate.queue", Object.fromEntries([...this.queues].filter(([, q]) => q.length))); }
   queueCount() { let n = 0; for (const q of this.queues.values()) n += q.length; return n; }
 
-  // Works at the moment: its status, or (no status known) the turn the hook reports; and for a moment after a send,
+  // Works at the moment: the turn the hook reports (the agent shown), else its status; and for a moment after a send,
   // whose status has not caught up yet.
   agentBusy(address) {
     if (Date.now() < (this.lastSend.get(address) ?? 0) + 2500) return true;
+    // The agent shown, with the hook's file read: the hook knows when a turn starts and ends. The app's status is read
+    // off the screen and can stay "working" after a command that opens a dialog in Claude Code (/model, /resume ...).
+    if (address === this.address && this.file) return Boolean(this.liveTurn() || this.echoTurn());
     const st = agents().find((a) => a.address === address)?.status;
     if (st) return st === "working";
     return address === this.address && Boolean(this.liveTurn() || this.echoTurn());

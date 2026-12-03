@@ -620,7 +620,8 @@ a comment on terminal output keeps its code block.
 
 The bottom bar shows, at its left, the agent's model and how much of its context
 it has used (the model's name, a small bar and "ctx 42%", green below 60%, amber
-from 60% and red from 85%) and, next to that, the git branch of its folder (`⎇
+from 60% and red from 85%; the model's name is bold red for Fable and bold
+orange for Opus, dimmer for Haiku, the regular colour for Sonnet) and, next to that, the git branch of its folder (`⎇
 main`, with a `*` when there are changes). Claude Code gives these to its status
 line only, so `claude/statusline.sh` (the status line `bin/herdr-app-claude
 install` sets when you have none) saves them next to the answers file as
@@ -672,8 +673,11 @@ card (the polls are quick for 15 seconds after a send). While the agent works,
 waiting messages, `Up` in the empty box takes the last one back into the box to
 edit (`Enter` queues it again), and when the agent has been idle for about a
 second (not working, not blocked) the first one is sent, then the next once that
-turn is over. `ctrl-s` sends at once whatever the agent is doing, and Claude
-Code then queues it itself. Queues are kept per agent in the app's shared state
+turn is over. "Working" is what the hooks report for the agent shown (a turn
+started and not yet ended), not the app's status, which can stay "working" after
+a dialog command such as `/model`; for other agents the app's status is used.
+`ctrl-s` sends at once whatever the agent is doing, and Claude Code then queues
+it itself. Queues are kept per agent in the app's shared state
 (`annotate.queue`): an agent you have switched away from is drained too, and
 closing the popup keeps them, but they are only sent while the popup is open.
 The text typed in the box is kept per agent too (`annotate.drafts`, stored 0.8 s
