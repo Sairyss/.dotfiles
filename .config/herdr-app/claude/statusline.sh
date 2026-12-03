@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Usage: statusline.sh < status-JSON   (Claude Code runs it as the `statusLine` command of ~/.claude/settings.json)
 # Claude Code status line: context, 5h / 7d limits, cost, model, git branch, folder. It also saves the rate limits for
-# the over9k-usage mod. No `set -e`: a status line has to print what it can when one part fails.
+# the over9k-usage mod, and the context, model and git branch for the annotate mod. No `set -e`: a status line has to
+# print what it can when one part fails.
 # Needs: bash, jq, git, awk, coreutils stat (GNU -c).
 
 input=$(cat)
@@ -45,6 +46,29 @@ context_used=$(echo "$input" | jq -r '.context_window.used_percentage // empty')
 five_hour_pct=$(echo "$input" | jq -r '.rate_limits.five_hour.used_percentage // empty')
 seven_day_pct=$(echo "$input" | jq -r '.rate_limits.seven_day.used_percentage // empty')
 total_cost=$(echo "$input" | jq -r '.cost.total_cost_usd // empty')
+
+# Save the context, the model and the git branch for herdr-app's annotate mod, next to the files claude/answers.mjs keeps
+# for this terminal (its bottom bar shows them). Called once the branch is known (below). Only inside the app and when
+# that folder exists and is ours (answers.mjs makes it on the first prompt); nothing is created here. Failures are
+# ignored.
+save_context() {
+  [ -n "$HC_TERMINAL_ID" ] && [ -z "$HERDR_PANE_ID$HERDR_SOCKET_PATH" ] || return 0
+  local uid=$UID dir tmp new file pct=null
+  case $context_used in ''|*[!0-9.]*) ;; *) pct=$context_used ;; esac
+  [ "$pct" != null ] || [ -n "$model" ] || [ -n "$branch" ] || return 0
+  dir=${XDG_RUNTIME_DIR:-/run/user/$uid}
+  [ -d "$dir" ] || dir=${TMPDIR:-/tmp}
+  dir=$dir/herdr-app-answers-$uid
+  [ -d "$dir" ] && [ ! -L "$dir" ] && [ -O "$dir" ] || return 0
+  new=$(jq -nc --argjson p "$pct" --arg m "$model" --arg b "$branch" --arg d "$dirty" \
+    '{pct: $p, model: $m, branch: $b, dirty: ($d != "")}' 2>/dev/null) || return 0
+  file=$dir/${HC_TERMINAL_ID//[^A-Za-z0-9_.-]/_}.ctx
+  # the status line refreshes often and mostly says the same: write only a change
+  [ "$new" = "$(cat "$file" 2>/dev/null)" ] && return 0
+  tmp=$dir/.ctx.$$
+  (umask 077; printf '%s\n' "$new" > "$tmp") 2>/dev/null && mv -f "$tmp" "$file" 2>/dev/null || rm -f "$tmp" 2>/dev/null
+  return 0
+}
 
 # Real ESC bytes via ANSI-C quoting — NOT double-quoted strings
 RESET=$'\033[0m'
@@ -90,6 +114,7 @@ if [ -n "$cwd" ]; then
     git_segment="${SEP}${PURPLE}${branch}${dirty}${RESET}"
   fi
 fi
+save_context
 
 # Helper: render a compact 5-char dot bar with half-step resolution (0-100)
 # ● (U+25CF) full, ◉ (U+25C9) half-step, ○ (U+25CB) empty — all in bar color.

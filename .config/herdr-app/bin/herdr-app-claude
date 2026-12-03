@@ -2,9 +2,8 @@
 # Usage: herdr-app-claude install | status
 # Sets up Claude Code for the app on this machine; safe to run again.
 #   install  registers the plugin in claude/ (the hooks for mods/file-tree and mods/annotate) as a local marketplace and
-#            installs it at user scope. The jobs hook (claude/jobs-plugin, a plugin of its own) is off: it is only
-#            installed with HERDR_APP_CLAUDE_JOBS=1 (and lib/jobs.js CLAUDE_JOBS = true), otherwise an installed copy
-#            is removed. It also sets ~/.claude/settings.json's statusLine to claude/statusline.sh when no
+#            installs it at user scope. The jobs hook (claude/jobs-plugin, a plugin of its own) is installed too (the jobs mods list
+#            its jobs only with lib/jobs.js CLAUDE_JOBS = true; annotate uses its labels anyway); with HERDR_APP_CLAUDE_JOBS=0 an installed copy is removed instead. It also sets ~/.claude/settings.json's statusLine to claude/statusline.sh when no
 #            status line is set yet (one of your own is left alone, and said so)
 #   status   shows what is set up, exit 1 when something is missing (a status line of your own counts as set up)
 # The plugin is registered from the repo's folder, not its stowed copy: stow's links point outside the plugin folder,
@@ -18,7 +17,7 @@ settings=${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json
 name=herdr-app
 plugin=$name@$name
 jobs_plugin=$name-jobs@$name
-jobs_on=${HERDR_APP_CLAUDE_JOBS:-0}
+jobs_on=${HERDR_APP_CLAUDE_JOBS:-1}
 # what settings.json's statusLine runs: through the variables, so the same line works on every machine
 statusline='bash "${HERDR_APP_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr-app}/claude/statusline.sh"'
 
@@ -64,7 +63,7 @@ case ${1:-} in
       "") in_home claude plugin install "$plugin" --scope user ;;
       *) die "plugin $plugin: $state" ;;
     esac
-    # the jobs hook: on only when asked for; otherwise an installed copy goes
+    # the jobs hook: installed unless HERDR_APP_CLAUDE_JOBS=0, which removes an installed copy
     jstate=$(plugin_state "$jobs_plugin")
     if [[ $jobs_on == 1 ]]; then
       case $jstate in
@@ -104,7 +103,7 @@ case ${1:-} in
       echo "plugin $jobs_plugin: ${jstate:-not installed}"
       [[ $jstate == enabled ]] || ok=1
     else
-      echo "plugin $jobs_plugin: ${jstate:+installed, but } off (HERDR_APP_CLAUDE_JOBS=1 turns it on)"
+      echo "plugin $jobs_plugin: ${jstate:+installed, but } off (HERDR_APP_CLAUDE_JOBS=0)"
       [[ -z $jstate ]] || ok=1
     fi
     cur=$(current_statusline)

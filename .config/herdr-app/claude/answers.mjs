@@ -1,12 +1,15 @@
 #!/usr/bin/env node
 // Claude Code hook -> mods/annotate: at the end of every turn (Stop) the final answer is added to a small file for
 // the terminal Claude lives in, which the annotate mod reads (on this machine or, through `exec --on`, from another).
-// Usage (stdin = the hook's JSON):  answers.mjs [prompt|step|end]
+// Usage (stdin = the hook's JSON):  answers.mjs [prompt|step|todos|compacting|compacted|resume|end]
 // With `prompt` (UserPromptSubmit) it only remembers the prompt; the next Stop stores it with the answer. With `step`
 // (PostToolUse / PostToolUseFailure of Bash and the file edits) it appends the command or the diff to <terminal>.steps,
 // one JSON line each (an append, so tool calls that end at once do not lose each other); the next Stop moves them into
-// the answer, a prompt drops what is left. With `end` (SessionEnd) it deletes the terminal's files, so a later session
-// on the same terminal id does not show these.
+// the answer, a prompt drops what is left. With `todos` (PostToolUse of TodoWrite) it replaces <terminal>.todos, the
+// session's current task list ({ session, todos: [{ c, s, a? }] }: content, status pending / in_progress / completed,
+// the "doing" form), which the mod draws as a checklist while a turn runs (and ignores when its session is not the
+// answers file's). With `end` (SessionEnd) it deletes the terminal's files, so a later session on the same terminal id
+// does not show these. <terminal>.ctx ({ pct, model, branch, dirty }: the context used, the model, the git branch) is not written here but by claude/statusline.sh.
 // File: <runtime dir>/herdr-app-answers-<uid>/<terminal>.json = { session, next, prompt?, promptAt?, answers: [{ n, at,
 // text, prompt?, steps? }] }, where a step is { t: "bash", cmd, desc?, ok, bg? } (bg: sent to the background, still running),
 // { t: "edit", path, add, del, diff?, created?, cut? } (also for the files a command changed; diff: the unified hunks,
@@ -21,8 +24,12 @@
 import { appendFileSync, closeSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, chmodSync, statSync, unlinkSync, writeFileSync } from "fs";
 
 const KEEP = 20;
+const RESUME_TURNS = 5; // turns read from the transcript of a resumed conversation
 const PROMPT_MAX = 4000; // characters of a prompt kept (the file is private, but stays small)
 const promptMode = process.argv[2] === "prompt", endMode = process.argv[2] === "end", stepMode = process.argv[2] === "step";
+const todosMode = process.argv[2] === "todos";
+const resumeMode = process.argv[2] === "resume";
+const compactMode = process.argv[2] === "compacting" || process.argv[2] === "compacted";
 // Steps are capped so the file stays quick to rewrite and to read through `exec`: a command, a diff, and all of a turn.
 const CMD_MAX = 2000, DIFF_MAX = 6000, STEPS_MAX = 30000, STEPS_COUNT = 200;
 const TEXT_MAX = 200000; // characters of one answer kept: all of them are re-read and written on every turn
@@ -124,12 +131,13 @@ function fromTranscript(path) {
   return "";
 }
 
-const text = promptMode || endMode || stepMode ? "" : (typeof input.last_assistant_message === "string" && input.last_assistant_message.trim()
+const text = promptMode || endMode || stepMode || todosMode || compactMode || resumeMode ? "" : (typeof input.last_assistant_message === "string" && input.last_assistant_message.trim()
   ? input.last_assistant_message
   : input.transcript_path ? fromTranscript(input.transcript_path) : "").trim();
-// Claude Code also sends its own messages as prompts (a finished background task's <task-notification>, reminders):
-// they are not what the user typed, so they are not shown as "YOU". (mods/annotate filters the same, for old files.)
-const SYSTEM_PROMPT = /^\s*<(task-notification|system-reminder|local-command-[\w-]+)[\s>]/;
+// Claude Code also sends its own messages as prompts (a finished background task's <task-notification>, reminders,
+// the report of a sub-agent or another session as <agent-message>), a line of prose at most in front: they are not what
+// the user typed, so they are not shown as "YOU". (mods/annotate filters the same, for old files.)
+const SYSTEM_PROMPT = /^[^<]{0,100}<(task-notification|system-reminder|agent-message|teammate-message|local-command-[\w-]+)[\s>][\s\S]*<\/\1>\s*$/;
 const promptText = promptMode && typeof input.prompt === "string" && !SYSTEM_PROMPT.test(input.prompt) ? input.prompt.trim().slice(0, PROMPT_MAX) : "";
 const newSteps = stepMode ? stepsOf(input) : [];
 if (stepMode && newSteps.length === 0) process.exit(0);
@@ -149,13 +157,82 @@ chmodSync(dir, 0o700);
 const path = `${dir}/${term.replace(/[^\w.-]/g, "_")}.json`;
 const stepsPath = path.replace(/\.json$/, ".steps");
 const drop = (p) => { try { unlinkSync(p); } catch { /* none */ } };
-if (endMode) { drop(path); drop(stepsPath); process.exit(0); }
+const todosPath = path.replace(/\.json$/, ".todos");
+if (endMode) { drop(path); drop(stepsPath); drop(todosPath); drop(path.replace(/\.json$/, ".ctx")); process.exit(0); }
+if (todosMode) {
+  const list = Array.isArray(input.tool_input?.todos) ? input.tool_input.todos : [];
+  const todos = list.slice(0, 40).filter((x) => x && typeof x.content === "string").map((x) => ({
+    c: x.content.slice(0, 200), s: ["pending", "in_progress", "completed"].includes(x.status) ? x.status : "pending",
+    ...(typeof x.activeForm === "string" && x.activeForm ? { a: x.activeForm.slice(0, 200) } : {}) }));
+  if (todos.length) writeFileSync(todosPath, JSON.stringify({ session: input.session_id ?? null, todos }), { mode: 0o600 });
+  else drop(todosPath);
+  process.exit(0);
+}
+// Resume (SessionStart "resume"): a resumed conversation has no file yet (the answers are written at the end of a turn),
+// so the mod would say "No answer yet" until the first prompt. The last RESUME_TURNS turns are read from the transcript
+// instead (each: the prompt typed, and the last text the agent wrote before the next one), unless the file already
+// holds this session. No steps (they are not kept in the file either once old).
+if (resumeMode) {
+  try { if (JSON.parse(readFileSync(path, "utf8")).session === (input.session_id ?? null)) process.exit(0); } catch { /* none */ }
+  const turns = [];
+  let skip = false;
+  try {
+    const size = statSync(input.transcript_path).size, start = Math.max(0, size - TAIL);
+    const buf = Buffer.alloc(size - start);
+    const fd = openSync(input.transcript_path, "r");
+    try { readSync(fd, buf, 0, buf.length, start); } finally { closeSync(fd); }
+    for (const line of buf.toString("utf8").split("\n")) {
+      let e; try { e = JSON.parse(line); } catch { continue; }
+      if (!e || e.isSidechain || e.isMeta || e.isCompactSummary) continue;
+      const c = e.message?.content;
+      if (e.type === "user") {
+        const t = typeof c === "string" ? c : (Array.isArray(c) ? c.filter((b) => b?.type === "text").map((b) => b.text).join("\n") : "");
+        if (!t.trim()) continue; // tool results have no text blocks
+        skip = SYSTEM_PROMPT.test(t) || /^\s*<(command-name|local-command)/.test(t); // the agent's reply to one is not an answer
+        if (skip) continue;
+        turns.push({ prompt: t.trim().slice(0, PROMPT_MAX), text: "", at: Date.parse(e.timestamp) || 0 });
+      } else if (e.type === "assistant" && turns.length && !skip) {
+        const t = (Array.isArray(c) ? c : []).filter((b) => b?.type === "text").map((b) => b.text).join("\n\n").trim();
+        if (t) { turns.at(-1).text = t.slice(0, TEXT_MAX); turns.at(-1).at = Date.parse(e.timestamp) || turns.at(-1).at; }
+      }
+    }
+  } catch { /* no transcript */ }
+  const done = turns.filter((x) => x.text).slice(-RESUME_TURNS);
+  if (!done.length) process.exit(0);
+  const now = Date.now();
+  const file = { session: input.session_id ?? null, next: done.length + 1,
+    answers: done.map((x, i) => ({ n: i + 1, at: x.at || now, text: x.text, prompt: x.prompt })) };
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(file), { mode: 0o600 });
+  renameSync(tmp, path);
+  process.exit(0);
+}
+// Compaction (PreCompact -> `compacting`, SessionStart "compact" -> `compacted`): the answers file gets `compacting` =
+// { at, trigger } while it runs, and `compacted` = { at } once it is over (the mod shows both). A turn that was only
+// the /compact command ends with it: its prompt, and the steps, are dropped, as a Stop would.
+if (compactMode) {
+  let file = { session: input.session_id ?? null, next: 1, answers: [] };
+  try {
+    const old = JSON.parse(readFileSync(path, "utf8"));
+    if (old && Array.isArray(old.answers) && Number.isInteger(old.next) && old.session === file.session) file = old;
+  } catch { /* none yet */ }
+  if (process.argv[2] === "compacting") file.compacting = { at: Date.now(), trigger: input.trigger === "auto" ? "auto" : "manual" };
+  else {
+    delete file.compacting;
+    file.compacted = { at: Date.now() };
+    if (/^\s*\/compact\b/.test(file.prompt ?? "")) { delete file.prompt; delete file.promptAt; drop(stepsPath); }
+  }
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(file), { mode: 0o600 });
+  renameSync(tmp, path);
+  process.exit(0);
+}
 // One write for all of a call's steps, so another call's steps can't land between them.
 if (stepMode) { appendFileSync(stepsPath, newSteps.map((x) => `${JSON.stringify(x)}\n`).join(""), { mode: 0o600 }); process.exit(0); }
 // A prompt that is not the user's (see SYSTEM_PROMPT) is no new turn: leave the running turn, and its steps, alone.
 if (promptMode && !promptText) process.exit(0);
 // A prompt starts a turn: steps left over (a turn cut short with no Stop) belong to none.
-if (promptMode) drop(stepsPath);
+if (promptMode) { drop(stepsPath); drop(todosPath); }
 const steps = promptMode ? [] : readSteps(stepsPath);
 if (!promptMode) drop(stepsPath);
 if (promptMode ? !promptText : !text) process.exit(0);
@@ -171,6 +248,7 @@ const save = () => {
   renameSync(tmp, path);
 };
 if (promptMode) {
+  delete file.compacting; // a compaction that never reported its end is over by the next prompt
   file.prompt = promptText;
   file.promptAt = Date.now(); // a turn is running: the mod shows it live (prompt set, no answer yet)
   save();
@@ -179,11 +257,11 @@ if (promptMode) {
   // next one, and what it did since belongs to this answer.
   const last = file.answers.at(-1);
   if (steps.length) last.steps = capSteps([...(last.steps ?? []), ...steps]);
-  if (file.prompt || steps.length) { delete file.prompt; delete file.promptAt; save(); }
+  if (file.prompt || steps.length || file.compacting) { delete file.prompt; delete file.promptAt; delete file.compacting; save(); }
 } else {
   file.answers.push({ n: file.next++, at: Date.now(), text: text.slice(0, TEXT_MAX), ...(file.prompt ? { prompt: file.prompt } : {}),
     ...(steps.length ? { steps } : {}) });
-  delete file.prompt; delete file.promptAt;
+  delete file.prompt; delete file.promptAt; delete file.compacting;
   file.answers = file.answers.slice(-KEEP);
   save();
 }

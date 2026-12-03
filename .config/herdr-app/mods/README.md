@@ -445,7 +445,8 @@ without the indent the lines share), or for neovim the file and lines. The
 folder and branch are said once on a "Context" line, and per comment only when
 they differ; ESC characters are removed. A blocked agent is refused
 ("nothing was sent"), and the comments are kept if delivery fails. After
-either, the comments move to an archive and an Undo bar brings the batch back.
+either, the comments move to an archive and an Undo bar brings the batch back;
+the bar goes away by itself after 20 seconds (the history still has Restore).
 "Copy as Markdown" is the only thing that uses the clipboard; "Clear" asks
 twice.
 
@@ -563,22 +564,139 @@ treated as finished. The view keeps your cursor on a poll; it follows the newest
 answer only when the cursor was on it and no comment or handoff box is open. The
 timings are `POLL_LIVE_MS`, `POLL_IDLE_MS` and `LIVE_STALE_MS` in `main.js`.
 
+The live card also shows what the turn is doing and where it is. Its header has
+a clock (time since you sent the prompt, redrawn every second while a turn runs)
+and, when the jobs hook is on (`claude/jobs-plugin`, see "Jobs" below),
+"Running" with the command Claude has been running for more than a few seconds
+and how long, read from the job labels on its terminal; otherwise "Thinking…"
+(pulsing) before the first step and "Working…" after. Claude's task list
+(TodoWrite, stored by `answers.mjs todos` in `<terminal>.todos`) is drawn as a
+TASKS strip: done/total, a bar, a check per finished item, a spinner on the one
+in progress (its "doing" wording) and a ring for the rest, ten rows at most
+around the current one. When the agent waits for you (the app's own `blocked`
+status: a permission prompt or a question) a "Waiting for you" card with a
+pulsing dot comes under the cards, and the header says "needs you"; there is no
+key to jump to the agent, use your own. New cards and rows (steps, tasks,
+sub-agents) fade in; what is already there when the popup opens does not. An
+answer that arrives while the popup is open fades in block by block (each block
+starts 90 ms after the one before, up to the twelfth), since its text only
+exists once the turn ends and so cannot stream. When you have scrolled up and
+something goes on below, a chip "↓ working · 3 new" floats at the bottom right;
+click it, or press `G`, to go to the end; `j` (or `ctrl-d`) past the last block
+of the last answer goes there too.
+
+Sub-agents the agent runs (Claude Code's Task agents and background commands,
+the same ones the agents sidebar lists under it) show in a "SUB-AGENTS" card
+under the answers: a spinner and the name while one runs ("needs you" when it is
+blocked), then a check and "done" with how long it ran, or a cross and "failed",
+for a minute before it is dropped. They come from the app's live `terminals()`
+list (the agent's `records` and the terminals it started), so no hook or file is
+involved and agents on other machines work the same. The mod only knows what it
+saw while the popup was open: one already running when it opened shows "done"
+without a duration. The list is looked at on every poll tick (every second while
+anything runs).
+
+The popup follows you: when another agent gets the focus (`alt-h` / `alt-l`, the
+prefix keys, a click) it switches to that agent within a third of a second, and
+the header names the agent shown. A focus on something that is no agent (a
+shell, a panel) changes nothing. It does not switch while a comment, search,
+handoff or chat box is open, so what you are writing stays with the agent it was
+about; an unsent chat message is kept per agent. This relies on the app
+reporting the focus while the popup is open (`focused()`); `FOLLOW_MS` in
+`main.js` is the check interval.
+
+`P` pastes all of Review's comments into the agent shown (into its prompt,
+nothing submitted, agents on this computer only) and `E` sends them (typed and
+submitted, also for agents on other machines); the footer shows both buttons
+(`P` with the count) when there are comments. The annotate mod does not build
+the message: it makes the agent shown the one Review delivers to (the same
+`review.target` as choosing it in Review's panel, which then stays chosen) and
+runs Review's `review.paste` or `review.send`, so the message, the archive and
+Undo are Review's. Review's panel must be alive (show it once after a start with
+`ctrl-g P`); if the comments are still there 2.5 seconds later the popup says
+so. A blocked agent is refused. In that message a comment on an answer quotes
+the answer's Markdown as a blockquote with your comment below it as plain text;
+a comment on terminal output keeps its code block.
+
+The bottom bar shows, at its left, the agent's model and how much of its context
+it has used (the model's name, a small bar and "ctx 42%", green below 60%, amber
+from 60% and red from 85%) and, next to that, the git branch of its folder (`⎇
+main`, with a `*` when there are changes). Claude Code gives these to its status
+line only, so `claude/statusline.sh` (the status line `bin/herdr-app-claude
+install` sets when you have none) saves them next to the answers file as
+`<terminal>.ctx`, and the mod reads them in the same `exec` as the rest. The
+branch is the one the status line already finds, on the agent's own machine.
+With a status line of your own, or on a machine where ours is not set, nothing
+is shown. The reading is the one of the agent's last status line refresh, and
+`SessionEnd` deletes it.
+
+While the conversation is being compacted (`/compact`, or Claude Code's own when
+the context fills) a "Compacting the conversation…" card with a spinner and a
+clock sits under the answers ("Auto-compacting…" for the automatic one), and a
+"Context compacted" note takes its place for a minute. It is driven by two more
+hooks of `claude/answers.mjs`: `PreCompact` (`compacting`) and `SessionStart`
+with the `compact` matcher (`compacted`), which set `compacting` and `compacted`
+in the answers file; a `/compact` that was the whole turn ends with it. Claude
+Code does not report what the compaction says, so only its start and end are
+shown. A compaction whose end is never reported is dropped from the screen after
+15 minutes.
+
+A resumed conversation (`claude --resume`, `/resume`) has no answers yet, since
+they are written at the end of a turn. `SessionStart` with the `resume` matcher
+(`answers.mjs resume`) reads the last five turns (your prompt and the agent's
+last text of each) from the transcript into the answers file, so the popup
+shows them at once; it does nothing when the file already holds the session.
+Steps and diffs of those turns are not restored.
+
+Typing `/` at the start of the chat box lists the slash commands and skills of
+the agent, filtered as you type the name: `Up` / `Down` (or `ctrl-p` / `ctrl-n`)
+pick one and `Enter` completes it (and sends it when it is already typed in
+full; `Tab` is taken by the app before a mod sees it). The list comes from
+`claude/commands.mjs`, run by `exec` on the agent's machine in the agent's
+folder when the box opens (kept for a minute): the skills and commands of
+`~/.claude` (or `$CLAUDE_CONFIG_DIR`) and of `.claude/` in that folder and its
+parents, those of the installed and synced plugins (named `plugin:name`), and
+the few of Claude Code's own commands that need no dialog (`/compact`, `/clear`,
+`/init`; the ones that open a menu or print into the terminal, like `/model` or
+`/resume`, are left out). It needs node and the script on that machine; without
+them the list stays empty. Synced skills show without their namespace, so one
+that Claude Code names `group:skill` may need that full name.
+
 A box at the bottom is a chat with the agent: `i` (or a click) starts typing,
-A box at the bottom is a chat with the agent: `i` (or a click) starts typing,
-`Enter` (or `ctrl-s`) sends what you typed as a prompt, `Shift-Enter` is a new
-line and `Esc` leaves the box (the text stays; the next `Esc` closes the popup).
-It sends with `hc send`, typed and submitted like the Review panel's "Send", so
-it works for agents on other machines too, and the turn it starts shows as the
-live card (the polls are quick for 15 seconds after a send). An agent that waits
-for an answer (a permission prompt) is not written to. A draft left in its
-prompt makes `hc send` wait; after a minute the mod gives up and says so, and
-your text stays in the box, but the message may still be sent once the draft is
-cleared. Nothing is sent without `Enter`.
+`Enter` sends what you typed as a prompt, `Shift-Enter` is a new line and `Esc`
+leaves the box (the text stays; the next `Esc` closes the popup). It sends with
+`hc send`, typed and submitted like the Review panel's "Send", so it works for
+agents on other machines too, and the turn it starts shows at once as the live
+card (the polls are quick for 15 seconds after a send). While the agent works,
+`Enter` queues the message instead: a "QUEUED" card under the answers lists the
+waiting messages, `Up` in the empty box takes the last one back into the box to
+edit (`Enter` queues it again), and when the agent has been idle for about a
+second (not working, not blocked) the first one is sent, then the next once that
+turn is over. `ctrl-s` sends at once whatever the agent is doing, and Claude
+Code then queues it itself. Queues are kept per agent in the app's shared state
+(`annotate.queue`): an agent you have switched away from is drained too, and
+closing the popup keeps them, but they are only sent while the popup is open.
+The text typed in the box is kept per agent too (`annotate.drafts`, stored 0.8 s
+after the last key and when the popup closes), so reopening the popup brings it
+back; a sent message is removed from it. An agent that waits for an answer (a
+permission prompt) is not written to. A draft left in its prompt makes `hc send`
+wait; after a minute the mod gives up and says so, and your text stays in the
+box, but the message may still be sent once the draft is cleared. The box is the
+shared editor of `lib/input.js`, so it has its vim normal mode: `Esc` (or
+`ctrl-q`) switches to it from insert mode, and `Esc` in normal mode leaves the
+box (`ctrl-q` toggles back), with motions, `i a o` and the operators `d c y`
+(see the top of that file), and the hint line says NORMAL while it is on.
+Nothing is sent without `Enter`.
+
+Your own messages (the YOU box over an answer and over the live card) are drawn
+as Markdown too, with the renderer of the answers.
 
 Messages Claude Code sends as prompts itself (a finished background task's
-`<task-notification>`, reminders) are not shown as "YOU": the hook skips them,
-leaving the running turn and its steps alone (a turn that such a message starts
-alone has no live card), and the mod hides them in files written before.
+`<task-notification>`, reminders, the report of a sub-agent or another session
+as `<agent-message>`, with a line of prose in front at most) are not shown as
+"YOU": the hook skips them, leaving the running turn and its steps alone (a turn
+that such a message starts alone has no live card), and the mod hides them in
+files written before.
 
 The answer is drawn one block at a time (a paragraph, a list, a code fence...,
 the same split as `mods/md-preview`), and the cursor is a block, marked by a bar
@@ -706,14 +824,16 @@ terminal (`hc label`: `job`, `job.cmd`, `job.start`, `job.end`, `job.state`,
   `--linger`.
   `HERDR_APP_JOBS_THRESHOLD` applies to them too.
 - `claude/jobs-plugin/jobs.mjs`, a Claude Code hook for the Bash commands
-  Claude runs. Off by default (see below).
+  Claude runs. On by default (see below).
   `HERDR_APP_JOBS_THRESHOLD` applies to it too.
 
-### Tracking Claude's commands (off)
+### Tracking Claude's commands
 
-Disabled: the hook is not installed and `CLAUDE_JOBS` in `lib/jobs.js` is
-`false`, so the mod ignores jobs with `job.src=claude`. To enable it set
-`CLAUDE_JOBS = true` and run `HERDR_APP_CLAUDE_JOBS=1 herdr-app-claude install`.
+`herdr-app-claude install` installs the hook (the plugin `herdr-app-jobs`),
+but `CLAUDE_JOBS` in `lib/jobs.js` is `false`, so the mod does not list jobs
+with `job.src=claude`. Set it to `true` to list them. To remove the hook run
+`HERDR_APP_CLAUDE_JOBS=0 herdr-app-claude install`. The annotate mod's
+"Running" line reads the same labels, whatever `CLAUDE_JOBS` says.
 
 The hook sets the same labels plus `job.src=claude`, which makes the mod list
 a job of an agent's terminal. How to hook it into Claude Code (the

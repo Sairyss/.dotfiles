@@ -29,9 +29,10 @@ export const SRC = {
   run: { tag: "run", name: "herdr-run", hue: "purple", notify: true, restart: true, history: true, ownsTab: true, wrapper: true },
   claude: { tag: "claude", name: "run by Claude", hue: "amber", agent: true, comm: "claude", history: true },
 };
-// Claude's own commands as jobs (claude/jobs-plugin/jobs.mjs) are off: with false a job labelled job.src=claude is
-// ignored (and no hook sends one, see bin/herdr-app-claude). Set true, and install the hook with
-// HERDR_APP_CLAUDE_JOBS=1 herdr-app-claude install, to bring them back.
+// Claude's own commands as jobs (claude/jobs-plugin/jobs.mjs): with false a job labelled job.src=claude is ignored
+// (the hook, installed by default, still sends them; see bin/herdr-app-claude). True needs the hook, installed with
+// herdr-app-claude install (on by default; HERDR_APP_CLAUDE_JOBS=0 opts out). The hook stays installed with this false:
+// mods/annotate shows the command that is running from the same labels.
 export const CLAUDE_JOBS = false;
 export const RANK = { working: 0, failed: 1, done: 2 };
 

@@ -33,7 +33,7 @@ layouts, state, sockets, `.d.ts` files). That state is not tracked;
 | `mods/jobs/` | Long-running commands at the bottom of the sidebar |
 | `zsh/jobs.zsh` | zsh hook that publishes slow commands for `mods/jobs/` |
 | `claude/`, `bin/herdr-app-claude` | Claude Code plugin with the hooks for `mods/jobs/` and `mods/file-tree/` (see "Claude Code hooks") |
-| `claude/jobs-plugin/` | Optional, off by default: Claude Code hook (`jobs.mjs`) that publishes Claude's slow Bash commands for `mods/jobs/` |
+| `claude/jobs-plugin/` | Claude Code hook (`jobs.mjs`, on by default; `HERDR_APP_CLAUDE_JOBS=0` skips it) that publishes Claude's slow Bash commands for `mods/jobs/` |
 | `claude/statusline.sh` | Claude Code status line; also saves the rate limits for the over9k-usage mod |
 | `mods/jobs-popup/`, `bin/herdr-app-jobs` | `prefix o`: every job with its details, and buttons to stop a running one |
 | `mods/slack-unread/` | New Slack messages in the right panel, read-only |
@@ -120,17 +120,20 @@ by `bin/herdr-app-claude install` (a plugin can't set it):
 `claude/` is a Claude Code plugin (and a marketplace holding only it). Its hooks
 (`claude/hooks/hooks.json`) feed two mods: `mods/file-tree/bridge.mjs` records the files Claude reads and changes for the
 file tree. `claude/answers.mjs` (`Stop`, `UserPromptSubmit`, `PostToolUse`,
-`PostToolUseFailure`, `SessionEnd`) saves each turn's final answer, its prompt
-and the commands and diffs of the turn, the last 20 per terminal, for the
-annotate mod (`mods/annotate/`).
+`PostToolUseFailure`, `PreCompact`, `SessionStart`, `SessionEnd`) saves each
+turn's final answer, its prompt, the task list (TodoWrite) and the commands and
+diffs of the turn, the last 20 per terminal, for the annotate mod
+(`mods/annotate/`). `claude/commands.mjs` lists the slash commands and skills of
+a folder, for that mod's chat box.
 
-Claude's slow Bash commands in the jobs panel (`claude/jobs-plugin/jobs.mjs`,
-a plugin of its own, `herdr-app-jobs`) are off. To turn them on, set
-`CLAUDE_JOBS = true` in `lib/jobs.js` and run
-`HERDR_APP_CLAUDE_JOBS=1 bin/herdr-app-claude install`; a plain `install`
-removes the plugin again. With it on, a command auto mode refuses
-(`PermissionDenied`) ends its job as failed; one denied at a prompt is dropped
-once no process of Claude runs it.
+Claude's slow Bash commands in the jobs panel (`claude/jobs-plugin/jobs.mjs`, a
+plugin of its own, `herdr-app-jobs`) are not listed: `bin/herdr-app-claude
+install` installs the hook, but `CLAUDE_JOBS` in `lib/jobs.js` is `false` (the
+annotate mod's "Running" line uses the same labels). To list them, set
+`CLAUDE_JOBS = true`; to drop the hook, run `HERDR_APP_CLAUDE_JOBS=0
+bin/herdr-app-claude install`. With it listed, a command auto mode refuses (`PermissionDenied`)
+ends its job as failed; one denied at a prompt is dropped once no process of
+Claude runs it.
 
 `install.sh` sets it up when Claude is installed; run `bin/herdr-app-claude
 install` yourself after installing Claude later (safe to run again;

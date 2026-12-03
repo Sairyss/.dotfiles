@@ -13,7 +13,7 @@
 //                   they are sent (kind: null, or a tag, see KINDS)
 //                   A comment from neovim (nvim/lua/plugins/herdr/app-review.lua) also has ref ("@path#L10-12"), path, start, end, lang: the agent
 //                   gets the reference, the panel shows `text` (the code) highlighted.
-//   review.sent     { items } the last batch that went out, for Undo (cleared by the next comment)
+//   review.sent     { items, at } the last batch that went out, for Undo (cleared by the next comment, and shown for 20 s)
 //   review.archive  [{ id, at, target, items }] the last 20 batches that went out
 //   review.target   the agent's address the person chose (else it is guessed, see pickTarget)
 //   review.handled  id of the last capture this mod took, so one capture opens one dialog
@@ -72,7 +72,9 @@ const spaceOf = (terminal) => {
   return (tab && spaces().find((sp) => sp.tabs.some((tb) => tb.id === tab))?.id) ?? curSpace();
 };
 const archiveOf = () => { const sp = curSpace(); return (shared(K.archive) ?? []).filter((b) => isMine(b, sp)); };
-const sentOf = () => { const s = shared(K.sent); return s && isMine(s, curSpace()) ? s : null; };
+// The bar with Undo after a send goes away by itself after this long (the batch stays in the history, with Restore).
+const SENT_MS = 20000;
+const sentOf = () => { const s = shared(K.sent); return s && isMine(s, curSpace()) && Date.now() - (s.at ?? 0) < SENT_MS ? s : null; };
 // The UTF-8 size of a text: the app's runtime has no TextEncoder, and encodeURIComponent throws on a lone surrogate.
 const utf8Length = (text) => { let n = 0; for (const ch of text) { const c = ch.codePointAt(0); n += c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4; } return n; };
 
@@ -127,14 +129,11 @@ function cardDiff(item) {
   return { path, text: [`@@ -${item.start ?? 1} +${item.start ?? 1} @@`, ...code.map((l) => ` ${l}`)].join("\n") };
 }
 
-// The message the agent gets. Comments are in the order they were made. ESC is removed: it would end a paste.
+// The message the agent gets. Comments are in the order they were made. A comment on terminal output quotes it in a
+// code block with the comment as a blockquote; one on an agent's answer quotes it as a blockquote, the comment plain. ESC is removed: it would end a paste.
 function buildPrompt(list) {
   const n = list.length;
-  const out = [
-    `# Review comments on terminal output (${n})`,
-    "",
-    "Each comment below quotes the terminal text it is about, or names the file and lines (@path#Lstart-end) it is about. Go through them in order and tell me what you changed or why you didn't.",
-  ];
+  const out = [`# Review comments on terminal output (${n})`];
   // Where the comments were made (machine, folder, branch): said once when it is the same for all, else per comment.
   const whereOf = (item) => [item.machine, tilde(item.cwd), item.branch ? `branch ${item.branch}` : null].filter(Boolean).join(", ");
   const same = list.every((item) => whereOf(item) === whereOf(list[0])) && whereOf(list[0]);
@@ -148,7 +147,14 @@ function buildPrompt(list) {
       const f = fence(item.text);
       out.push(item.ref, "", `${f}diff`, String(item.text).replace(/\s+$/, ""), f, "");
     } else if (item.ref) out.push(item.ref, "");
-    else {
+    else if (isAnswer(item)) {
+      // an agent's answer is Markdown already: quoted as such (a code block would show its source), the comment below it
+      const quote = String(item.text).replace(/^(?:[ \t]*\n)+/, "").replace(/\s+$/, "");
+      for (const line of quote.split(/\r?\n/)) out.push(line ? `> ${line}` : ">");
+      out.push("");
+      out.push(...item.comment.split(/\r?\n/));
+      return;
+    } else {
       const text = dedent(item.text).replace(/^(?:[ \t]*\n)+/, "").replace(/\s+$/, "");
       const f = fence(text);
       out.push(f, text, f, "");
@@ -452,7 +458,9 @@ export default class Review extends View {
         if (r.code !== 0) throw new Error(r.stderr.trim() || `hc send exited with ${r.code}`);
       }
       setShared(K.archive, [{ id: newId(), at: Date.now(), space: curSpace(), mode, target: target.address, items: list }, ...(shared(K.archive) ?? [])].slice(0, ARCHIVE_KEEP));
-      setShared(K.sent, { space: curSpace(), items: list, to: agentLabel(target), verb: mode === "paste" ? "Pasted" : "Sent" });
+      const at = Date.now();
+      setShared(K.sent, { space: curSpace(), items: list, to: agentLabel(target), verb: mode === "paste" ? "Pasted" : "Sent", at });
+      cx.timer.after(SENT_MS + 200, () => { if (shared(K.sent)?.at === at) setShared(K.sent, null); });
       // from the list as it is now (comments may have come in or changed while this was being delivered)
       const gone = new Set(list.map((i) => i.id));
       putItems(getItems().filter((i) => !gone.has(i.id)));

@@ -9,6 +9,7 @@
 // the Stop that ends it) and every few seconds otherwise, never while the app window is hidden. The running turn is
 // drawn as a card under the answers (liveCard): the prompt, "working" and the commands and file changes so far (the
 // steps file is read in the same `exec`). The answer text itself comes with the Stop; no transcript is read.
+// The agent's sub-agents are a second card (subsCard), from the app's live terminals() list: no hook, no file.
 // File: { session, next, answers: [{ n, at, text, prompt?, steps? }] } (oldest first; `n` counts up for the life of the
 // file). `steps`: the commands Claude ran and the diffs of the files it changed in that turn (the step shapes are at
 // the top of claude/answers.mjs), drawn folded above the answer in two groups, commands and files (stepsRows; edits of
@@ -35,7 +36,7 @@
 //   v V  select blocks (o swaps the ends)   y copy them (the block when none)   Y the whole answer
 //   l / h  into a block with parts (table rows, then cells; list items, then the items nested in one; code lines) / back
 //          out; j k move among the parts (h l between cells)
-//   c  comment under them (again on the same blocks or part: edits that comment)   D  delete all comments on this answer   d  delete the comments on the cursor's block (or the Delete button on a comment)   ctrl-h / ctrl-l  older / newer answer   r  reload   i  type to the agent (chat box)   q, Esc  close
+//   c  comment under them (again on the same blocks or part: edits that comment)   D  delete all comments on this answer   d  delete the comments on the cursor's block (or the Delete button on a comment)   ctrl-h / ctrl-l  older / newer answer   r  reload   i  type to the agent (chat box)   P / E  paste / send all Review comments to it   q, Esc  close
 //   a s f w e x t u  copy what the blocks under the cursor hold: code (fenced and `inline`), URLs, file paths (in the footer)
 // A comment goes into Review's list (shared "review.items", the item shape is in mods/review/main.js, "State") with
 // an `anchor` that lets this view draw it again: the blocks it covers are tinted and a card sits under them. Once
@@ -43,7 +44,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, TextView, ScrollHandle } from "gpui-base";
-import { nextCommand, exec, hc, focused, panes, props, closeOverlay, notify, settings, shared, setShared, spaces, agents, run, appHome, writeTextFile, window as appWindow } from "herdr";
+import { nextCommand, exec, hc, focused, panes, props, closeOverlay, notify, settings, shared, setShared, spaces, agents, terminals, run, appHome, writeTextFile, window as appWindow } from "herdr";
 import { appRun } from "./shared-run.js";
 import { TextEditor, LineEditor, NONE } from "./shared-input.js";
 import { fieldBox, fieldLine, colsFor } from "./shared-textbox.js";
@@ -60,6 +61,8 @@ const KEEP = 20; // answers the hook keeps per terminal (claude/answers.mjs)
 // The live turn: the file is read again every POLL_LIVE_MS while Claude works and every POLL_IDLE_MS otherwise (a turn is
 // found within that), and a turn with no change for LIVE_STALE_MS (cut short with Esc: no Stop ever ends it) is idle.
 const POLL_LIVE_MS = 1000, POLL_IDLE_MS = 4000, LIVE_STALE_MS = 10 * 60 * 1000, LIVE_STEPS = 8;
+const FOLLOW_MS = 300; // how often the popup looks which agent has the focus
+const SUB_KEEP_MS = 60 * 1000; // a finished sub-agent stays in its card this long
 // Tags a comment may carry: the same as mods/review (its `KINDS`), so Review shows them as its own.
 const KINDS = [
   { id: "bug", label: "Bug", color: "ansi1" },
@@ -84,6 +87,9 @@ async function pasteInto(terminal, text) {
 // The UTF-8 size of a text: the app's runtime has no TextEncoder, and encodeURIComponent throws on a lone surrogate.
 const utf8Length = (text) => { let n = 0; for (const ch of text) { const c = ch.codePointAt(0); n += c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4; } return n; };
 
+// 75 -> "1m 15s": the clock of the live card.
+const clock = (sec) => { sec = Math.max(0, Math.round(sec)); return sec >= 3600 ? `${Math.floor(sec / 3600)}h ${Math.floor(sec % 3600 / 60)}m` : sec >= 60 ? `${Math.floor(sec / 60)}m ${sec % 60}s` : `${sec}s`; };
+
 // The first line of an answer for a folded header: no Markdown marks in front or around words.
 const firstLine = (text) => (text.split("\n").find((l) => l.trim() !== "") ?? "").replace(/^[\s#>*+-]+/, "").replace(/[*_`]/g, "").trim();
 
@@ -107,7 +113,7 @@ async function readRaw(address) {
   const [machine, id] = splitAddress(address);
   const name = String(id).replace(/[^\w.-]/g, "_");
   const script = 'r="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"; [ -d "$r" ] || r="${TMPDIR:-/tmp}"; d="$r/herdr-app-answers-$(id -u)"; '
-    + `cat "$d/${name}.json" 2>/dev/null || exit 0; echo; echo '#steps'; cat "$d/${name}.steps" 2>/dev/null; true`;
+    + `cat "$d/${name}.json" 2>/dev/null || exit 0; echo; echo '#steps'; cat "$d/${name}.steps" 2>/dev/null; echo; echo '#todos'; cat "$d/${name}.todos" 2>/dev/null; echo; echo '#ctx'; cat "$d/${name}.ctx" 2>/dev/null; true`;
   let r;
   try { r = await exec("sh", ["-c", script], { on: machine }); }
   catch (e) { throw new Error(`could not read the answers on ${machine ?? "this machine"} (${String(e)})`); }
@@ -116,11 +122,18 @@ async function readRaw(address) {
 
 // Messages Claude Code sends as prompts itself (a finished background task, reminders) are not the user's: no "YOU" box.
 // The hook (claude/answers.mjs) drops them too; this is for files written before.
-const SYSTEM_PROMPT = /^\s*<(task-notification|system-reminder|local-command-[\w-]+)[\s>]/;
+const SYSTEM_PROMPT = /^[^<]{0,100}<(task-notification|system-reminder|agent-message|teammate-message|local-command-[\w-]+)[\s>][\s\S]*<\/\1>\s*$/;
 
-// The file of readRaw's text, with `live` = { steps } when a turn is running (the hook's `prompt` is set until its Stop).
+// A prompt as you see it: Claude Code wraps text you paste in <pasted_content id="...">...</pasted_content id="...">;
+// the tags are dropped and the text stays.
+const cleanPrompt = (p) => String(p ?? "").replace(/<\/?pasted_content(?:\s[^>]*)?>[ \t]*/g, "").trim();
+
+// The file of readRaw's text, with `live` = { steps, todos } when a turn is running (the hook's `prompt` is set until
+// its Stop): the steps file's lines, and the task list of this session (claude/answers.mjs `todos`) if it has one.
 // Null: no answers file.
 function parseAnswers(raw) {
+  // sections: the answers file, then "#steps", "#todos" and "#ctx" lines (see readRaw); readRaw prints a newline before each
+  // marker, so a file with no final newline (todos) cannot swallow it
   const cut = raw.indexOf("\n#steps\n");
   const head = cut < 0 ? raw : raw.slice(0, cut);
   if (!head.trim()) return null;
@@ -128,14 +141,32 @@ function parseAnswers(raw) {
   try { file = JSON.parse(head); } catch { return null; }
   if (!file || typeof file !== "object") return null;
   if (SYSTEM_PROMPT.test(file.prompt ?? "")) delete file.prompt;
-  for (const a of Array.isArray(file.answers) ? file.answers : []) if (SYSTEM_PROMPT.test(a?.prompt ?? "")) delete a.prompt;
+  else if (file.prompt) file.prompt = cleanPrompt(file.prompt) || undefined;
+  for (const a of Array.isArray(file.answers) ? file.answers : []) {
+    if (SYSTEM_PROMPT.test(a?.prompt ?? "")) delete a.prompt;
+    else if (a?.prompt) a.prompt = cleanPrompt(a.prompt) || undefined;
+  }
+  const tcut = cut < 0 ? -1 : raw.indexOf("\n#todos\n", cut);
+  const ccut = cut < 0 ? -1 : raw.indexOf("\n#ctx\n", Math.max(cut, tcut));
+  const end = (...next) => next.find((x) => x >= 0) ?? raw.length;
+  if (ccut >= 0) { // the context used, the model and the git branch, from claude/statusline.sh
+    try {
+      const c = JSON.parse(raw.slice(ccut + 6).trim());
+      const str = (x) => (typeof x === "string" ? x : "");
+      if (Number.isFinite(c?.pct) || str(c?.model) || str(c?.branch)) file.ctx = { pct: Number.isFinite(c.pct) ? c.pct : null, at: c.at ?? 0, model: str(c.model), branch: str(c.branch), dirty: Boolean(c.dirty) };
+    } catch { /* none */ }
+  }
   if (file.prompt && cut >= 0) {
     const steps = [];
-    for (const line of raw.slice(cut + 9).split("\n")) {
+    for (const line of raw.slice(cut + 8, end(tcut, ccut)).split("\n")) {
       if (!line) continue;
       try { steps.push(JSON.parse(line)); } catch { /* a line still being written */ }
     }
-    file.live = { steps };
+    let todos = [];
+    if (tcut >= 0) {
+      try { const t = JSON.parse(raw.slice(tcut + 8, end(ccut)).trim()); if (t?.session === file.session && Array.isArray(t.todos)) todos = t.todos; } catch { /* none */ }
+    }
+    file.live = { steps, todos };
   }
   return file;
 }
@@ -145,6 +176,7 @@ function parseAnswers(raw) {
 // Text sizes (px, they follow the app zoom): this mod only; the markdown body is BODY, chrome and cards are 1 px above
 // the other mods' 10-12.
 const BODY = 14;
+const DRAFT_MS = 800; // the unsent text of the chat box is stored this long after the last key
 // A comment is on a whole block (yellow) or on a part of one, a row, cell, item or line (purple): the colour of its
 // highlight, its bar, its card and its badge, so the two read apart at a glance.
 const SCOPE = { block: "ansi3", part: "ansi5" };
@@ -395,7 +427,7 @@ export default class Annotate extends View {
     this.overlay = props()?.overlay;
     this.handle = cx.focus_handle();
     this.address = props()?.terminal ?? null;
-    this.file = null; // what the hook wrote: { answers: [...], prompt?, promptAt?, live?: { steps } } (live: a turn is running)
+    this.file = null; // what the hook wrote: { answers: [...], prompt?, promptAt?, live?: { steps, todos } } (live: a turn is running)
     this.raw = null; // the text it was parsed from: a poll that reads the same changes nothing
     this.changedAt = 0; // when a poll last saw the file change (a turn that stays quiet for a while is no longer live)
     this.liveReveal = false; // scroll the live card into view on the next render
@@ -407,7 +439,19 @@ export default class Annotate extends View {
     this.numbers = []; this.sub = null; this.cell = null; this.itemsKey = null; // what syncText sets for a non-empty answer
     this.view = "chat"; // "chat" (the last CHAT_MAX answers, stacked) | "single" (one answer, block cursor)
     this.search = null; // the search field being typed in: { ed }
-    this.chat = { ed: new TextEditor({ multiline: true }), on: false, busy: false }; // the box at the bottom (i): what is typed goes to the agent
+    this.chat = { ed: new TextEditor({ multiline: true }), on: false, busy: false, sel: 0 }; // the box at the bottom (i): what is typed goes to the agent
+    this.freshAnswers = new Set(); // turn keys of the answers that came in live: their blocks fade in one after another
+    this.known = new Set(); // keys of the cards and rows already drawn: a new one fades in (appear)
+    this.fadeOn = false; // set a moment after the first load: what is there when the popup opens does not fade
+    this.seenSteps = 0; // the live card's steps when the list was last at its end (the "new" chip counts from there)
+    this.subs = new Map(); // the agent's sub-agents seen while the popup is open: key -> { name, state, since, late, end?, failed? }
+    this.queues = new Map(Object.entries(shared("annotate.queue") ?? {})); // agent address -> messages waiting for it to be idle (see "The queue"); kept in the app's shared state, so a closed popup does not lose them
+    this.drafts = new Map(Object.entries(shared("annotate.drafts") ?? {})); // agent address -> unsent text of the box; kept in the shared state too, so a closed popup keeps it
+    if (this.address && this.drafts.has(this.address)) this.chat.ed.set(this.drafts.get(this.address));
+    this.waiting = []; // sends given up on after a minute that the app may still deliver: { address, text, at }
+    this.lastSend = new Map(); // agent address -> when a message last went to it (a future time: hold off)
+    this.idleSince = new Map(); // agent address -> when it was first seen idle with a queue
+    this.sendingTo = new Set(); // agents with an `hc send` of this mod in flight
     this.sentAt = 0; // when the box last sent something: the next polls are quick, so the new turn shows at once
     this.query = ""; // the applied search: its matches are lit, n / N go to the next / previous one
     this.handoff = null; // the list of agents H asks about: { targets, canStart, sel, busy }
@@ -442,12 +486,93 @@ export default class Annotate extends View {
       }
     });
     this.start(cx);
+    cx.timer.every(FOLLOW_MS, (cx) => this.followFocus(cx));
+  }
+
+  // The popup follows you: when another agent gets the focus (alt-h / alt-l, the prefix keys, a click) it shows that one.
+  // The agents' list and the focus are the app's live data, so this is cheap enough for a short timer. Not while a box
+  // (comment, search, handoff, chat) is open: what you are writing stays with the agent it was about, and the header
+  // names the agent shown. A focus that is no agent (a shell, a panel of a mod) changes nothing.
+  followFocus(cx) {
+    if (!this.address || this.busyBox() || appWindow()?.visible === false) return;
+    const f = focused(), next = [f?.terminal, f?.agent].find((x) => x && agents().some((a) => a.address === x));
+    if (next && next !== this.address) this.switchTo(next, cx);
+  }
+
+  switchTo(address, cx) {
+    if (this.chat.ed.text.trim()) this.saveDraft(); // an unsent message stays with the agent it was for (an empty box never wipes one)
+    this.address = address;
+    this.chat.ed.set(this.drafts.get(address) ?? ""); this.chat.err = null;
+    this.file = null; this.raw = null; this.error = null; this.idx = -1; this.text = ""; this.textIdx = null;
+    this.subs = new Map(); this.subsSeen = false; this.changedAt = 0; this.seenSteps = 0; this.toEnd = false; this.liveReveal = false;
+    this.stepCur = null; this.diffIn = false; this.query = ""; this.pendingMsg = null; this.pendingEnd = false;
+    this.switching = true; // blank until the new agent's file is read (no "No answer yet" flash), and nothing fades in
+    this.known.clear(); this.freshAnswers.clear(); this.fadeOn = false; // load() turns it on again once it has drawn
+    this.syncText();
+    cx.notify();
+    this.load(cx);
+  }
+
+  // ---- P / E: all the comments of Review, to the agent shown ---------------------------------------------------------
+  // Review (mods/review) owns the comments and the message (its quotes, context lines, archive and Undo); this only picks
+  // the agent and asks it to deliver: it makes the agent shown the one Review delivers to ("review.target", the one you
+  // choose in its panel, which stays so) and runs its command (review.paste: into the prompt, nothing submitted, this
+  // computer only; review.send: typed and submitted, also on other machines). Review's panel must be alive (show it once
+  // after a start, ctrl-g P); when the comments are still there a moment later, it was not.
+  // The comments of the shown space, as Review lists them (its isMine: no space, or this one).
+  reviewCount() { const sp = spaces().find((x) => x.active)?.id ?? null; return (shared("review.items") ?? []).filter((i) => !i.space || i.space === sp).length; }
+
+  deliverReview(mode, cx) {
+    const address = this.address, count = this.reviewCount();
+    if (this.busyBox() || !address) return true;
+    if (!count) { notify({ title: "No comments", body: "Review has no comments to deliver.", level: "info", timeout: 3000 }); return true; }
+    if (mode === "paste" && address.includes("/")) {
+      notify({ title: "Can't paste there", body: "Pasting works for agents on this computer. Use E (send) for that one.", level: "warning", timeout: 5000 });
+      return true;
+    }
+    if (this.isBlocked()) { notify({ title: "Agent is waiting for you", body: "It needs an answer first. Nothing was sent.", level: "warning", timeout: 5000 }); return true; }
+    setShared("review.target", address);
+    run(mode === "paste" ? "review.paste" : "review.send");
+    // Review removes the comments only once delivered, and a send waits while the agent's prompt holds a draft: so this
+    // only says that nothing has happened yet, after a while.
+    cx.timer.after(6000, () => {
+      if (this.reviewCount() >= count) notify({ title: "Nothing delivered yet", body: "Is Review's panel shown (ctrl-g P)? A send also waits while the agent's prompt has a draft.", level: "warning", timeout: 6000 });
+    });
+    return true;
+  }
+
+  // The model, the context the agent has used and its git branch, from claude/statusline.sh (what Claude Code reports to
+  // its status line, and the branch of the agent's folder): at the left of the bottom bar, a pill with the model's name,
+  // a bar and "ctx 42%" (green below 60 %, amber from 60 %, red from 85 %), and next to it the branch ("*" when it has
+  // changes). Nothing when there is no status line of ours (or no reading yet); a part that is not known is left out.
+  ctxPill(t) {
+    const c = this.file?.ctx;
+    if (!c) return div();
+    const has = c.pct !== null && c.pct !== undefined;
+    const hue = !has ? t.dim : c.pct >= 85 ? (t.ansi1 ?? t.blocked) : c.pct >= 60 ? (t.ansi3 ?? t.blocked) : (t.ansi2 ?? t.accent);
+    const bar = has ? Math.max(2, Math.round(30 * Math.min(100, c.pct) / 100)) : 0;
+    const pill = (hue2) => h_flex().flex_none().gap(6).items_center().h(20).px(8).rounded(10).bg(alpha(hue2, 0.13));
+    const branchHue = t.ansi5 ?? t.accent;
+    return h_flex().flex_none().gap(6).items_center().mr(6)
+      .when(Boolean(c.model) || has, (el) => el.child(pill(hue)
+        .when(Boolean(c.model), (e2) => e2.child(div().flex_none().max_w(170).truncate().text_size(10.5).font_medium().text_color(t.muted).child(c.model)))
+        .when(has, (e2) => e2
+          .child(div().flex_none().w(30).h(4).rounded(2).bg(alpha(hue, 0.27)).child(div().h(4).rounded(2).bg(hue).w(bar)))
+          .child(div().flex_none().text_size(10.5).font_medium().text_color(hue).child(`ctx ${Math.round(c.pct)}%`)))))
+      .when(Boolean(c.branch), (el) => el.child(pill(branchHue)
+        .child(div().flex_none().max_w(200).truncate().text_size(10.5).font_medium().text_color(branchHue).child(`⎇ ${c.branch}${c.dirty ? "*" : ""}`))));
+  }
+
+  // The name of the agent shown, for the header.
+  agentName() {
+    const a = agents().find((x) => x.address === this.address);
+    return a ? a.pane_name || a.tab_name || a.program?.name || a.app || null : null;
   }
 
   // Esc: leave the search box, the handoff box or the comment box; else clear the search, leave the selection, go a level
   // out of a block; else close the popup.
   back(cx) {
-    if (this.chat.on) this.chat.on = false;
+    if (this.chat.on) this.chatEscape();
     else if (this.search) this.search = null;
     else if (this.handoff) this.handoff = null;
     else if (this.comp) this.comp = null;
@@ -457,7 +582,11 @@ export default class Annotate extends View {
 
   // From the prefix popup the app reports no focused terminal yet: look again for up to 0.6 s, as copy mode does.
   start(cx, tries = 0) {
-    this.address ??= focused()?.terminal ?? null;
+    if (!this.address) {
+      this.address = focused()?.terminal ?? null;
+      // the address is only known now (the popup is given none): bring back what was left unsent in the box for it
+      if (this.address && this.drafts.has(this.address) && !this.chat.ed.text) this.chat.ed.set(this.drafts.get(this.address));
+    }
     if (this.address) return this.load(cx);
     if (tries > 20) return cx.notify();
     cx.timer.after(30, (cx) => this.start(cx, tries + 1));
@@ -466,15 +595,30 @@ export default class Annotate extends View {
   load(cx) {
     const address = this.address;
     cx.spawn(async (cx) => {
-      try { this.raw = await readRaw(address); this.file = parseAnswers(this.raw); this.error = null; }
-      catch (e) { this.raw = null; this.file = null; this.error = String(e.message ?? e); }
+      let raw = null, file = null, error = null;
+      try { raw = await readRaw(address); file = parseAnswers(raw); }
+      catch (e) { raw = null; file = null; error = String(e.message ?? e); }
+      if (address !== this.address) return; // you went to another agent meanwhile: its own load is on its way
+      this.raw = raw; this.file = file; this.error = error; this.switching = false;
       const list = this.file?.answers ?? [];
       this.idx = list.length - 1;
       this.chatReveal = true;
       this.syncText();
       cx.notify();
+      this.trackSubs();
+      // what the first render drew (known) does not fade; whatever comes in after that does
+      cx.timer.after(400, () => { if (address === this.address) this.fadeOn = true; });
       if (!this.polling) { this.polling = true; this.schedulePoll(cx); }
     });
+  }
+
+  // The message just sent from the box, as a live turn (prompt, "Thinking…") until the hook's record of the turn shows
+  // it (same prompt), the turn is over (a new answer), or 20 s have passed (no hook: nothing would ever replace it).
+  echoTurn() {
+    const m = this.pendingMsg;
+    if (!m) return null;
+    if (Date.now() - m.at > 20000 || this.liveTurn()?.prompt === m.text.slice(0, 4000)) { this.pendingMsg = null; return null; }
+    return { prompt: m.text, at: m.at, steps: [], todos: [] };
   }
 
   // The turn Claude is running, or null: { prompt, at, steps }. It ends with the hook's Stop (which removes the prompt)
@@ -486,10 +630,119 @@ export default class Annotate extends View {
     return { prompt: f.prompt, at: f.promptAt ?? null, steps: f.live.steps };
   }
 
+  // ---- Sub-agents: the helpers the agent runs, live ----------------------------------------------------------------
+  // The agents sidebar's source, with no hook and no file: `terminals()` is the app's live list, where the agent's own
+  // terminal carries `records` (one per Claude Code sub-agent or background command its program reports; state working /
+  // blocked / error / done / idle) and terminals started from it name it as `parent`. Remote agents are in it too. The
+  // mod remembers what it saw while the popup is open, so a sub-agent that ends is shown as done (and how long it ran,
+  // when it was seen start) for SUB_KEEP_MS, then dropped.
+
+  subRecords() {
+    const addr = this.address, all = addr ? terminals() : [];
+    const own = all.find((k) => k.address === addr);
+    const out = Object.entries(own?.records ?? {}).filter(([, v]) => v?.state)
+      .map(([id, v]) => ({ key: `r:${id}`, name: v.title || id, state: v.state }));
+    for (const k of all) if (k.parent === addr && k.state === "live") out.push({ key: `t:${k.address}`, name: k.name || k.template || k.program?.name || k.address, state: k.status ?? "working" });
+    return out;
+  }
+
+  // One look: updates this.subs; true when something a card shows changed.
+  trackSubs() {
+    if (!terminals().length) return false; // the list is empty for a moment (a machine reconnecting): nothing ended
+    const now = Date.now(), first = this.subsSeen !== true;
+    this.subsSeen = true;
+    let changed = false;
+    const seen = new Set();
+    for (const r of this.subRecords()) {
+      const running = r.state === "working" || r.state === "blocked";
+      const old = this.subs.get(r.key);
+      if (running) {
+        seen.add(r.key);
+        if (!old || old.end) { this.subs.set(r.key, { name: r.name, state: r.state, since: now, late: first }); changed = true; }
+        else if (old.state !== r.state || old.name !== r.name) { old.state = r.state; old.name = r.name; changed = true; }
+      } else if (old && !old.end) { old.end = now; old.failed = r.state === "error"; changed = true; }
+    }
+    for (const [key, v] of this.subs) {
+      if (!v.end && !seen.has(key)) { v.end = now; v.failed = false; changed = true; } // gone: finished
+      else if (v.end && now - v.end > SUB_KEEP_MS) { this.subs.delete(key); changed = true; }
+    }
+    return changed;
+  }
+
+  // The agent waits for you (a permission prompt, a question): the app's own status of it.
+  isBlocked() { return agents().find((a) => a.address === this.address)?.status === "blocked"; }
+
+  // The command Claude runs now, when the jobs hook is on (claude/jobs-plugin): its labels on the agent's terminal, which
+  // appear once a command has run for a few seconds. Only while the agent works: a label left by a crash is not shown.
+  jobNow() {
+    if (!this.address || !(this.liveTurn() || agents().find((a) => a.address === this.address)?.status === "working")) return null;
+    const l = terminals().find((k) => k.address === this.address)?.labels ?? {};
+    if (l["job.src"] !== "claude" || l["job.state"] !== "working" || !l["job.cmd"]) return null;
+    return { cmd: l["job.cmd"], start: Number(l["job.start"]) || null };
+  }
+
+  // Whether the list is scrolled to its end (the geometry of the last frame); true when it cannot be read.
+  atEnd() {
+    try {
+      const { height: view } = this.scroll.viewport_size(), { height: all } = this.scroll.content_size();
+      return all <= view || this.scroll.offset().y + view >= all - 8;
+    } catch { return true; }
+  }
+
+  // A card or row that fades in the first time it is drawn: drawn invisible, and the next frame (flushFade) brings the
+  // opacity to 1, which the element's own transition animates natively.
+  appear(el, key, delay = 0, duration = 260) {
+    let v = 1;
+    if (!this.known.has(key)) {
+      if (this.known.size > 3000) this.known.clear();
+      this.known.add(key);
+      if (this.fadeOn) { v = 0; this.pendingFade = true; }
+    }
+    return el.opacity(v).transition("opacity", { duration, delay, easing: "ease-out" });
+  }
+  flushFade(cx) {
+    if (!this.pendingFade || this.fadeTimer) return;
+    this.fadeTimer = true;
+    cx.timer.after(40, (cx) => { this.fadeTimer = false; this.pendingFade = false; cx.notify(); });
+  }
+
+  subsRunning() { return [...this.subs.values()].some((v) => !v.end); }
+
+  // The card of the sub-agents: running ones first with a spinner, then the finished ones with a check (or a cross) and
+  // the time they ran. Not interactive; the answer that follows says what they found.
+  subsCard(t) {
+    const list = [...this.subs.values()].sort((a, b) => Number(Boolean(a.end)) - Number(Boolean(b.end)) || a.since - b.since);
+    const running = list.filter((v) => !v.end).length, green = t.ansi2 ?? t.accent, red = t.ansi1 ?? t.blocked, hue = t.working ?? t.accent;
+    const dur = (ms) => { const sec = Math.round(ms / 1000); return sec >= 60 ? `${Math.floor(sec / 60)}m ${sec % 60}s` : `${sec}s`; };
+    return div().id("subs").pl(18).pr(22).pt(8).pb(10).border_l(3).border_color(running ? hue : "#00000000")
+      .child(div().text_size(11).font_medium().text_color(t.dim).mb(4).child(`SUB-AGENTS · ${running ? `${running} running` : "finished"}`))
+      .children(list.map((v, i) => this.appear(h_flex().id(`sub${i}`).gap(8).items_center().min_w(0).px(6).py(2)
+        .child(v.end
+          ? div().flex_none().w(12).text_size(12).text_color(v.failed ? red : green).child(v.failed ? "✗" : "✓")
+          : v.state === "blocked"
+            ? div().flex_none().w(12).text_size(12).font_bold().text_color(t.blocked ?? red).child("!")
+            : svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(hue).spin(900))
+        .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(v.end ? t.muted : t.foreground).child(v.name))
+        .child(div().flex_none().text_size(11).text_color(v.failed ? red : t.dim)
+          .child(v.end ? `${v.failed ? "failed" : "done"}${v.late ? "" : ` · ${dur(v.end - v.since)}`}` : v.state === "blocked" ? "needs you" : "running")), `sub:${v.name}:${v.since}`)));
+  }
+
   // Reads the file again by a timer, fast while a turn is live and slowly otherwise, and not at all while the app window
   // is hidden or the last read is still running; a quiet terminal costs one small `exec` every POLL_IDLE_MS.
   schedulePoll(cx) {
-    cx.timer.after(this.liveTurn() || Date.now() - this.sentAt < 15000 ? POLL_LIVE_MS : POLL_IDLE_MS, (cx) => {
+    const busy = this.liveTurn() || this.compacting() || this.subsRunning() || this.blockedSeen || this.queueCount() > 0 || Date.now() - this.sentAt < 15000;
+    cx.timer.after(busy ? POLL_LIVE_MS : POLL_IDLE_MS, (cx) => {
+      if (appWindow()?.visible !== false) {
+        // in-app data: no read, so every tick. The live card's clock redraws it every second while a turn runs.
+        let changed = this.trackSubs();
+        const blocked = this.isBlocked();
+        if (blocked !== this.blockedSeen) { this.blockedSeen = blocked; changed = true; }
+        if (this.liveTurn() || this.compacting()) changed = true; // the clocks
+        const note = this.compactedNote();
+        if (note !== this.noteSeen) { this.noteSeen = note; changed = true; } // the "compacted" note comes and goes
+        this.drainQueues(cx);
+        if (changed) cx.notify();
+      }
       if (this.loading || appWindow()?.visible === false) return this.schedulePoll(cx);
       this.loading = true;
       cx.spawn(async (cx) => {
@@ -502,9 +755,10 @@ export default class Annotate extends View {
   // it was on the newest answer and nothing is being typed.
   async refresh(cx) {
     if (!this.address) return;
-    const wasLive = Boolean(this.liveTurn());
+    const wasLive = Boolean(this.liveTurn()), address = this.address;
     let raw;
-    try { raw = await readRaw(this.address); } catch { return; } // keep what is shown; the next tick tries again
+    try { raw = await readRaw(address); } catch { return; } // keep what is shown; the next tick tries again
+    if (address !== this.address) return; // another agent is shown now
     if (raw === this.raw) { if (wasLive !== Boolean(this.liveTurn())) cx.notify(); return; } // a stale turn ended
     this.raw = raw;
     this.changedAt = Date.now();
@@ -513,6 +767,9 @@ export default class Annotate extends View {
     this.file = parseAnswers(raw);
     this.error = null;
     const list = this.file?.answers ?? [];
+    if (list.length > old.length) this.pendingMsg = null; // the turn you started is answered
+    // An answer that arrives while the popup is open appears block by block (answerRows), not all at once.
+    if (this.fadeOn && this.file?.session === session) for (const a of list) if (!old.some((o) => o.n === a.n)) this.freshAnswers.add(this.turnKeyOf(a));
     if (!this.file || this.file.session !== session) this.idx = list.length - 1;
     else if (wasLast && idle && list.length > old.length) { this.idx = list.length - 1; this.chatReveal = true; }
     else { const at = list.findIndex((a) => a.n === keep); this.idx = at >= 0 ? at : Math.min(this.idx, list.length - 1); }
@@ -553,12 +810,16 @@ export default class Annotate extends View {
       if (where === "first" && this.stepStops().length) { this.stepCur = this.stepStops()[0]; this.revealStep = true; } // steps come first
       // keeps the cursor in sight; the title-at-top reveal (hidden, two steps) would flash on every hop
       this.chatReveal = "cursor";
+      this.toEnd = where === "last" && i === last; // the live and sub-agent cards are below the last answer: G shows them
       cx.notify();
       return true;
     };
     if (this.pending === "g" && key === "g") return hop(base, "first");
     if (key === "G" && !count) return hop(last, "last");
     const plain = this.sub == null && this.mode === "move";
+    // past the last block of the last answer: the live card, sub-agents, queue and "waiting" card are below it
+    const tail = this.idx === last && (this.liveTurn() || this.echoTurn() || this.subs.size || this.queued().length || this.isBlocked());
+    if (tail && plain && this.cur >= end && !count && ["j", "down", "ctrl-d", "ctrl-f"].includes(key)) { this.toEnd = true; cx.notify(); return true; }
     if ((key === "j" || key === "down") && !count && plain && this.cur >= end) return hop(this.idx + 1, "first");
     if ((key === "k" || key === "up") && !count && plain && this.cur <= 0) return hop(this.idx - 1, "last");
     // ctrl-d / ctrl-u at the end / start of an answer go on into the next / previous one, as j / k do
@@ -882,6 +1143,7 @@ export default class Annotate extends View {
     if (key === "H") return this.startHandoff(cx);
     if (key === "/") return this.startSearch(cx);
     if (key === "i") return this.startChat(cx);
+    if (key === "P" || key === "E") return this.deliverReview(key === "P" ? "paste" : "send", cx);
     if (key === "S") return this.cycleSteps(cx);
     if ((key === "n" || key === "N") && this.query) return this.findNext(key === "n" ? 1 : -1, cx);
     if (key === "ctrl-n" || key === "ctrl-p") return this.nextComment(key === "ctrl-n" ? 1 : -1, cx);
@@ -1070,7 +1332,7 @@ export default class Annotate extends View {
   }
 
   button(id, label, t, handler) {
-    return div().id(id).px(7).h(22).flex().items_center().rounded(6).text_size(12).text_color(t.muted)
+    return div().id(id).px(6).h(22).flex().items_center().rounded(6).text_size(11).text_color(t.muted)
       .cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => handler(cx))
@@ -1080,7 +1342,7 @@ export default class Annotate extends View {
   // A button that shows its key in the accent color: `y Copy`, `Newer ]`.
   keyButton(id, key, label, t, handler, after = false) {
     const k = div().text_color(t.accent).font_medium().child(key);
-    return h_flex().id(id).px(7).h(22).gap(4).items_center().rounded(6).text_size(12).text_color(t.muted)
+    return h_flex().id(id).px(6).h(22).gap(3).items_center().rounded(6).text_size(11).text_color(t.muted)
       .cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => handler(cx))
@@ -1097,32 +1359,94 @@ export default class Annotate extends View {
   // changes as they arrive (the hook's steps so far; the answer's text only comes with its Stop, which replaces the card
   // with the answer). Not interactive: the cursor reaches the turn once it is an answer.
   liveCard(live, t) {
-    const pad = (n) => String(n).padStart(2, "0"), at = live.at ? new Date(live.at) : null;
     const g = this.stepGroups(live), mono = (el) => el.font_family("monospace").text_size(12);
     const green = t.ansi2 ?? t.accent, red = t.ansi1 ?? t.blocked, hue = t.working ?? t.accent;
     const count = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
     const summary = [g.commands.length ? count(g.commands.length, "command") : null, g.files.length ? count(g.files.length, "file") : null]
       .filter(Boolean).join(" · ");
-    // the newest steps, a command by its first line, a file by its path and size of change; joined edits of one file are one line
-    const recent = live.steps.filter((s) => s.t === "bash" || s.t === "edit").slice(-LIVE_STEPS);
-    return div().id("live").pl(18).pr(22).pt(12).pb(12).border_l(3).border_color(t.accent)
+    const spin = (n) => svg("mods/workspace-chrome/spinner.svg").size(n).flex_none().text_color(hue).spin(900);
+    const now = Date.now(), job = this.jobNow();
+    const elapsed = live.at ? clock((now - live.at) / 1000) : null;
+    // the newest steps, a command by its first line, a file by its path and size of change; each keeps its index in the
+    // turn's steps, so a step that was drawn once does not fade again when the list slides
+    const recent = live.steps.map((s, n) => ({ s, n })).filter(({ s }) => s.t === "bash" || s.t === "edit").slice(-LIVE_STEPS);
+    // what it is doing now: the command that has run for a while (jobs hook), else thinking or working
+    const label = div().flex_none().text_size(12).font_medium().text_color(hue).child(job ? "Running" : live.steps.length ? "Working…" : "Thinking…")
+      .when(!job && !live.steps.length, (el) => el.loop("opacity", { from: 0.45, to: 1, period: 1400 }));
+    // what it runs now, after the label and the clock of the turn: the command with how long it has run
+    const jobRow = job
+      ? h_flex().flex_1().min_w(0).gap(6).items_center()
+        .child(mono(div().flex_1().min_w(0).truncate().text_color(t.muted)).child(String(job.cmd).split("\n")[0]))
+        .when(Boolean(job.start), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(clock(now / 1000 - job.start))))
+      : div().flex_1();
+    const todos = live.todos ?? [], done = todos.filter((x) => x.s === "completed").length;
+    const first = Math.max(0, todos.findIndex((x) => x.s !== "completed")); // the current one, else the first not done
+    const from = todos.length > 10 ? Math.min(Math.max(0, first - 2), todos.length - 10) : 0, shown = todos.slice(from, from + 10);
+    const plan = todos.length && done < todos.length ? v_flex().mt(6).px(8).py(6).rounded(8).bg(t.background).border_1().border_color(t.border)
+      .child(h_flex().gap(8).items_center().mb(3)
+        .child(div().flex_none().text_size(10.5).font_medium().text_color(t.dim).child("TASKS"))
+        .child(div().flex_none().text_size(11).text_color(t.muted).child(`${done}/${todos.length}`))
+        .child(div().flex_none().w(56).h(4).rounded(2).bg(t.border).child(div().h(4).rounded(2).bg(done === todos.length ? green : hue).w(Math.round(56 * done / todos.length)).transition("width", { duration: 300, easing: "ease-out" }))))
+      .when(from > 0, (el) => el.child(div().text_size(11).text_color(t.dim).pl(20).child(`${from} earlier`)))
+      .children(shown.map((x, i) => this.appear(h_flex().id(`td${from + i}`).gap(8).items_center().min_w(0).py(1)
+        .child(x.s === "in_progress" ? spin(12)
+          : div().flex_none().w(12).text_size(12).text_color(x.s === "completed" ? green : t.dim).child(x.s === "completed" ? "✓" : "○"))
+        .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(x.s === "in_progress" ? t.foreground : x.s === "completed" ? t.dim : t.muted)
+          .child(x.s === "in_progress" ? x.a || x.c : x.c)), `td:${x.c}`)))
+      .when(from + 10 < todos.length, (el) => el.child(div().text_size(11).text_color(t.dim).pl(20).child(`${todos.length - from - 10} more`))) : null;
+    return this.appear(div().id("live").pl(18).pr(22).pt(12).pb(12).border_l(3).border_color(t.accent), "live")
       .child(div().mb(8).px(10).py(6).rounded(8).bg(t.background).border_1().border_color(t.border)
         .child(div().text_size(10.5).font_medium().text_color(t.dim).mb(2).child("YOU"))
-        .child(div().text_size(13).text_color(t.muted).child(live.prompt.length > PROMPT_MAX ? `${live.prompt.slice(0, PROMPT_MAX)}…` : live.prompt)))
-      .child(h_flex().gap(6).items_center().min_w(0).mb(4)
-        .child(svg("mods/workspace-chrome/spinner.svg").size(13).flex_none().text_color(hue).spin(900))
-        .child(div().flex_none().text_size(12).font_medium().text_color(hue).child(live.steps.length ? "Working…" : "Thinking…"))
-        .when(Boolean(at), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(`since ${pad(at.getHours())}:${pad(at.getMinutes())}`)))
+        .child(this.promptBody(`live-${live.prompt.length}`, live.prompt, t)))
+      .child(h_flex().gap(8).items_center().min_w(0).mb(4)
+        .child(spin(13))
+        .child(label)
+        .when(Boolean(elapsed), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(elapsed)))
+        .child(jobRow)
         .when(Boolean(summary), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(`· ${summary}`))))
-      .children(recent.map((s, i) => s.t === "bash"
-        ? h_flex().id(`lv${i}`).gap(8).items_center().min_w(0).px(6).py(1)
+      .children(recent.map(({ s, n }) => this.appear(s.t === "bash"
+        ? h_flex().id(`lv${n}`).gap(8).items_center().min_w(0).px(6).py(1)
           .child(div().flex_none().w(12).text_size(11.5).text_color(s.ok ? green : red).child(s.ok ? "✓" : "✗"))
           .child(mono(div().flex_1().min_w(0).truncate().text_color(t.muted)).child(String(s.desc || s.cmd).split("\n")[0]))
-        : h_flex().id(`lv${i}`).gap(8).items_center().min_w(0).px(6).py(1)
+        : h_flex().id(`lv${n}`).gap(8).items_center().min_w(0).px(6).py(1)
           .child(div().flex_none().w(12).text_size(11.5).text_color(green).child("✎"))
           .child(mono(div().flex_1().min_w(0).truncate().text_color(t.muted)).child(s.path))
           .child(div().flex_none().text_size(11.5).text_color(green).child(`+${s.add ?? 0}`))
-          .child(div().flex_none().text_size(11.5).text_color(red).child(`−${s.del ?? 0}`))));
+          .child(div().flex_none().text_size(11.5).text_color(red).child(`−${s.del ?? 0}`)), `lv:${live.at}:${n}`)))
+      .when(Boolean(plan), (el) => el.child(plan));
+  }
+
+  // Compaction of the conversation (claude/answers.mjs `compacting` / `compacted`, from Claude Code's PreCompact and
+  // SessionStart "compact" hooks): while it runs { at, trigger }, a quarter of an hour at most (a missed end), and for a
+  // minute after it a note that it is done.
+  compacting() { const c = this.file?.compacting; return c && Date.now() - c.at < 15 * 60 * 1000 ? c : null; }
+  compactedNote() { const c = this.file?.compacted; return Boolean(c && !this.file?.compacting && Date.now() - c.at < 60 * 1000); }
+
+  compactCard(t) {
+    const run = this.compacting(), hue = t.working ?? t.accent, green = t.ansi2 ?? t.accent;
+    if (run) {
+      return this.appear(div().id("compacting").pl(18).pr(22).py(10).border_l(3).border_color(hue), "compacting")
+        .child(h_flex().gap(8).items_center().min_w(0)
+          .child(svg("mods/workspace-chrome/spinner.svg").size(13).flex_none().text_color(hue).spin(900))
+          .child(div().flex_none().text_size(12).font_medium().text_color(hue).child(run.trigger === "auto" ? "Auto-compacting the conversation…" : "Compacting the conversation…"))
+          .child(div().flex_none().text_size(11).text_color(t.dim).child(clock((Date.now() - run.at) / 1000)))
+          .child(div().flex_1()));
+    }
+    if (!this.compactedNote()) return null;
+    return this.appear(div().id("compacted").pl(18).pr(22).py(8), `compacted:${this.file.compacted.at}`)
+      .child(h_flex().gap(8).items_center()
+        .child(div().flex_none().w(13).text_size(12).text_color(green).child("✓"))
+        .child(div().flex_none().text_size(12).text_color(t.muted).child("Context compacted")));
+  }
+
+  // The agent waits for you: a card in the colour of "needs you", its dot pulsing. No key: you go to its pane yourself.
+  blockedCard(t) {
+    const hue = t.blocked ?? t.ansi3;
+    return this.appear(div().id("blocked").mx(18).mr(22).my(8).px(12).py(8).rounded(8).bg(alpha(hue, 0.13)).border_1().border_color(alpha(hue, 0.4)), "blocked")
+      .child(h_flex().gap(8).items_center()
+        .child(div().flex_none().size(8).rounded(4).bg(hue).loop("opacity", { from: 0.3, to: 1, period: 1200 }))
+        .child(div().flex_none().text_size(12.5).font_semibold().text_color(hue).child("Waiting for you"))
+        .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.muted).child("it needs an approval or an answer in its terminal")));
   }
 
   // No answer yet but a turn is running (the first one of a session): just the card.
@@ -1131,10 +1455,11 @@ export default class Annotate extends View {
       .child(h_flex().flex_none().h(HEADER_H).px(20).gap(8).items_center().border_b_1().border_color(t.border)
         .child(div().text_size(16).font_semibold().child("Annotate"))
         .child(div().flex_1())
-        .child(div().min_w(0).truncate().text_size(12).text_color(t.dim).child("working")))
-      .child(v_flex().id("annotate-body").flex_1().min_h(0).overflow_y_scrollbar().child(this.liveCard(live, t)))
+        .child(div().min_w(0).truncate().text_size(12).text_color(t.dim).child([this.agentName(), "working"].filter(Boolean).join(" · "))))
+      .child(v_flex().id("annotate-body").flex_1().min_h(0).overflow_y_scrollbar().child(this.liveCard(live, t)).when(this.subs.size > 0, (el) => el.child(this.subsCard(t))).when(this.queued().length > 0, (el) => el.child(this.queueCard(this.queued(), t))).when(this.isBlocked(), (el) => el.child(this.blockedCard(t))))
       .child(this.chatBar(t))
       .child(h_flex().flex_none().h(34).px(12).gap(2).items_center().border_t_1().border_color(t.border)
+        .child(this.ctxPill(t))
         .child(div().flex_1())
         .child(this.button("a-close", "Esc", t, () => closeOverlay(this.overlay))));
   }
@@ -1151,22 +1476,23 @@ export default class Annotate extends View {
       const n = base + i, on = n === this.idx, at = new Date(a.at), folded = this.collapsed.has(this.turnKeyOf(a));
       const pick = (_e, cx) => { if (n !== this.idx && !this.busyBox()) { this.idx = n; this.syncText(); cx.notify(); } };
       if (on) activeAt = rows.length;
+      const lit = on && !this.chat.on; // the accent of the answer the cursor is in: off while you type in the chat box
       // A folded answer is only this header: the chevron, "answer N", and the first line of the answer.
       // the count of comments on a folded answer, in the colour of the comment cards (block scope, or part scope when all are)
       const notes = folded ? this.allCommentsFor(a) : [], noteHue = t[notes.length && notes.every((c) => c.anchor.span || c.anchor.file) ? SCOPE.part : SCOPE.block];
       const chevron = div().id(`afc${i}`).flex_none().w(16).h(18).flex().items_center().justify_center().rounded(4).cursor_pointer()
-        .text_color(on ? t.accent : t.dim).hover((s) => s.bg(t.hover))
+        .text_color(lit ? t.accent : t.dim).hover((s) => s.bg(t.hover))
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .on_click((_e, cx) => this.toggleFold(n, cx))
         .child(folded ? "▸" : "▾");
-      rows.push(div().id(`ah${i}`).pl(18).pr(22).pt(12).pb(folded ? 10 : 4).border_l(3).border_color(on ? t.accent : "#00000000")
+      rows.push(div().id(`ah${i}`).pl(18).pr(22).pt(12).pb(folded ? 10 : 4).border_l(3).border_color(lit ? t.accent : "#00000000")
         .on_mouse_down("left", pick)
         .when(Boolean(a.prompt) && !folded, (el) => el.child(div().mb(8).px(10).py(6).rounded(8).bg(t.background).border_1().border_color(t.border)
           .child(div().text_size(10.5).font_medium().text_color(t.dim).mb(2).child("YOU"))
-          .child(div().text_size(13).text_color(t.muted).child(a.prompt.length > PROMPT_MAX ? `${a.prompt.slice(0, PROMPT_MAX)}…` : a.prompt))))
+          .child(this.promptBody(`a${a.n}`, a.prompt, t))))
         .child(h_flex().gap(6).items_center().min_w(0)
           .child(chevron)
-          .child(div().flex_none().text_size(11).text_color(on ? t.accent : t.dim).child(`answer ${n + 1} · ${pad(at.getHours())}:${pad(at.getMinutes())}`))
+          .child(div().flex_none().text_size(11).text_color(lit ? t.accent : t.dim).child(`answer ${n + 1} · ${pad(at.getHours())}:${pad(at.getMinutes())}`))
           .when(folded, (el) => el.child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.muted).child(firstLine(a.text))))
           .when(folded && notes.length > 0, (el) => el.child(div().flex_none().h(18).px(7).flex().items_center().rounded(9)
             .bg(noteHue + "26").text_size(10.5).font_semibold().text_color(noteHue).child(String(notes.length))))));
@@ -1174,8 +1500,15 @@ export default class Annotate extends View {
       if (!folded) this.answerRows(rows, a, t, on ? null : pick);
       rows.push(div().id(`as${i}`).h(1).bg(t.border));
     });
-    const live = this.liveTurn();
+    const live = this.liveTurn() ?? this.echoTurn();
     if (live) rows.push(this.liveCard(live, t));
+    const compact = this.compactCard(t);
+    if (compact) rows.push(compact);
+    if (this.subs.size) rows.push(this.subsCard(t));
+    const queued = this.queued();
+    if (queued.length) rows.push(this.queueCard(queued, t));
+    const waiting = this.isBlocked();
+    if (waiting) rows.push(this.blockedCard(t));
     // new steps arrived while the view followed the newest answer: keep the card in sight (the bottom of the list)
     if (live && this.liveReveal && !this.chatReveal) this.scroll.scroll_to_item(rows.length - 1);
     this.liveReveal = false;
@@ -1198,10 +1531,27 @@ export default class Annotate extends View {
         });
       }
     }
+    // G goes to the end of the list, where the live card, the sub-agents and the "waiting" card are; after the cursor's
+    // own scroll above, so this one wins
+    if (this.pendingEnd && live) { this.pendingEnd = false; this.toEnd = true; } // you just sent a message: show it
+    if (this.toEnd) {
+      this.toEnd = false;
+      if (live || compact || this.subs.size || waiting || queued.length) this.scroll.scroll_to_item(rows.length - 1);
+    }
+    // The chip: something is going on below the view. Counted from the last time the list was at its end.
+    const active = Boolean(live) || Boolean(this.compacting()) || this.subsRunning() || waiting || queued.length > 0, atEnd = this.atEnd();
+    if (atEnd || !live) this.seenSteps = live?.steps.length ?? 0;
+    const fresh = live ? Math.max(0, live.steps.length - this.seenSteps) : 0;
+    const chipEl = active && !atEnd ? this.appear(div().id("a-newchip").absolute().bottom(104).right(28).h(26).px(11).flex().items_center().gap(6).rounded(13)
+      .bg(waiting ? (t.blocked ?? t.accent) : t.accent).text_size(11.5).font_semibold().text_color(t.popover).cursor_pointer()
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => { this.toEnd = true; cx.notify(); })
+      .child(`↓ ${waiting ? "needs you" : live ? "working" : this.compacting() ? "compacting" : queued.length ? "queued" : "sub-agents"}${fresh ? ` · ${fresh} new` : ""}`), "chip") : null;
+    this.flushFade(cx);
     this.showStep();
     const items = this.comp || this.stepCur != null || this.collapsed.has(this.turnKey()) ? [] : this.items();
     const notes = this.allCommentsFor(this.current()); // for D
-    const meta = [this.mode === "visual" ? "VISUAL" : null, this.where(), `chat · last ${list.length} answers`, live ? "working" : null].filter(Boolean).join(" · ");
+    const meta = [this.agentName(), this.mode === "visual" ? "VISUAL" : null, this.where(), `chat · last ${list.length} answers`, waiting ? "needs you" : live ? "working" : null, this.subsRunning() ? "sub-agents" : null].filter(Boolean).join(" · ");
     return root
       .child(h_flex().flex_none().h(HEADER_H).px(20).gap(8).items_center().border_b_1().border_color(t.border)
         .child(div().text_size(16).font_semibold().child("Annotate"))
@@ -1212,18 +1562,25 @@ export default class Annotate extends View {
       .when(Boolean(this.handoff), (el) => el.child(this.handoffPanel(t)))
       .child(this.chatBar(t))
       .child(h_flex().flex_none().h(34).px(12).gap(2).items_center().border_t_1().border_color(t.border)
+        .child(this.ctxPill(t))
         .child(this.keyButton("a-copy", "Y", "Copy", t, (cx) => this.copy(this.text, "copied answer", cx)))
         .when(this.stepCur == null, (el) => el.child(this.keyButton("a-comment", "c", "Comment", t, (cx) => this.startComment(cx))))
         .child(this.keyButton("a-fold", "z", "Fold", t, (cx) => this.toggleFold(this.idx, cx)))
         .child(this.keyButton("a-fold-rest", "Z", "Fold rest", t, (cx) => this.foldOthers(cx)))
         .when(Boolean(this.current()?.steps?.length), (el) => el.child(this.keyButton("a-steps", "S", "Steps", t, (cx) => this.cycleSteps(cx))))
         .child(this.keyButton("a-handoff", "H", "Hand off", t, (cx) => this.startHandoff(cx)))
+        .when(this.reviewCount() > 0, (el) => el
+          .child(this.keyButton("a-review", "P", `Paste comments (${this.reviewCount()})`, t, (cx) => this.deliverReview("paste", cx)))
+          .child(this.keyButton("a-review-send", "E", "Send", t, (cx) => this.deliverReview("send", cx))))
         .when(this.stepCur == null && this.commentsAtCursor().length > 0, (el) => el.child(this.keyButton("a-delete", "d", "Delete comment", t, (cx) => this.deleteAtCursor(cx))))
         .when(notes.length > 0, (el) => el.child(this.keyButton("a-delete-all", "D", `Delete all (${notes.length})`, t, (cx) => this.deleteAll(cx))))
         .child(items.length > 0 ? this.itemsBar(items, t) : div().flex_1())
         .child(this.keyButton("a-view", "^t", "Single answer", t, (cx) => this.toggleView(cx), true))
         .child(this.searchHint(t))
-        .child(this.button("a-close", "Esc", t, () => closeOverlay(this.overlay))));
+        .child(this.button("a-close", "Esc", t, () => closeOverlay(this.overlay))))
+      // Scrolled up while something goes on below: a chip, click (or G) goes to the end. It floats over the list, above
+      // the chat box (which is 1 to 5 rows high, so roughly).
+      .when(Boolean(chipEl), (el) => el.child(chipEl));
   }
 
   // ---- Steps: the commands and file changes of an answer's turn, folded above it --------------------------------
@@ -1379,7 +1736,7 @@ export default class Annotate extends View {
     const small = (color, text) => div().flex_none().text_size(11.5).text_color(color).child(text);
     // a row of the steps: the cursor's bar at its left, like a block's
     const row = (key, stop) => {
-      const on = active && this.stepCur === stop && !this.diffIn;
+      const on = active && this.stepCur === stop && !this.diffIn && !this.chat.on;
       if (active && stop) this.stepRowAt[stop] = children.length;
       return div().id(key).pl(18).pr(22).border_l(3).border_color(on ? t.accent : "#00000000");
     };
@@ -1707,13 +2064,13 @@ export default class Annotate extends View {
       const at = spots.findIndex((p) => p.i === this.idx && p.b === this.cur);
       count = `/${this.query} ${at >= 0 ? at + 1 : "–"}/${spots.length}`;
     }
-    if (count) return div().id("a-search-count").max_w(220).truncate().px(6).text_size(11.5).font_medium().text_color(t.ansi3).child(count);
+    if (count) return div().id("a-search-count").max_w(220).truncate().px(6).text_size(10.5).font_medium().text_color(t.ansi3).child(count);
     return this.keyButton("a-search", "/", "Search", t, (cx) => this.startSearch(cx));
   }
 
   // ---- Chat: a box at the bottom whose text goes to the agent this popup shows --------------------------------------
   // i (or a click) starts typing, Enter sends it as a prompt (`hc send`, typed and submitted, so it also works for an
-  // agent on another machine), Shift-Enter is a new line, Esc leaves the box (the text stays) and the next Esc closes
+  // agent on another machine; while the agent works it is queued first, see "The queue"), Shift-Enter is a new line, Esc leaves the box (the text stays) and the next Esc closes
   // the popup. The turn it starts appears as the live card (the polls are quick for a while after a send). An agent that
   // waits for an answer (a permission prompt) is not written to, and a draft someone left in its prompt makes the send
   // wait: it gives up after a minute and the text stays here.
@@ -1721,60 +2078,259 @@ export default class Annotate extends View {
   startChat(cx) {
     if (this.comp || this.handoff || this.search) return true;
     this.chat.on = true;
+    this.loadCommands(cx);
     cx.notify();
     return true;
+  }
+
+  // ---- Slash commands: typing "/" at the start of the box lists the commands and skills of the agent -----------------
+  // claude/commands.mjs (run on the agent's machine, in its folder, when the box opens; kept for a minute) lists what
+  // Claude Code offers there: skills, your commands, plugins' ones and a few built-ins. The list under the box filters
+  // as you type the name; Up / Down (ctrl-p / ctrl-n) pick, Enter completes the name (and sends it when it is already
+  // typed in full). Tab is not usable: the app takes it before a mod sees it.
+
+  loadCommands(cx) {
+    const address = this.address;
+    if (!address) return;
+    const cwd = terminals().find((k) => k.address === address)?.cwd ?? "";
+    const key = `${address}|${cwd}`;
+    if (this.cmdsKey === key && (this.cmdsLoading || (this.cmds && Date.now() - this.cmdsAt < 60000))) return;
+    if (this.cmdsKey !== key) this.cmds = null; // the last agent's list is not this one's
+    this.cmdsKey = key; this.cmdsLoading = true; this.cmdsAt = Date.now();
+    const [machine] = splitAddress(address);
+    const script = 'f="${HERDR_APP_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr-app}/claude/commands.mjs"; [ -f "$f" ] && exec node "$f" "$1"';
+    cx.spawn(async (cx) => {
+      let list = null;
+      try {
+        const r = await exec("sh", ["-c", script, "sh", cwd], { on: machine, timeout: 15000 });
+        const got = JSON.parse(r.stdout);
+        if (Array.isArray(got)) list = got.filter((x) => x && typeof x.n === "string");
+      } catch { /* no node, no script on that machine: no list */ }
+      if (this.cmdsKey !== key) return; // another agent's list was asked for meanwhile
+      this.cmds = list ?? []; this.cmdsLoading = false;
+      cx.notify();
+    });
+  }
+
+  // The matches for what is typed after the "/" (the first word only): exact, then by prefix, then by the part after a
+  // "plugin:", then anywhere; at most 8, in the order the script lists them within each.
+  slashItems() {
+    const c = this.chat, m = c.on && this.cmds ? /^\/([^\s]*)$/.exec(c.ed.text) : null;
+    if (!m) return [];
+    const q = m[1].toLowerCase(), scored = [];
+    this.cmds.forEach((x, i) => {
+      const n = x.n.toLowerCase(), at = n.indexOf(q);
+      if (q && at < 0) return;
+      scored.push({ x, i, s: n === q ? 0 : n.startsWith(q) ? 1 : n.split(":").pop().startsWith(q) ? 2 : 3 });
+    });
+    scored.sort((a, b) => a.s - b.s || a.i - b.i);
+    const items = scored.slice(0, 8).map((e) => e.x);
+    if (this.slashQ !== q) { this.slashQ = q; c.sel = 0; }
+    c.sel = Math.min(c.sel ?? 0, Math.max(0, items.length - 1));
+    return items;
+  }
+
+  completeSlash(item, cx) {
+    this.chat.ed.set(`/${item.n} `);
+    this.chat.sel = 0;
+    this.slashQ = null;
+    cx.notify();
+  }
+
+  // Esc in the box: insert mode -> normal mode (as in vim); only from normal mode does it leave the box. (The host may
+  // deliver Esc through back() instead of onKey, so both come here.)
+  chatEscape() {
+    const ed = this.chat.ed;
+    if (ed.mode !== "normal") ed.handle({ key: ed.normalKey, modifiers: {} }, ed.normalKey);
+    else if (ed.pending) ed.pending = "";
+    else this.chat.on = false;
   }
 
   chatKey(e, cx) {
     const c = this.chat, k = (e.keystroke ?? e.key ?? "").toLowerCase();
     c.err = null;
     try {
-      if (e.key === "escape") c.on = false;
-      else if ((e.key === "enter" && !e.modifiers?.shift) || (e.key === "s" && e.modifiers?.control)) this.sendChat(cx); // Enter, ctrl-Enter, ctrl-s
+      const items = this.slashItems(), mod = e.modifiers ?? {};
+      if (items.length && (e.key === "down" || (e.key === "n" && mod.control))) c.sel = (c.sel + 1) % items.length;
+      else if (items.length && (e.key === "up" || (e.key === "p" && mod.control))) c.sel = (c.sel + items.length - 1) % items.length;
+      else if (items.length && e.key === "enter" && !mod.shift && c.ed.text.trim() !== `/${items[c.sel].n}`) this.completeSlash(items[c.sel], cx);
+      else if (e.key === "escape") this.chatEscape();
+      else if (e.key === "enter" && !e.modifiers?.shift) this.submitChat(cx, false);
+      else if (e.key === "s" && e.modifiers?.control) this.submitChat(cx, true); // send now, queued or not
+      else if (e.key === "up" && c.ed.text === "" && this.queued().length) this.editQueued(); // as Claude Code does
       else c.ed.handle(e, k, { paste: () => cx.read_from_clipboard() ?? "" });
     } catch (err) { // shown, not swallowed: a key that does nothing is the worst way to fail
       c.err = `Error: ${String(err?.stack ?? err).slice(0, 300)}`;
       notify({ title: "Annotate chat", body: c.err, level: "error", timeout: 8000 });
     }
+    this.draftSoon(cx);
     cx.notify();
     cx.stop_propagation();
   }
 
-  sendChat(cx) {
+  // ---- The queue: a message sent while the agent works waits here, editable, and goes when it is idle -------------------
+  // Enter while the agent works puts the message in this agent's queue (a card under the answers, "QUEUED") instead of
+  // typing it into the agent's prompt at once; Up in the empty box takes the last queued message back into the box to
+  // edit (it is queued again with Enter). The queue is drained from the poll tick: when the agent has been idle (not
+  // working, not blocked) for a moment, the first message goes with `hc send`, then the next once that turn is over.
+  // ctrl-s sends at once, which Claude Code then queues by itself. Queues are kept per agent, and an agent you have
+  // switched away from is drained too. They are kept in the app's shared state ("annotate.queue"), so closing the popup
+  // does not lose them, but they are only sent while it is open.
+
+  queued(address = this.address) { return this.queues.get(address) ?? []; }
+  // The draft is stored a moment after the last key (not on every one); close() and a switch store it at once.
+  draftSoon(cx) {
+    const tick = (this.draftTick = (this.draftTick ?? 0) + 1);
+    cx.timer.after(DRAFT_MS, () => { if (this.draftTick === tick) this.saveDraft(); });
+  }
+  async close() { this.draftTick = -1; this.saveDraft(); }
+
+  // the box's text, kept per agent in the app's shared state (an empty box removes the entry)
+  saveDraft() {
+    if (!this.address) return;
+    const t = this.chat.ed.text;
+    if (t.trim()) this.drafts.set(this.address, t); else this.drafts.delete(this.address);
+    const now = Object.fromEntries(this.drafts);
+    if (JSON.stringify(now) !== JSON.stringify(shared("annotate.drafts") ?? {})) setShared("annotate.drafts", now);
+  }
+  // A sent message leaves the stored drafts (read again from the shared state: the popup it was typed in may be closed).
+  dropDraft(address, text) {
+    const all = { ...(shared("annotate.drafts") ?? {}) };
+    if (String(all[address] ?? "").trim() === text) { delete all[address]; setShared("annotate.drafts", all); }
+    if (this.drafts?.get(address)?.trim() === text) this.drafts.delete(address);
+  }
+  saveQueues() { setShared("annotate.queue", Object.fromEntries([...this.queues].filter(([, q]) => q.length))); }
+  queueCount() { let n = 0; for (const q of this.queues.values()) n += q.length; return n; }
+
+  // Works at the moment: its status, or (no status known) the turn the hook reports; and for a moment after a send,
+  // whose status has not caught up yet.
+  agentBusy(address) {
+    if (Date.now() < (this.lastSend.get(address) ?? 0) + 2500) return true;
+    const st = agents().find((a) => a.address === address)?.status;
+    if (st) return st === "working";
+    return address === this.address && Boolean(this.liveTurn() || this.echoTurn());
+  }
+
+  submitChat(cx, now) {
     const c = this.chat, text = c.ed.text.trim(), address = this.address;
-    if (c.busy) { c.err = "Still sending the last message… (hc send waits while the agent's prompt holds an unfinished draft)"; return; }
     if (!text) { c.err = "Nothing to send: the box is empty."; return; }
     if (!address) { c.err = "No agent is focused."; return; }
-    c.err = null;
     if (agents().find((a) => a.address === address)?.status === "blocked") {
       c.err = "The agent is waiting for an answer: nothing was sent.";
       return notify({ title: "Agent is waiting for you", body: "It needs an answer first. Nothing was sent.", level: "warning", timeout: 5000 });
     }
     if (utf8Length(text) > 100000) return notify({ title: "Too long", body: "The message is over 100 KB.", level: "warning", timeout: 4000 });
-    c.busy = true;
+    if (!now && this.agentBusy(address)) {
+      if (!this.queues.has(address)) this.queues.set(address, []);
+      this.queues.get(address).push(text);
+      this.saveQueues();
+      c.ed.set("");
+      this.toEnd = true; // the queue card is at the end of the list
+      return;
+    }
+    this.waiting = this.waiting.filter((w) => Date.now() - w.at < 600000);
+    if (this.waiting.some((w) => w.address === address && w.text === text)) {
+      c.err = "This message is already waiting for the agent's prompt to be free: it is sent then, not twice.";
+      return;
+    }
+    if (c.busy) { c.err = "Still sending the last message… (hc send waits while the agent's prompt holds an unfinished draft)"; return; }
+    this.transmit(address, text, cx, true);
+  }
+
+  // The last queued message back into the box.
+  editQueued() {
+    const q = this.queues.get(this.address), text = q?.pop();
+    if (q && !q.length) this.queues.delete(this.address);
+    this.saveQueues();
+    if (text !== undefined) this.chat.ed.set(text);
+  }
+
+  // Types the text into the agent's prompt and submits it (`hc send`). fromBox: it is what the box holds (cleared on
+  // success, kept with an error line on failure); else a queued message (put back at the front on failure, and not tried
+  // again for half a minute).
+  transmit(address, text, cx, fromBox) {
+    const c = this.chat;
+    if (this.sendingTo.has(address)) return;
+    this.sendingTo.add(address);
+    this.lastSend.set(address, Date.now());
+    if (fromBox) c.busy = true;
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        const r = await Promise.race([hc(["send", address, text]), new Promise((_, no) => cx.timer.after(60000, () => no(new Error("the agent's prompt has an unfinished draft; it may still be sent once the draft is cleared"))))]);
+        const r = await Promise.race([hc(["send", address, text]), new Promise((_, no) => cx.timer.after(60000, () => no(Object.assign(new Error("the agent's prompt has an unfinished draft; it may still be sent once the draft is cleared"), { late: true }))))]);
         if (r.code !== 0) throw new Error((r.stderr || r.stdout || "").trim() || `hc send exited with ${r.code}`);
-        if (c.ed.text.trim() === text) c.ed.set(""); // not when you went on typing meanwhile
         this.sentAt = Date.now();
-        const list = this.file?.answers ?? [];
-        if (this.idx === list.length - 1) this.chatReveal = true; // following: the new turn will be at the bottom
+        this.lastSend.set(address, Date.now());
+        if (fromBox) this.dropDraft(address, text); // sent: it is no longer an unsent draft
+        if (address !== this.address) return; // switched meanwhile
+        if (fromBox && c.ed.text.trim() === text) c.ed.set(""); // not when you went on typing meanwhile
+        // Your message shows at once as the live card (echoTurn) and the list goes down to it; the hook's own record of
+        // the turn takes over a moment later.
+        this.pendingMsg = { text, at: Date.now() };
+        this.pendingEnd = true;
       } catch (err) {
-        c.err = `Not sent: ${String(err.message ?? err).slice(0, 160)}`;
-        notify({ title: "Message not sent", body: `${String(err.message ?? err).slice(0, 200)} Your text is kept.`, level: "error", timeout: 6000 });
+        const why = String(err.message ?? err).slice(0, 200);
+        // the give-up only ends the wait here: `hc send` goes on waiting in the app, and sends once the draft is gone
+        if (err.late) this.waiting.push({ address, text, at: Date.now() });
+        if (fromBox) c.err = `Not sent: ${why.slice(0, 160)}`;
+        else if (!err.late) { if (!this.queues.has(address)) this.queues.set(address, []); this.queues.get(address).unshift(text); this.saveQueues(); this.lastSend.set(address, Date.now() + 30000); }
+        notify({ title: "Message not sent", body: `${why} ${err.late ? "Do not send it again." : fromBox ? "Your text is kept." : "It stays in the queue."}`, level: "error", timeout: 6000 });
       } finally {
-        c.busy = false;
+        this.sendingTo.delete(address);
+        if (fromBox) c.busy = false;
         cx.notify();
       }
     });
   }
 
+  // From the poll tick: sends the first queued message of each agent that has been idle for a moment (not a flicker
+  // between two steps of a turn).
+  drainQueues(cx) {
+    for (const [address, q] of this.queues) {
+      if (!q.length) { this.queues.delete(address); continue; }
+      const st = agents().find((a) => a.address === address)?.status;
+      if (!st || st === "blocked" || this.agentBusy(address) || this.sendingTo.has(address)) { this.idleSince.delete(address); continue; }
+      const since = this.idleSince.get(address) ?? Date.now();
+      this.idleSince.set(address, since);
+      if (Date.now() - since < 1200) continue;
+      this.idleSince.delete(address);
+      const text = q.shift();
+      this.saveQueues();
+      this.transmit(address, text, cx, false);
+    }
+  }
+
+  // The card of the queued messages of the agent shown: the first line of each.
+  // What you typed, as Markdown (the same renderer as the answers, a little smaller and dimmer than them)
+  promptBody(key, text, t) {
+    const src = text.length > PROMPT_MAX ? `${text.slice(0, PROMPT_MAX)}…` : text;
+    return div().text_size(13).text_color(t.muted).child(TextView.markdown(`annotate-pm-${key}`, src));
+  }
+
+  queueCard(list, t) {
+    return this.appear(div().id("queued").pl(18).pr(22).pt(8).pb(8).border_l(3).border_color(t.border), "queued")
+      .child(div().text_size(11).font_medium().text_color(t.dim).mb(4).child(`QUEUED · ${list.length} · sent when it is idle · ↑ in the box edits the last`))
+      .children(list.map((m, i) => h_flex().id(`qd${i}`).gap(8).items_center().min_w(0).px(6).py(2)
+        .child(div().flex_none().w(12).text_size(12).text_color(t.dim).child("↳"))
+        .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.muted).child(String(m).split("\n")[0]))
+        .when(m.includes("\n"), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(`+${m.split("\n").length - 1} lines`)))));
+  }
+
   // The box under the answers: a one-line prompt until you start typing, then the editor (up to 5 rows).
   chatBar(t) {
-    const c = this.chat, open = c.on || c.ed.text !== "";
+    const c = this.chat, open = c.on || c.ed.text !== "", items = this.slashItems();
+    const loadingList = c.on && this.cmdsLoading && /^\/[^\s]*$/.test(c.ed.text);
     return v_flex().flex_none().px(12).py(8).border_t_1().border_color(t.border).bg(t.chrome)
+      .when(items.length > 0, (el) => el.child(v_flex().mb(6).py(3).rounded(8).bg(t.popover).border_1().border_color(t.border)
+        .children(items.map((x, i) => h_flex().id(`sl${i}`).gap(8).items_center().min_w(0).h(22).px(10).cursor_pointer()
+          .when(i === c.sel, (e2) => e2.bg(t.selected))
+          .hover((e2) => e2.bg(t.hover))
+          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .on_click((_e, cx) => this.completeSlash(x, cx))
+          .child(div().flex_none().max_w(260).truncate().text_size(12).font_medium().font_family("monospace").text_color(t.accent).child(`/${x.n}`))
+          .child(div().flex_none().text_size(10).text_color(t.dim).child(x.k))
+          .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(x.d || ""))))))
+      .when(loadingList && items.length === 0, (el) => el.child(div().text_size(11).text_color(t.dim).mb(4).child("loading commands…")))
       .child(div().id("a-chat").w_full().px(10).py(6).rounded(8).bg(t.popover).border_1().border_color(c.on ? t.accent : t.border)
         .when(!c.on, (el) => el.cursor_pointer().on_click((_e, cx) => this.startChat(cx)))
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
@@ -1786,7 +2342,10 @@ export default class Annotate extends View {
           ? fieldBox(t, c.ed, { cols: this.cols, size: 13, minRows: 1, maxRows: 5, placeholder: "Message the agent" })
           : div().text_size(13).text_color(t.dim).child("Message the agent (i)")))
       .when(c.on || c.busy || c.err, (el) => el.child(div().text_size(11).text_color(c.err && !c.busy ? (t.ansi1 ?? t.blocked) : t.dim).mt(4)
-        .child(c.busy ? "Sending…" : c.err ?? "↵ or ctrl-s send · ⇧↵ new line · esc leave the box")));
+        .child(c.busy ? "Sending…" : c.err ?? (c.ed.mode === "normal"
+          ? "NORMAL · i a o insert · ↵ send · esc leave"
+          : items.length ? "↑ ↓ pick · ↵ complete (send when typed in full) · esc leave"
+          : "↵ send (queued while it works) · ctrl-s now · ⇧↵ new line · / commands · ↑ edit queued · esc vim normal mode (again: leave)"))));
   }
 
   // ---- Handoff: H sends what you are looking at to another agent -------------------------------------------------
@@ -1914,8 +2473,8 @@ export default class Annotate extends View {
           .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
           .on_click((_e, cx) => this.copyItem(item, cx))
           .child(div().text_color(t.accent).font_medium().child(ITEM_KEYS[n]))
-          .child(div().text_size(11).text_color(t.dim).child(item.kind))
-          .child(div().max_w(180).truncate().text_size(12).text_color(t.muted).when(item.kind === "code", (el) => el.font_family("monospace")).child(item.label))));
+          .child(div().text_size(10).text_color(t.dim).child(item.kind))
+          .child(div().max_w(180).truncate().text_size(11).text_color(t.muted).when(item.kind === "code", (el) => el.font_family("monospace")).child(item.label))));
   }
 
   // An answer's blocks with their parts (kids), cut once per text: the chat view draws the answers the cursor is not in
@@ -1939,11 +2498,14 @@ export default class Annotate extends View {
     // the cursor is in, and the height does not change when it moves), without cursor, selection or comment box.
     const passive = Boolean(pick), pt = t;
     const blocks = passive ? this.docOf(answer.text).blocks : this.blocks.slice(0, this.view === "chat" ? this.visibleBlocks() : undefined);
-    const onSteps = !passive && this.stepCur != null; // the cursor is on the steps above: no block is lit
+    // No block is lit while the cursor is on the steps above, or while you are typing in the chat box (it comes back
+    // when you leave the box).
+    const onSteps = !passive && (this.stepCur != null || this.chat.on);
     const [from, to] = passive || onSteps ? [-1, -1] : this.covered();
     const cur = passive || onSteps ? -1 : this.cur, comp = passive ? null : this.comp;
     const notes = passive ? this.commentsFor(answer) : this.comments().filter((c) => c.id !== this.comp?.edit); // the edited one is the box
     const query = this.query.toLowerCase();
+    const fresh = this.freshAnswers.has(this.turnKeyOf(answer));
     const covers = (blk, c) => c.anchor.lines[0] <= blk.end && c.anchor.lines[1] >= blk.start;
     const kindColor = (id) => pt[KINDS.find((x) => x.id === id)?.color] ?? pt.ansi3;
     if (!passive) this.childAt = [];
@@ -1967,12 +2529,16 @@ export default class Annotate extends View {
         if (query) for (let at = low.indexOf(query), k = 0; at >= 0 && k < 50; at = low.indexOf(query, at + query.length), k++) text = text.highlight_range(at, at + query.length, pt.ansi3 + "66");
         if (inn) { const x = inn.cell ?? inn.item; if (x.end > x.start) text = text.highlight_range(x.start, x.end, t.accent + "66"); }
       }
-      children.push(div().id(`ab${passive ? `${answer.n}-` : ""}${n}`).pl(18).pr(22).py(3).border_l(3).text_size(BODY)
+      // A fresh answer's rows get ids of their own: with the id of the previous answer's row (ab0, ab1...) the element is
+      // the same one, already at opacity 1, and the fade would run backwards first.
+      const row = div().id(fresh ? `abf-${this.turnKeyOf(answer)}-${n}` : `ab${passive ? `${answer.n}-` : ""}${n}`).pl(18).pr(22).py(3).border_l(3).text_size(BODY)
         .border_color(n === cur ? t.accent : inside ? t.accent + "88" : mine.length ? pt[SCOPE.block] + "cc" : parts.length ? pt[SCOPE.part] + "99" : "#00000000")
         .when(inside, (el) => el.bg(alpha(t.selected, 0.35)))
         .when(!inside && mine.length > 0, (el) => el.bg(pt[SCOPE.block] + "1a"))
         .on_mouse_down("left", passive ? pick : (_e, cx) => this.clickBlock(n, cx))
-        .child(text));
+        .child(text);
+      // a fresh answer: each block fades in a little after the one before (the transition's own delay, native)
+      children.push(fresh ? this.appear(row, `ans:${this.turnKeyOf(answer)}:${n}`, Math.min(n, 12) * 90, 380) : row);
       // A comment sits under the last block it covers.
       const inlineOf = (c) => inlineList && c.anchor.span && c.anchor.block === blk.start; // drawn inside the list
       for (const c of notes.filter((c) => covers(blk, c) && !inlineOf(c) && !(blocks[n + 1] && covers(blocks[n + 1], c)))) {
@@ -1990,24 +2556,26 @@ export default class Annotate extends View {
     const root = v_flex().id("annotate").track_focus(this.handle)
       .on_key_down((e, cx) => this.onKey(e, cx))
       .on_mouse_down("left", () => this.handle.focus())
-      .w_full().h(POPUP_H).min_h(0).text_size(13).text_color(t.foreground).bg(t.popover).rounded(10).overflow_hidden();
+      .relative().w_full().h(POPUP_H).min_h(0).text_size(13).text_color(t.foreground).bg(t.popover).rounded(10).overflow_hidden();
     const answer = this.current();
     if (!this.address) return this.message(root, t, "No agent is focused.");
+    if (this.switching) return root.child(div().h(HEADER_H).px(20).flex().items_center().text_size(16).font_semibold().child("Annotate"));
     if (this.error) return this.message(root, t, this.error);
     if (!this.file) return this.message(root, t, "No answer yet. It appears when Claude finishes a turn, if the hook is installed (claude/answers.mjs).");
-    if (!answer) { const live = this.liveTurn(); return live ? this.renderLiveOnly(root, t, live) : this.message(root, t, "No answer yet."); }
+    if (!answer) { const live = this.liveTurn() ?? this.echoTurn(); this.flushFade(cx); return live ? this.renderLiveOnly(root, t, live) : this.message(root, t, "No answer yet."); }
 
     if (this.view === "chat") return this.renderChat(root, t, cx);
 
     const total = this.file.answers.length;
     const at = new Date(answer.at), pad = (n) => String(n).padStart(2, "0");
     const when = `${pad(at.getHours())}:${pad(at.getMinutes())}`;
-    const meta = [this.mode === "visual" ? "VISUAL" : null, this.where(), `answer ${this.idx + 1}/${total}`, when, this.liveTurn() ? "working (ctrl-t: chat)" : null].filter(Boolean).join(" · ");
+    const meta = [this.agentName(), this.mode === "visual" ? "VISUAL" : null, this.where(), `answer ${this.idx + 1}/${total}`, when, this.liveTurn() ? "working (ctrl-t: chat)" : null, this.subsRunning() ? "sub-agents running (ctrl-t: chat)" : null, this.compacting() ? "compacting" : null].filter(Boolean).join(" · ");
     const items = this.comp || this.stepCur != null ? [] : this.items();
     const notes = this.allCommentsFor(answer); // for D
     const children = [];
     this.stepsRows(children, answer, this.idx, t, "ast");
     this.answerRows(children, answer, t);
+    this.flushFade(cx);
     this.showStep();
 
     return root
@@ -2020,9 +2588,13 @@ export default class Annotate extends View {
       .when(Boolean(this.handoff), (el) => el.child(this.handoffPanel(t)))
       .child(this.chatBar(t))
       .child(h_flex().flex_none().h(34).px(12).gap(2).items_center().border_t_1().border_color(t.border)
+        .child(this.ctxPill(t))
         .child(this.keyButton("a-copy", "Y", "Copy", t, (cx) => this.copy(this.text, "copied answer", cx)))
         .when(this.stepCur == null, (el) => el.child(this.keyButton("a-comment", "c", "Comment", t, (cx) => this.startComment(cx))))
         .child(this.keyButton("a-handoff", "H", "Hand off", t, (cx) => this.startHandoff(cx)))
+        .when(this.reviewCount() > 0, (el) => el
+          .child(this.keyButton("a-review", "P", `Paste comments (${this.reviewCount()})`, t, (cx) => this.deliverReview("paste", cx)))
+          .child(this.keyButton("a-review-send", "E", "Send", t, (cx) => this.deliverReview("send", cx))))
         .when(Boolean(answer.steps?.length), (el) => el.child(this.keyButton("a-steps", "S", "Steps", t, (cx) => this.cycleSteps(cx))))
         .when(this.stepCur == null && this.commentsAtCursor().length > 0, (el) => el.child(this.keyButton("a-delete", "d", "Delete comment", t, (cx) => this.deleteAtCursor(cx))))
         .when(notes.length > 0, (el) => el.child(this.keyButton("a-delete-all", "D", `Delete all (${notes.length})`, t, (cx) => this.deleteAll(cx))))

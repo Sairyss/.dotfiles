@@ -1,5 +1,5 @@
 {
-  "description": "bridge.mjs: file activity for the file-tree mod; answers.mjs: the last answers, their commands and diffs, for the annotate mod",
+  "description": "bridge.mjs: file activity for the file-tree mod; answers.mjs: the last answers, their commands, diffs, task list and compaction, for the annotate mod",
   "hooks": {
     "PreToolUse": [
       {
@@ -31,6 +31,16 @@
             "type": "command",
             "timeout": 5,
             "command": "[ -n \"$HC_TERMINAL_ID\" ] && [ -z \"$HERDR_PANE_ID$HERDR_SOCKET_PATH\" ] && node \"${CLAUDE_PLUGIN_ROOT}/answers.mjs\" step || true"
+          }
+        ]
+      },
+      {
+        "matcher": "TodoWrite",
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 5,
+            "command": "[ -n \"$HC_TERMINAL_ID\" ] && [ -z \"$HERDR_PANE_ID$HERDR_SOCKET_PATH\" ] && node \"${CLAUDE_PLUGIN_ROOT}/answers.mjs\" todos || true"
           }
         ]
       }
@@ -86,6 +96,39 @@
             "type": "command",
             "timeout": 5,
             "command": "[ -n \"$HC_TERMINAL_ID\" ] && [ -z \"$HERDR_PANE_ID$HERDR_SOCKET_PATH\" ] && node \"${CLAUDE_PLUGIN_ROOT}/answers.mjs\" || true"
+          }
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 5,
+            "command": "[ -n \"$HC_TERMINAL_ID\" ] && [ -z \"$HERDR_PANE_ID$HERDR_SOCKET_PATH\" ] && node \"${CLAUDE_PLUGIN_ROOT}/answers.mjs\" compacting || true"
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "compact",
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 5,
+            "command": "[ -n \"$HC_TERMINAL_ID\" ] && [ -z \"$HERDR_PANE_ID$HERDR_SOCKET_PATH\" ] && node \"${CLAUDE_PLUGIN_ROOT}/answers.mjs\" compacted || true"
+          }
+        ]
+      },
+      {
+        "matcher": "resume",
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 10,
+            "command": "[ -n \"$HC_TERMINAL_ID\" ] && [ -z \"$HERDR_PANE_ID$HERDR_SOCKET_PATH\" ] && node \"${CLAUDE_PLUGIN_ROOT}/answers.mjs\" resume || true"
           }
         ]
       }

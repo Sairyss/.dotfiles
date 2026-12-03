@@ -1,5 +1,5 @@
 {
-  "description": "jobs.mjs: Claude's slow Bash commands as jobs for the jobs mod (off by default, see README)",
+  "description": "jobs.mjs: Claude's slow Bash commands as jobs for the jobs mod (installed by default; the jobs mods list its jobs only with CLAUDE_JOBS = true in lib/jobs.js, see README)",
   "hooks": {
     "PreToolUse": [
       {
