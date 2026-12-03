@@ -649,6 +649,25 @@ last text of each) from the transcript into the answers file, so the popup
 shows them at once; it does nothing when the file already holds the session.
 Steps and diffs of those turns are not restored.
 
+`M` (or a click on the model's name in the bottom bar) opens the model switcher:
+Sonnet, Haiku, Opus and Fable (the everyday one first) with a note on each, `Up`
+/ `Down` or `1`-`4` to pick, `Enter` to switch, `Esc` to cancel. It sends
+`/model <id>` to the agent (idle agents only), and the bar shows the new name
+after Claude's next status line refresh. It is for Claude Code agents, and a
+model counts as in use only when family and version match ("Opus 4.1" is not
+"Opus 5.5"). The list is `MODELS` at the top of `mods/annotate/main.js` (the ids
+are Claude Code's full model names). In a new conversation (no answer yet,
+Claude Code only) the popup still shows the chat box, and the first message you
+send opens the same list first: it asks which model to use, `Enter` on the model
+already in use just sends, any other sends `/model`, waits for Claude to confirm
+it (a new "Set model to" line on the screen, up to 12 s), and then your message,
+and `Esc` keeps your text in the box. A conversation the hook has no answers for
+(the hook missing) asks once per popup too.
+
+While a message is on its way ("Sending…", or "Switching the model…") the box is
+greyed out and takes no keys except `Esc`, so a second `Enter` cannot send it
+twice.
+
 Typing `/` at the start of the chat box lists the slash commands and skills of
 the agent, filtered as you type the name: `Up` / `Down` (or `ctrl-p` / `ctrl-n`)
 pick one and `Enter` completes it (and sends it when it is already typed in
@@ -684,7 +703,7 @@ The text typed in the box is kept per agent too (`annotate.drafts`, stored 0.8 s
 after the last key and when the popup closes), so reopening the popup brings it
 back; a sent message is removed from it. An agent that waits for an answer (a
 permission prompt) is not written to. A draft left in its prompt makes `hc send`
-wait; after a minute the mod gives up and says so, and your text stays in the
+wait; after 10 seconds the mod gives up and says so, and your text stays in the
 box, but the message may still be sent once the draft is cleared. The box is the
 shared editor of `lib/input.js`, so it has its vim normal mode: `Esc` (or
 `ctrl-q`) switches to it from insert mode, and `Esc` in normal mode leaves the

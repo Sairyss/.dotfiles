@@ -25,6 +25,9 @@
 //
 // / searches the answers in view (n / N next / previous, matches lit), ctrl-n / ctrl-p jump between comments.
 //
+// M (or a click on the model's name in the bottom bar) opens the model switcher; the first message of a new conversation
+// opens it too (firstMessage, pickModel).
+//
 // H hands the selection (else the part under the cursor, else the whole answer) and your comments on it to another
 // agent, with an optional note above it: pasted into its prompt, nothing submitted; a box picks an agent of the space
 // or a new Claude in a new tab (handoffBody, startHandoff, handoffTo).
@@ -113,7 +116,7 @@ async function readRaw(address) {
   const [machine, id] = splitAddress(address);
   const name = String(id).replace(/[^\w.-]/g, "_");
   const script = 'r="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"; [ -d "$r" ] || r="${TMPDIR:-/tmp}"; d="$r/herdr-app-answers-$(id -u)"; '
-    + `cat "$d/${name}.json" 2>/dev/null || exit 0; echo; echo '#steps'; cat "$d/${name}.steps" 2>/dev/null; echo; echo '#todos'; cat "$d/${name}.todos" 2>/dev/null; echo; echo '#ctx'; cat "$d/${name}.ctx" 2>/dev/null; true`;
+    + `cat "$d/${name}.json" 2>/dev/null; echo; echo '#steps'; cat "$d/${name}.steps" 2>/dev/null; echo; echo '#todos'; cat "$d/${name}.todos" 2>/dev/null; echo; echo '#ctx'; cat "$d/${name}.ctx" 2>/dev/null; true`;
   let r;
   try { r = await exec("sh", ["-c", script], { on: machine }); }
   catch (e) { throw new Error(`could not read the answers on ${machine ?? "this machine"} (${String(e)})`); }
@@ -136,10 +139,10 @@ function parseAnswers(raw) {
   // marker, so a file with no final newline (todos) cannot swallow it
   const cut = raw.indexOf("\n#steps\n");
   const head = cut < 0 ? raw : raw.slice(0, cut);
-  if (!head.trim()) return null;
-  let file;
-  try { file = JSON.parse(head); } catch { return null; }
-  if (!file || typeof file !== "object") return null;
+  let file = null;
+  if (head.trim()) try { file = JSON.parse(head); } catch { /* none */ }
+  const stub = !file || typeof file !== "object"; // no answers file yet (a new conversation): only the status line's data may be there
+  if (stub) file = { stub: true, answers: [], next: 1 };
   if (SYSTEM_PROMPT.test(file.prompt ?? "")) delete file.prompt;
   else if (file.prompt) file.prompt = cleanPrompt(file.prompt) || undefined;
   for (const a of Array.isArray(file.answers) ? file.answers : []) {
@@ -156,6 +159,7 @@ function parseAnswers(raw) {
       if (Number.isFinite(c?.pct) || str(c?.model) || str(c?.branch)) file.ctx = { pct: Number.isFinite(c.pct) ? c.pct : null, at: c.at ?? 0, model: str(c.model), branch: str(c.branch), dirty: Boolean(c.dirty) };
     } catch { /* none */ }
   }
+  if (stub && !file.ctx) return null;
   if (file.prompt && cut >= 0) {
     const steps = [];
     for (const line of raw.slice(cut + 8, end(tcut, ccut)).split("\n")) {
@@ -176,6 +180,18 @@ function parseAnswers(raw) {
 // Text sizes (px, they follow the app zoom): this mod only; the markdown body is BODY, chrome and cards are 1 px above
 // the other mods' 10-12.
 const BODY = 14;
+// The models the switcher offers (`/model <id>` is sent to the agent; ids are Claude Code's full model names). `match` is
+// tested against the display name the status line reports. Edit the list when models change.
+const MODELS = [
+  { name: "Sonnet 5.5", id: "claude-sonnet-5-5", note: "balanced, for everyday work", match: /sonnet/i },
+  { name: "Haiku 5.5", id: "claude-haiku-5-5", note: "the fastest, the cheapest", match: /haiku/i },
+  { name: "Opus 5.5", id: "claude-opus-5-5", note: "capable, costly", match: /opus/i },
+  { name: "Fable 5.2", id: "claude-fable-5-2", note: "the most capable, the costliest", match: /fable/i },
+];
+// The list is in the order of the switcher (the everyday one first). A model's colour by what it costs: Fable red, Opus orange (both bold), Sonnet the regular colour, Haiku dimmer.
+const modelTone = (t, name) => /fable/i.test(name ?? "") ? { hue: t.ansi1 ?? t.blocked, bold: true }
+  : /opus/i.test(name ?? "") ? { hue: t.ansi3 ?? t.accent, bold: true } : /haiku/i.test(name ?? "") ? { hue: t.dim } : { hue: t.muted };
+const SEND_WAIT_MS = 10000; // how long the box waits for `hc send` (a draft in the agent's prompt makes it wait) before it gives up
 const DRAFT_MS = 800; // the unsent text of the chat box is stored this long after the last key
 // A comment is on a whole block (yellow) or on a part of one, a row, cell, item or line (purple): the colour of its
 // highlight, its bar, its card and its badge, so the two read apart at a glance.
@@ -448,7 +464,9 @@ export default class Annotate extends View {
     this.queues = new Map(Object.entries(shared("annotate.queue") ?? {})); // agent address -> messages waiting for it to be idle (see "The queue"); kept in the app's shared state, so a closed popup does not lose them
     this.drafts = new Map(Object.entries(shared("annotate.drafts") ?? {})); // agent address -> unsent text of the box; kept in the shared state too, so a closed popup keeps it
     if (this.address && this.drafts.has(this.address)) this.chat.ed.set(this.drafts.get(this.address));
-    this.waiting = []; // sends given up on after a minute that the app may still deliver: { address, text, at }
+    this.picker = null; // the model switcher: { sel, text } (text: a first message that waits for the choice, else null)
+    this.modelAsked = new Set(); // agents whose first message already got the switcher
+    this.waiting = []; // sends given up on after 10 s that the app may still deliver: { address, text, at }
     this.lastSend = new Map(); // agent address -> when a message last went to it (a future time: hold off)
     this.idleSince = new Map(); // agent address -> when it was first seen idle with a queue
     this.sendingTo = new Set(); // agents with an `hc send` of this mod in flight
@@ -502,6 +520,7 @@ export default class Annotate extends View {
   switchTo(address, cx) {
     if (this.chat.ed.text.trim()) this.saveDraft(); // an unsent message stays with the agent it was for (an empty box never wipes one)
     this.address = address;
+    this.picker = null;
     this.chat.ed.set(this.drafts.get(address) ?? ""); this.chat.err = null;
     this.file = null; this.raw = null; this.error = null; this.idx = -1; this.text = ""; this.textIdx = null;
     this.subs = new Map(); this.subsSeen = false; this.changedAt = 0; this.seenSteps = 0; this.toEnd = false; this.liveReveal = false;
@@ -553,14 +572,11 @@ export default class Annotate extends View {
     const bar = has ? Math.max(2, Math.round(30 * Math.min(100, c.pct) / 100)) : 0;
     const pill = (hue2) => h_flex().flex_none().gap(6).items_center().h(20).px(8).rounded(10).bg(alpha(hue2, 0.13));
     const branchHue = t.ansi5 ?? t.accent;
-    // the model's name by what it costs: Fable (the dearest) red, Opus orange, both bold; Sonnet the regular colour,
-    // Haiku dimmer
-    const m = c.model ?? "";
-    const model = /fable/i.test(m) ? { hue: t.ansi1 ?? t.blocked, bold: true } : /opus/i.test(m) ? { hue: t.ansi3 ?? t.accent, bold: true }
-      : /haiku/i.test(m) ? { hue: t.dim } : { hue: t.muted };
+    const model = modelTone(t, c.model);
     return h_flex().flex_none().gap(6).items_center().mr(6)
       .when(Boolean(c.model) || has, (el) => el.child(pill(hue)
-        .when(Boolean(c.model), (e2) => e2.child(div().flex_none().max_w(170).truncate().text_size(10.5).font_medium().when(Boolean(model.bold), (e3) => e3.font_bold()).text_color(model.hue).child(c.model)))
+        .when(Boolean(c.model), (e2) => e2.child(div().id("a-model").cursor_pointer().on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .on_click((_e, cx) => this.openPicker(null, cx)).flex_none().max_w(170).truncate().text_size(10.5).font_medium().when(Boolean(model.bold), (e3) => e3.font_bold()).text_color(model.hue).child(c.model)))
         .when(has, (e2) => e2
           .child(div().flex_none().w(30).h(4).rounded(2).bg(alpha(hue, 0.27)).child(div().h(4).rounded(2).bg(hue).w(bar)))
           .child(div().flex_none().text_size(10.5).font_medium().text_color(hue).child(`ctx ${Math.round(c.pct)}%`)))))
@@ -577,7 +593,8 @@ export default class Annotate extends View {
   // Esc: leave the search box, the handoff box or the comment box; else clear the search, leave the selection, go a level
   // out of a block; else close the popup.
   back(cx) {
-    if (this.chat.on) this.chatEscape();
+    if (this.picker) this.picker = null;
+    else if (this.chat.on) this.chatEscape();
     else if (this.search) this.search = null;
     else if (this.handoff) this.handoff = null;
     else if (this.comp) this.commentEscape();
@@ -1156,6 +1173,7 @@ export default class Annotate extends View {
     if (key === "H") return this.startHandoff(cx);
     if (key === "/") return this.startSearch(cx);
     if (key === "i") return this.startChat(cx);
+    if (key === "M") return this.openPicker(null, cx);
     if (key === "P" || key === "E") return this.deliverReview(key === "P" ? "paste" : "send", cx);
     if (key === "S") return this.cycleSteps(cx);
     if ((key === "n" || key === "N") && this.query) return this.findNext(key === "n" ? 1 : -1, cx);
@@ -1233,6 +1251,7 @@ export default class Annotate extends View {
   }
 
   onKey(e, cx) {
+    if (this.picker) return this.pickerKey(e, cx);
     if (this.chat.on) return this.chatKey(e, cx);
     if (this.search) return this.searchKey(e, cx);
     if (this.handoff) return this.handoffKey(e, cx);
@@ -1460,6 +1479,22 @@ export default class Annotate extends View {
         .child(div().flex_none().size(8).rounded(4).bg(hue).loop("opacity", { from: 0.3, to: 1, period: 1200 }))
         .child(div().flex_none().text_size(12.5).font_semibold().text_color(hue).child("Waiting for you"))
         .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.muted).child("it needs an approval or an answer in its terminal")));
+  }
+
+  // No answer yet and no turn running (a new conversation): the message, and the chat box to start it (its first message
+  // asks for the model, see firstMessage).
+  renderEmpty(root, t, text) {
+    return root
+      .child(h_flex().flex_none().h(HEADER_H).px(20).gap(8).items_center().border_b_1().border_color(t.border)
+        .child(div().text_size(16).font_semibold().child("Annotate"))
+        .child(div().flex_1())
+        .child(div().min_w(0).truncate().text_size(12).text_color(t.dim).child(this.agentName() ?? "")))
+      .child(div().flex_1().min_h(0).p(20).text_color(t.dim).child(text))
+      .child(this.chatBar(t))
+      .child(h_flex().flex_none().h(34).px(12).gap(2).items_center().border_t_1().border_color(t.border)
+        .child(this.ctxPill(t))
+        .child(div().flex_1())
+        .child(this.button("a-close", "Esc", t, () => closeOverlay(this.overlay))));
   }
 
   // No answer yet but a turn is running (the first one of a session): just the card.
@@ -1987,7 +2022,7 @@ export default class Annotate extends View {
   }
 
   // A box (search, handoff, comment) has the keyboard: clicks and footer buttons must not move or change what it is about.
-  busyBox() { return Boolean(this.search || this.handoff || this.comp || this.chat.on); }
+  busyBox() { return Boolean(this.search || this.handoff || this.comp || this.chat.on || this.picker); }
 
   // ---- Search (/) and the jump between comments (ctrl-n / ctrl-p) ---------------------------------------------------
   // Both look at the same places: every block of the answers in view (the chat's answers, or the one answer of the single
@@ -2086,7 +2121,7 @@ export default class Annotate extends View {
   // agent on another machine; while the agent works it is queued first, see "The queue"), Shift-Enter is a new line, Esc leaves the box (the text stays) and the next Esc closes
   // the popup. The turn it starts appears as the live card (the polls are quick for a while after a send). An agent that
   // waits for an answer (a permission prompt) is not written to, and a draft someone left in its prompt makes the send
-  // wait: it gives up after a minute and the text stays here.
+  // wait: it gives up after 10 seconds and the text stays here.
 
   startChat(cx) {
     if (this.comp || this.handoff || this.search) return true;
@@ -2162,6 +2197,12 @@ export default class Annotate extends View {
   chatKey(e, cx) {
     const c = this.chat, k = (e.keystroke ?? e.key ?? "").toLowerCase();
     c.err = null;
+    if (c.busy) { // a message is on its way: the box is greyed out and takes no keys (Esc still leaves it)
+      if (e.key === "escape") this.chatEscape();
+      cx.notify();
+      cx.stop_propagation();
+      return;
+    }
     try {
       const items = this.slashItems(), mod = e.modifiers ?? {};
       if (items.length && (e.key === "down" || (e.key === "n" && mod.control))) c.sel = (c.sel + 1) % items.length;
@@ -2200,10 +2241,13 @@ export default class Annotate extends View {
 
   // the box's text, kept per agent in the app's shared state (an empty box removes the entry)
   saveDraft() {
-    if (!this.address) return;
+    if (!this.address || this.chat.busy) return; // what is being sent is not a draft (a failed send stores it again)
     const t = this.chat.ed.text;
     if (t.trim()) this.drafts.set(this.address, t); else this.drafts.delete(this.address);
-    const now = Object.fromEntries(this.drafts);
+    // only this agent's entry changes, on what is stored now (another popup, or this one before a close, may have
+    // stored other agents' drafts since this map was read)
+    const now = { ...(shared("annotate.drafts") ?? {}) };
+    if (t.trim()) now[this.address] = t; else delete now[this.address];
     if (JSON.stringify(now) !== JSON.stringify(shared("annotate.drafts") ?? {})) setShared("annotate.drafts", now);
   }
   // A sent message leaves the stored drafts (read again from the shared state: the popup it was typed in may be closed).
@@ -2221,7 +2265,7 @@ export default class Annotate extends View {
     if (Date.now() < (this.lastSend.get(address) ?? 0) + 2500) return true;
     // The agent shown, with the hook's file read: the hook knows when a turn starts and ends. The app's status is read
     // off the screen and can stay "working" after a command that opens a dialog in Claude Code (/model, /resume ...).
-    if (address === this.address && this.file) return Boolean(this.liveTurn() || this.echoTurn());
+    if (address === this.address && this.file && !this.file.stub) return Boolean(this.liveTurn() || this.echoTurn());
     const st = agents().find((a) => a.address === address)?.status;
     if (st) return st === "working";
     return address === this.address && Boolean(this.liveTurn() || this.echoTurn());
@@ -2231,11 +2275,19 @@ export default class Annotate extends View {
     const c = this.chat, text = c.ed.text.trim(), address = this.address;
     if (!text) { c.err = "Nothing to send: the box is empty."; return; }
     if (!address) { c.err = "No agent is focused."; return; }
+    // first of all: while the last message is still on its way (it stays in the box until it is sent), Enter again must
+    // not queue or send it a second time
+    if (c.busy) { c.err = "Still sending the last message… (hc send waits while the agent's prompt holds an unfinished draft)"; return; }
     if (agents().find((a) => a.address === address)?.status === "blocked") {
       c.err = "The agent is waiting for an answer: nothing was sent.";
       return notify({ title: "Agent is waiting for you", body: "It needs an answer first. Nothing was sent.", level: "warning", timeout: 5000 });
     }
     if (utf8Length(text) > 100000) return notify({ title: "Too long", body: "The message is over 100 KB.", level: "warning", timeout: 4000 });
+    if (this.firstMessage(address)) { // a new conversation: pick the model first (the text waits in the box)
+      this.openPicker(text, cx);
+      if (this.picker) this.modelAsked.add(address);
+      return;
+    }
     if (!now && this.agentBusy(address)) {
       if (!this.queues.has(address)) this.queues.set(address, []);
       this.queues.get(address).push(text);
@@ -2249,8 +2301,65 @@ export default class Annotate extends View {
       c.err = "This message is already waiting for the agent's prompt to be free: it is sent then, not twice.";
       return;
     }
-    if (c.busy) { c.err = "Still sending the last message… (hc send waits while the agent's prompt holds an unfinished draft)"; return; }
     this.transmit(address, text, cx, true);
+  }
+
+  // ---- The model switcher: M (or a click on the model's name) lists the models; Enter sends `/model <id>` --------------
+  // Also shown by the first message of a new conversation (no answers yet): the message waits, and goes after the model
+  // command once you have chosen (Enter on the model already in use just sends). Esc cancels and keeps your text.
+  firstMessage(address) {
+    return address === this.address && !this.modelAsked.has(address) && agents().find((a) => a.address === address)?.app === "claude-code"
+      && !this.file?.answers?.length && !this.liveTurn() && !this.echoTurn() && !this.agentBusy(address) && this.queued(address).length === 0;
+  }
+  // The index of the model in use, matched by family and version ("Opus 4.1" is not "Opus 5.5"); -1 when unknown or not listed.
+  currentModel() {
+    const name = this.file?.ctx?.model ?? "";
+    return MODELS.findIndex((m) => m.match.test(name) && name.includes(m.name.split(" ")[1]));
+  }
+  openPicker(text, cx) {
+    if (this.comp || this.handoff || this.search) return true;
+    if (agents().find((a) => a.address === this.address)?.app !== "claude-code") {
+      notify({ title: "Model", body: "The model switcher is for Claude Code agents.", level: "warning", timeout: 3000 });
+      return true;
+    }
+    this.picker = { sel: Math.max(0, this.currentModel()), text };
+    cx.notify();
+    return true;
+  }
+  pickerKey(e, cx) {
+    const p = this.picker, k = (e.keystroke ?? e.key ?? "").toLowerCase(), n = MODELS.length;
+    if (e.key === "down" || k === "j" || k === "ctrl-n") p.sel = (p.sel + 1) % n;
+    else if (e.key === "up" || k === "k" || k === "ctrl-p") p.sel = (p.sel + n - 1) % n;
+    else if (/^[1-9]$/.test(e.key ?? "") && Number(e.key) <= n) { p.sel = Number(e.key) - 1; this.pickModel(cx); }
+    else if (e.key === "enter") this.pickModel(cx);
+    else if (e.key === "escape" || k === "q") this.picker = null;
+    cx.notify();
+    cx.stop_propagation();
+  }
+  pickModel(cx) {
+    const p = this.picker, m = MODELS[p.sel], address = this.address, same = this.currentModel() === p.sel;
+    this.picker = null;
+    if (p.text !== null) {
+      if (this.agentBusy(address) || this.isBlocked() || this.sendingTo.has(address)) { // it changed while the list was open
+        this.chat.err = "The agent is busy now: your text is still in the box, press Enter when it is idle.";
+        return;
+      }
+      return this.transmit(address, p.text, cx, true, same ? null : `/model ${m.id}`);
+    }
+    if (same) return;
+    if (this.agentBusy(address) || this.isBlocked()) return notify({ title: "Model not changed", body: "The agent is busy: switch the model when it is idle.", level: "warning", timeout: 4000 });
+    if (this.sendingTo.has(address)) return;
+    this.sendingTo.add(address);
+    this.lastSend.set(address, Date.now());
+    cx.spawn(async (cx) => {
+      try {
+        const r = await hc(["send", address, `/model ${m.id}`]);
+        if (r.code !== 0) throw new Error((r.stderr || r.stdout || "").trim() || `hc send exited with ${r.code}`);
+        notify({ title: "Model", body: `Switched to ${m.name}. The bar shows it after Claude's next status line refresh.`, level: "success", timeout: 3000 });
+      } catch (err) {
+        notify({ title: "Model not changed", body: String(err.message ?? err).slice(0, 200), level: "error", timeout: 6000 });
+      } finally { this.sendingTo.delete(address); cx.notify(); }
+    });
   }
 
   // The last queued message back into the box.
@@ -2264,16 +2373,56 @@ export default class Annotate extends View {
   // Types the text into the agent's prompt and submits it (`hc send`). fromBox: it is what the box holds (cleared on
   // success, kept with an error line on failure); else a queued message (put back at the front on failure, and not tried
   // again for half a minute).
-  transmit(address, text, cx, fromBox) {
+  transmit(address, text, cx, fromBox, pre = null) {
     const c = this.chat;
     if (this.sendingTo.has(address)) return;
     this.sendingTo.add(address);
     this.lastSend.set(address, Date.now());
-    if (fromBox) c.busy = true;
+    if (fromBox) {
+      c.busy = true; c.stage = null;
+      this.dropDraft(address, text); // on its way: it must not come back from the stored drafts if the popup is closed now
+      // shown at once as the live card (the send itself takes seconds to return); taken back if it fails
+      this.pendingMsg = { text, at: Date.now() };
+      this.pendingEnd = true;
+    }
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        const r = await Promise.race([hc(["send", address, text]), new Promise((_, no) => cx.timer.after(60000, () => no(Object.assign(new Error("the agent's prompt has an unfinished draft; it may still be sent once the draft is cleared"), { late: true }))))]);
+        const stage = (m) => { c.stage = m; cx.notify(); };
+        let started = false; // the message's own `hc send` has begun (from then on it may still be delivered late)
+        let dead = false; // set when the wait below ends: go() sends nothing more
+        const go = async () => { // `pre`: a command first (the model switch), then the message once Claude has taken it
+          if (pre) {
+            // `hc send` of the command takes a few seconds to return, but Claude has taken it after a moment: the screen
+            // is watched meanwhile (its "Set model to ..." line; an error line stops the send), and the message goes
+            // as soon as it shows, else it would be typed while Claude still runs the command and be lost
+            stage("Switching the model");
+            const OK = /set model to|model set|switched to/gi, BAD = /(?:unknown|invalid|not found|unavailable)[^\n]*model|model[^\n]*(?:unknown|invalid|not found|unavailable)/gi;
+            const screen = async () => ((await hc(["read", address])).stdout ?? "").split("\n").slice(-14).join("\n");
+            const count = (re, str) => (str.match(re) ?? []).length;
+            const before = await screen(); // what is on the screen already (an earlier /model) does not count
+            const [ok0, bad0] = [count(OK, before), count(BAD, before)];
+            let failed = null;
+            const first = hc(["send", address, pre]).then((r0) => { if (r0.code !== 0) failed = new Error((r0.stderr || r0.stdout || "").trim() || `hc send exited with ${r0.code}`); }, (err) => { failed = err; });
+            let seen = false;
+            for (let i = 0; i < 40 && !seen && !failed; i++) {
+              await new Promise((done) => cx.timer.after(300, done));
+              if (dead) throw new Error("gave up waiting");
+              const tail = await screen();
+              if (count(OK, tail) > ok0) seen = true;
+              else if (count(BAD, tail) > bad0) throw new Error(`Claude did not accept ${pre}: your message was not sent.`);
+            }
+            if (failed) throw failed;
+            if (!seen) await first; // no confirmation on the screen: wait for the command's own send to end
+            if (failed) throw failed;
+            await new Promise((done) => cx.timer.after(300, done));
+            stage("Sending");
+          }
+          if (dead) throw new Error("gave up waiting"); // the minute is over: the message is not sent behind the user's back
+          started = true;
+          return hc(["send", address, text]);
+        };
+        const r = await Promise.race([go(), new Promise((_, no) => cx.timer.after(SEND_WAIT_MS, () => { dead = true; no(Object.assign(new Error(started ? "the agent's prompt has an unfinished draft; it may still be sent once the draft is cleared" : "the model switch took too long: nothing was sent"), { late: started })); }))]);
         if (r.code !== 0) throw new Error((r.stderr || r.stdout || "").trim() || `hc send exited with ${r.code}`);
         this.sentAt = Date.now();
         this.lastSend.set(address, Date.now());
@@ -2288,12 +2437,12 @@ export default class Annotate extends View {
         const why = String(err.message ?? err).slice(0, 200);
         // the give-up only ends the wait here: `hc send` goes on waiting in the app, and sends once the draft is gone
         if (err.late) this.waiting.push({ address, text, at: Date.now() });
-        if (fromBox) c.err = `Not sent: ${why.slice(0, 160)}`;
+        if (fromBox) { c.err = `Not sent: ${why.slice(0, 160)}`; if (this.pendingMsg?.text === text) this.pendingMsg = null; }
         else if (!err.late) { if (!this.queues.has(address)) this.queues.set(address, []); this.queues.get(address).unshift(text); this.saveQueues(); this.lastSend.set(address, Date.now() + 30000); }
         notify({ title: "Message not sent", body: `${why} ${err.late ? "Do not send it again." : fromBox ? "Your text is kept." : "It stays in the queue."}`, level: "error", timeout: 6000 });
       } finally {
         this.sendingTo.delete(address);
-        if (fromBox) c.busy = false;
+        if (fromBox) { c.busy = false; this.saveDraft(); } // text kept after a failure is a draft again; a sent one is gone
         cx.notify();
       }
     });
@@ -2336,7 +2485,19 @@ export default class Annotate extends View {
   chatBar(t) {
     const c = this.chat, open = c.on || c.ed.text !== "", items = this.slashItems();
     const loadingList = c.on && this.cmdsLoading && /^\/[^\s]*$/.test(c.ed.text);
+    const pk = this.picker;
     return v_flex().flex_none().px(12).py(8).border_t_1().border_color(t.border).bg(t.chrome)
+      .when(Boolean(pk), (el) => el.child(v_flex().mb(6).py(3).rounded(8).bg(t.popover).border_1().border_color(t.border)
+        .child(div().px(10).py(2).text_size(11).font_medium().text_color(t.dim).child(pk.text !== null ? "Which model for this conversation?" : "Switch the model"))
+        .children(MODELS.map((m, i) => { const tone = modelTone(t, m.name); return h_flex().id(`md${i}`).gap(8).items_center().min_w(0).h(24).px(10).cursor_pointer()
+          .when(i === pk.sel, (e2) => e2.bg(t.selected))
+          .hover((e2) => e2.bg(t.hover))
+          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .on_click((_e, cx) => { pk.sel = i; this.pickModel(cx); })
+          .child(div().flex_none().w(14).text_size(11).text_color(t.dim).child(String(i + 1)))
+          .child(div().flex_none().w(90).text_size(12.5).font_medium().text_color(tone.hue).child(m.name))
+          .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(m.note))
+          .when(this.currentModel() === i, (e2) => e2.child(div().flex_none().text_size(11).text_color(t.dim).child("in use"))); }))))
       .when(items.length > 0, (el) => el.child(v_flex().mb(6).py(3).rounded(8).bg(t.popover).border_1().border_color(t.border)
         .children(items.map((x, i) => h_flex().id(`sl${i}`).gap(8).items_center().min_w(0).h(22).px(10).cursor_pointer()
           .when(i === c.sel, (e2) => e2.bg(t.selected))
@@ -2347,7 +2508,8 @@ export default class Annotate extends View {
           .child(div().flex_none().text_size(10).text_color(t.dim).child(x.k))
           .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(x.d || ""))))))
       .when(loadingList && items.length === 0, (el) => el.child(div().text_size(11).text_color(t.dim).mb(4).child("loading commands…")))
-      .child(div().id("a-chat").w_full().px(10).py(6).rounded(8).bg(t.popover).border_1().border_color(c.on ? t.accent : t.border)
+      .child(div().id("a-chat").w_full().px(10).py(6).rounded(8).bg(t.popover).border_1().border_color(c.on && !c.busy ? t.accent : t.border)
+        .when(c.busy, (el) => el.opacity(0.5))
         .when(!c.on, (el) => el.cursor_pointer().on_click((_e, cx) => this.startChat(cx)))
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .on_size_change((size, cx) => {
@@ -2357,8 +2519,10 @@ export default class Annotate extends View {
         .child(open
           ? fieldBox(t, c.ed, { cols: this.cols, size: 13, minRows: 1, maxRows: 5, placeholder: "Message the agent" })
           : div().text_size(13).text_color(t.dim).child("Message the agent (i)")))
-      .when(c.on || c.busy || c.err, (el) => el.child(div().text_size(11).text_color(c.err && !c.busy ? (t.ansi1 ?? t.blocked) : t.dim).mt(4)
-        .child(c.busy ? "Sending…" : c.err ?? (c.ed.mode === "normal"
+      .when(Boolean(pk), (el) => el.child(div().text_size(11).text_color(t.dim).mt(4)
+        .child(`↑ ↓ or 1-${MODELS.length} pick · ↵ ${pk.text !== null ? "choose and send your message" : "switch"} · esc cancel`)))
+      .when(!pk && (c.on || c.busy || c.err), (el) => el.child(div().text_size(11).text_color(c.err && !c.busy ? (t.ansi1 ?? t.blocked) : t.dim).mt(4)
+        .child(c.busy ? `${c.stage ?? "Sending"}…` : c.err ?? (c.ed.mode === "normal"
           ? "NORMAL · i a o insert · ↵ send · esc leave"
           : items.length ? "↑ ↓ pick · ↵ complete (send when typed in full) · esc leave"
           : "↵ send (queued while it works) · ctrl-s now · ⇧↵ new line · / commands · ↑ edit queued · esc vim normal mode (again: leave)"))));
@@ -2577,8 +2741,8 @@ export default class Annotate extends View {
     if (!this.address) return this.message(root, t, "No agent is focused.");
     if (this.switching) return root.child(div().h(HEADER_H).px(20).flex().items_center().text_size(16).font_semibold().child("Annotate"));
     if (this.error) return this.message(root, t, this.error);
-    if (!this.file) return this.message(root, t, "No answer yet. It appears when Claude finishes a turn, if the hook is installed (claude/answers.mjs).");
-    if (!answer) { const live = this.liveTurn() ?? this.echoTurn(); this.flushFade(cx); return live ? this.renderLiveOnly(root, t, live) : this.message(root, t, "No answer yet."); }
+    if (!this.file) { const live = this.liveTurn() ?? this.echoTurn(); return live ? this.renderLiveOnly(root, t, live) : this.renderEmpty(root, t, "No answer yet."); }
+    if (!answer) { const live = this.liveTurn() ?? this.echoTurn(); this.flushFade(cx); return live ? this.renderLiveOnly(root, t, live) : this.renderEmpty(root, t, "No answer yet."); }
 
     if (this.view === "chat") return this.renderChat(root, t, cx);
 
