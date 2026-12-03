@@ -184,10 +184,17 @@
   "mod:auto-title": {
     "ctrl-g": "terminal"
   },
+  "mod:review": {
+    "alt-h": "review.leave"
+  },
   "mod:file-tree": {
-    "escape": "file-tree.back"
+    "escape": "file-tree.back",
+    "ctrl-l": "file-tree.leave",
+    "alt-l": "file-tree.leave"
   },
   "mod:file-tree-keys": {
+    "ctrl-l": "file-tree.leave",
+    "alt-l": "file-tree.leave",
     "j": "file-tree.down",
     "down": "file-tree.down",
     "k": "file-tree.up",

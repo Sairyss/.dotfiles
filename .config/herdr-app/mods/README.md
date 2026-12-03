@@ -18,6 +18,18 @@ bar draws, terminals, then agents, then apps, and wrap around (`tab-groups.next`
 `agents-tree` calls the same commands from the pane at the edge, so it needs the
 `tab-groups` mod in the tab bar too.
 
+## Sidebar panels from neovim
+
+At the edge of neovim, `ctrl-h` / `ctrl-l`
+(`nvim/lua/plugins/herdr/app-navigation.lua`) send `file-tree.focus` /
+`review.focus` with `herdr-app do`. The panel takes the keyboard at once and
+remembers the terminal that had it. Going back: `ctrl-l` / `alt-l` in the file
+tree (`file-tree.leave`), `ctrl-h` / `alt-h` in the review panel
+(`review.leave`), or Esc as before. The `alt` keys are bound in `keys.json`
+(`mod:file-tree`, `mod:review`), so while one of these panels has the keyboard
+they replace the app's `alt-h` / `alt-l` (`agent.prev` / `.next`). A panel that
+is hidden has no mod running and refuses the command.
+
 ## Tab bar groups (`mods/tab-groups/`)
 
 The tab bar sorts the tabs of the shown space by how you reach them:

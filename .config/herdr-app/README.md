@@ -24,7 +24,7 @@ layouts, state, sockets, `.d.ts` files). That state is not tracked;
 | `mods/spaces-tree/` | Spaces with their tabs nested below, tab count, the key (`prefix M`) in each square |
 | `mods/agents-tree/` | Agents with sub-agents and background commands below |
 | `lib/`, `bin/herdr-app-libs` | Code shared by the mods, see `lib/README.md` |
-| `mods/file-tree/` | File tree of the focused folder, opens in neovim; `prefix e` focuses it, Esc goes back |
+| `mods/file-tree/` | File tree of the focused folder, opens in neovim; `prefix e` (or neovim's `ctrl-h` at its left edge: `herdr-app do file-tree.focus`) focuses it, Esc, `ctrl-l` or `alt-l` goes back |
 | `mods/keys-help/` | Key list popup for any mod, filtered as you type; opened with `openOverlay` and `groups` |
 | `mods/nvim/` | Open neovims (all tabs, machines) in the left panel, below the tab history |
 | `mods/pane-header/` | Pane header; an agent's pane is drawn in its colour (see `mods/README.md`, "Tab bar groups") |
@@ -41,7 +41,7 @@ layouts, state, sockets, `.d.ts` files). That state is not tracked;
 | `mods/bitbucket-pipelines/` | Your last 3 Bitbucket pipelines in the right panel |
 | `mods/tv/` | Television channels as a native picker |
 | `mods/copy-mode/` | Vim-style copy mode on the native selection |
-| `mods/review/` | Comments on terminal text, sent to an agent |
+| `mods/review/` | Comments on terminal text, sent to an agent; `prefix p` (or neovim's `ctrl-l` at its right edge) focuses it, `ctrl-h` or `alt-h` goes back |
 | `mods/md-preview/` | Markdown preview pane beside neovim, follows its cursor (`<leader>cP`); see `mods/README.md` |
 | `mods/annotate/` | `prefix m`: the focused agent's last answers as Markdown (chat view, or one answer with a block cursor); copy its code, URLs and paths, select blocks and comment on them for Review; needs `claude/answers.mjs` |
 | `bin/herdr-app-run` | `herdr-run` for the app, see below |

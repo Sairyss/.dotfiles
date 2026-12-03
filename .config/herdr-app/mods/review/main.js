@@ -287,6 +287,7 @@ const HELP = [
     [["h"], "history of sent batches"],
     [["?"], "this help"],
     [["esc"], "back (last: to the terminal)"],
+    [["ctrl-h", "alt-h"], "back to the terminal at once"],
   ]],
 ];
 
@@ -327,7 +328,11 @@ export default class Review extends View {
           if (command === "send" || command === "paste") await this.deliver(command, cx2);
           else if (command === "inbox") await this.takeInbox(cx2);
           else if (command === "view") { const list = getItems(); const item = list[this.keyed ? this.sel : list.length - 1]; if (item) this.openSnippet(item); }
-          else if (command === "focus") this.handle.focus();
+          // from outside (`herdr-app do review.focus`, neovim at its right edge): the panel takes the keyboard now and
+          // Esc / review.leave go back to the terminal that had it (prefix p does this through shared state instead)
+          else if (command === "focus") { const f = focused(); if (f?.terminal) this.back = f.terminal; this.handle.focus(); cx2.notify(); }
+          // alt-h (keys.json "mod:review"; ctrl-h is matched in key()): back to the terminal at once
+          else if (command === "leave") this.leave();
         }
       });
     }
@@ -563,6 +568,9 @@ export default class Review extends View {
 
   // Keys when the panel has the keyboard (click it, or pane.go onto it).
   key(e, cx) {
+    // ctrl-h: back to the terminal (alt-h is bound in keys.json "mod:review", to beat the app's own alt-h). Matched here,
+    // not bound, so that the compose and snippet popups (the same mod) keep ctrl-h (backspace) in their editors.
+    if (e.modifiers.control && !e.modifiers.alt && !e.modifiers.platform && e.key === "h") { this.leave(); cx.stop_propagation(); return; }
     if (e.modifiers.control || e.modifiers.alt || e.modifiers.platform) return;
     const list = getItems();
     const item = list[this.sel];

@@ -79,6 +79,7 @@ elseif (vim.env.HC_TERMINAL_ID or "") ~= "" then
   require("plugins.herdr.app-agent")
   require("plugins.herdr.app-review")
   require("plugins.herdr.app-md-preview")
+  require("plugins.herdr.app-navigation")
 
   -- the app shows its own chrome: no status bar (lualine is disabled in plugins/disabled.lua); neo-tree
   -- doesn't open by itself (see its hijack_netrw_behavior in plugins/plugin_options.lua) but can be toggled

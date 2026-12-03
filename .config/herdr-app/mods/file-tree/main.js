@@ -90,6 +90,7 @@ const ACTIONS = {
   dotfiles: { keys: ["."], desc: "show or hide dotfiles", group: "VIEW" },
   changes: { keys: ["g"], desc: "only changed files, or the whole tree again", group: "VIEW" },
   back: { keys: ["escape"], desc: "clear the filter, then back to the terminal", group: "VIEW" },
+  leave: { keys: ["ctrl-l", "alt-l"], desc: "back to the terminal at once (Esc first clears the filter)", group: "VIEW" },
   help: { keys: ["?"], desc: "this help", group: "VIEW" },
 };
 
@@ -832,10 +833,22 @@ export default class FileTree extends View {
   // An action: from key() (the keys of "mod:file-tree-keys"), or a command (Esc from "mod:file-tree", or another mod's
   // "file-tree.<action>"). While the filter field has the keyboard only Esc (back) is ours.
   act(act, cx) {
+    // "file-tree.focus" from outside (`herdr-app do file-tree.focus`, e.g. neovim at its left edge): the tree takes the
+    // keyboard and Esc goes back to the terminal that had it. Not a key action, so it is not in ACTIONS or the help.
+    // (prefix e does the same through shared state, because its popup can't wait for a tree that is still hidden.)
+    if (act === "focus") {
+      const f = focused();
+      if (f?.terminal) this.back = f.terminal;
+      this.handle.focus(); // no popup is closing, so no wait (prefix e needs one)
+      cx.notify();
+      return;
+    }
     if (!Object.hasOwn(ACTIONS, act)) return;
     // Esc is a bound key, so it comes here (not to key()) even while the filter has the keyboard
     if (act === "back" && this.confirm) { this.confirm = null; cx.stop_propagation(); cx.notify(); return; }
     if (act === "back" && this.creating) { this.creating = null; this.naming = false; this.handle.focus(); cx.stop_propagation(); cx.notify(); return; }
+    // ctrl-l / alt-l: out of the tree whatever it is doing (a filter, a name being typed), like Esc without its rules
+    if (act === "leave") { this.creating = null; this.naming = false; this.confirm = null; this.handle.focus(); this.leave(); cx.stop_propagation(); cx.notify(); return; }
     if (this.naming && this.creating) return;
     if (act === "back") { this.escape(cx); cx.stop_propagation(); cx.notify(); return; }
     if (this.typing) return;
