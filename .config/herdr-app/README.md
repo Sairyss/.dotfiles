@@ -43,6 +43,7 @@ layouts, state, sockets, `.d.ts` files). That state is not tracked;
 | `mods/copy-mode/` | Vim-style copy mode on the native selection |
 | `mods/review/` | Comments on terminal text, sent to an agent |
 | `mods/md-preview/` | Markdown preview pane beside neovim, follows its cursor (`<leader>cP`); see `mods/README.md` |
+| `mods/annotate/` | `prefix m`: the focused agent's last answers as Markdown (chat view, or one answer with a block cursor); copy its code, URLs and paths, select blocks and comment on them for Review; needs `claude/answers.mjs` |
 | `bin/herdr-app-run` | `herdr-run` for the app, see below |
 | `mods/README.md` | Long descriptions of the mods |
 | `bin/tv-channels` | Prints the television channels as JSON (for `mods/tv/`) |
@@ -116,27 +117,30 @@ by `bin/herdr-app-claude install` (a plugin can't set it):
 
 ## Claude Code hooks
 
-`claude/` is a Claude Code plugin (and a marketplace holding only it). Its
-hooks (`claude/hooks/hooks.json`) feed two mods: `claude/jobs.mjs` shows the
-slow Bash commands Claude runs in the jobs panel (`mods/jobs/`), and
+`claude/` is a Claude Code plugin (and a marketplace holding only it). Its hooks
+(`claude/hooks/hooks.json`) feed three mods: `claude/jobs.mjs` shows the slow
+Bash commands Claude runs in the jobs panel (`mods/jobs/`), and
 `mods/file-tree/bridge.mjs` records the files Claude reads and changes for the
-file tree. A command auto mode refuses (`PermissionDenied`) ends its job as
-failed; one denied at a prompt is dropped once no process of Claude runs it.
+file tree. `claude/answers.mjs` (`Stop`, `UserPromptSubmit`, `PostToolUse`,
+`PostToolUseFailure`, `SessionEnd`) saves each turn's final answer, its prompt
+and the commands and diffs of the turn, the last 20 per terminal, for the
+annotate mod (`mods/annotate/`). A command auto mode refuses
+(`PermissionDenied`) ends its job as failed; one denied at a prompt is dropped
+once no process of Claude runs it.
 
-`install.sh` sets it up when Claude is installed; run
-`bin/herdr-app-claude install` yourself after installing Claude later (safe to
-run again; `herdr-app-claude status` shows what is set up). It registers this
-folder of the repo as a local marketplace, installs the plugin at user scope
-and sets our status line (`claude/statusline.sh`) when you have none. Stow
-alone can't do it: the plugin has to be registered in
-`~/.claude/settings.json`, and Claude refuses plugin files that are links to
-somewhere outside the plugin folder (stow's), so it is registered from the
-repo, not from `~/.config`. Claude reads the plugin from there, so a change to
-it applies to the next session (or after `/reload-plugins`) without
-reinstalling. Needs node and `hc` (the app's CLI) for the hooks to do
-anything. Check it in a new
-Claude session in an app terminal with a command that takes more than 5
-seconds, such as `sleep 8`.
+`install.sh` sets it up when Claude is installed; run `bin/herdr-app-claude
+install` yourself after installing Claude later (safe to run again;
+`herdr-app-claude status` shows what is set up). It registers this folder of the
+repo as a local marketplace, installs the plugin at user scope and sets our
+status line (`claude/statusline.sh`) when you have none. Stow alone can't do it:
+the plugin has to be registered in `~/.claude/settings.json`, and Claude refuses
+plugin files that are links to somewhere outside the plugin folder (stow's), so
+it is registered from the repo, not from `~/.config`. Claude runs a copy of it
+in `~/.claude/plugins/cache`, so after a change to the plugin (a new hook, say)
+run `claude plugin marketplace update herdr-app` and `claude plugin update
+herdr-app@herdr-app`, then start a new session. Needs node and `hc` (the app's
+CLI) for the hooks to do anything. Check it in a new Claude session in an app
+terminal with a command that takes more than 5 seconds, such as `sleep 8`.
 
 The shell test at the start of each command runs the hook only for a Claude
 started inside the app: in a plain terminal or the herdr TUI nothing happens,

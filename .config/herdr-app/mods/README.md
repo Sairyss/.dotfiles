@@ -400,25 +400,31 @@ delete.
 
 Comments belong to a space: the panel (and `ctrl-g R` / `E`, history, Undo)
 works on the shown space's comments, and switching space shows that space's
-review. The space's name is in the panel header. A card has one header (its
-number, the file and line or the folder, and the tag) and shows up to 5 lines
-of code or text.
+review. The space's name is in the panel header. A card has a stripe in its
+tag's colour, one header (a fold arrow, its number, the file and line or the
+folder, and the tag), the comment, and what it is about. Code (from neovim, or
+diff lines from the annotate mod) is drawn by `lib/diffview.js`: line numbers,
+syntax colours from `delta` when installed, red and green rows for diff lines,
+up to 8 lines, without the indent all its lines share; a part of an agent's
+answer (commented in the annotate mod) is rendered as Markdown, scrolling past
+about 150 px; terminal text shows up to 5 lines. Space folds the selected card
+to its header and the comment's first line (shift-Space: all of them, or opens
+them all), as does the arrow.
 
 Tags are optional: none, Bug, Must fix, Question or Nit. Set one in the
 comment dialog or click the tag on a card (it cycles); the message names it
 (`## 1. [Bug]`). The order of the cards is the order of the message. "History"
 in the header lists the last 20 batches that went out, with Restore.
 
-Keys when the panel has the keyboard (`ctrl-g p` shows the panel and focuses
-it; clicking it or `pane.go` onto it work too): `j` `k`
-select a card, `J` `K` move it, `e` edit, `v` view its code or text in a popup
-(the arrows button on a card does the same; `ctrl-g V` opens the selected, else
-the newest, from anywhere), `t` tag, `d` delete, `p` / `s` paste
-/ send all (`P` / `S`: the selected one only), `h` history, `?` a help
-dialog with all keys (the "Help ?" link does the same; the actions carry no
-key hints). `esc` goes back
-from the history, else drops the selection, else returns the keyboard to the
-terminal you came from.
+Keys when the panel has the keyboard (`ctrl-g p` shows the panel and focuses it;
+clicking it or `pane.go` onto it work too): `j` `k` select a card, `J` `K` move
+it, Space fold it, `e` edit, `v` view its code or text in a popup (the arrows
+button on a card does the same; `ctrl-g V` opens the selected, else the newest,
+from anywhere), `t` tag, `d` delete, `p` / `s` paste / send all (`P` / `S`: the
+selected one only), `h` history, `?` a help dialog with all keys (the "Help ?"
+link does the same; the actions carry no key hints). `esc` goes back from the
+history, else drops the selection, else returns the keyboard to the terminal you
+came from.
 
 "Deliver to" picks the agent: the one you chose, else an agent in the tab of the
 newest comment, else one in its space, else the focused one. Two actions (text
@@ -473,6 +479,149 @@ is on disk. The panel's language comes from the file's extension.
 
 Not done: paste to agents on other machines; going to a file in a neovim on
 another machine.
+
+## Annotate (`mods/annotate/`)
+
+`prefix m` (or `alt-shift-f`) opens the focused agent's recent answers as
+rendered Markdown in a popup under the pane header, with a cursor to select
+parts and comment on them for Review. The popup does not dim the window; its
+height and offset (`mod.json`, `POPUP_H` in `main.js`) are in pixels, tuned to
+a maximized 1080p window. Bold needs a `ui_font` with real bold faces (a
+variable font such as Adwaita Sans shows none).
+
+The answer comes from a Claude Code hook, not from parsing transcripts:
+`claude/answers.mjs` (`Stop` and, with `prompt`, `UserPromptSubmit`, in the
+Claude plugin, see "Claude Code hooks" in the README) adds each turn's final
+answer, and the prompt that led to it, to a small file per terminal, the last
+20, in `$XDG_RUNTIME_DIR/herdr-app-answers-<uid>/<terminal>.json` (RAM;
+`/run/user/<uid>`, or `$TMPDIR` or `/tmp`, which may be a disk, when there is
+no runtime dir; private to you either way, and it holds your prompts and
+answers). The mod reads it with `exec`, on the machine the terminal is on, so
+terminals on other machines work the same way as long as the plugin is
+installed there too. Only Claude Code, and only answers finished after the hook
+was installed (update the plugin as the main README says, then start a new
+Claude session). The file is deleted when the session ends (`SessionEnd`).
+
+It opens in the chat view: the last 10 answers one under the other, newest at
+the bottom, each with your prompt above it. The answer the cursor is in is
+drawn block by block, and every key of the single view below works on it
+(`h`/`l` into lists and tables, `v`, `y`, `c`, ...); `j` past its last block
+(or `k` before the first) moves into the next (previous) answer, `gg`/`G` go to
+the first/last answer, a click moves the cursor into an answer. The other
+answers are plain Markdown, with their comments under them. `z` (or the arrow
+in an answer's title) folds the answer under the cursor into its title, which
+then shows the answer's first line (and the number of comments on it); press it
+again to open it. `Z` folds every answer but the current one (again, to open
+them all). Nothing is folded by default, and folding scrolls nothing. `j`/`k`
+step over a folded answer, and `y` copies it whole. `ctrl-t` switches between
+the chat and the single view (on the same answer). The rest of this section is
+about the single view.
+
+Above each answer (in both views) two folded lines sum up its turn: the commands
+Claude ran (`4 commands`, and how many failed) and the files it changed (`3
+files +12 −3`; every edit of one file, by a tool or by a command such as `sed
+-i`, joined into one entry). The cursor reaches them like a block: `k` above the
+answer's first block (in the chat view also `j` from the answer before) lands on
+them, and `j`/`k` walk the entries of an open group. `l` (or Enter, Space) opens
+the group or the entry under the cursor: a command shows whole, a file shows its
+diff. `h` closes it (on a closed entry it goes back to the group's line); `y`
+copies the entry, or on a group's line all of it. `S` opens the cursor's
+answer's files and moves the cursor there; again, every file opens, to read all
+the changes in a row; again, they close. A click opens a group or an entry, and
+`copy` on an open one copies its command or diff.  The diff is
+`lib/diffview.js`: line numbers, red and green rows, the changed words in a
+stronger tint, and syntax colours from `delta` when it is installed (without it,
+the rest stays). `l` on an open file goes into its diff, with a line cursor:
+`j`/`k`, `gg`/`G`, `ctrl-d`/`ctrl-u`, `v` to select lines, `y` to copy them
+(without the `+`/`-` markers), `c` to comment on them, `d` to delete the
+comments on them (or on the cursor's line), and `h` (or Esc) to leave; a click
+on a line goes there too, shift-click selects. A comment on diff lines goes to
+Review like the others, with the lines as its code and a reference
+(`@path#L10-12`, "(removed lines)" for lines only the old file had) for the
+agent; it is drawn under its lines until Review sends it. Search and handoff see
+only the answer, not its steps.  Only the commands are kept, not their output (a
+failed one is red, one sent to the background is marked so). A turn keeps up to
+200 steps, and diffs of up to 6,000 characters each and 30,000 in all: past that
+a file keeps its line without its diff. The hook collects them from
+`PostToolUse` (Bash, Write, Edit, MultiEdit, NotebookEdit) into
+`<terminal>.steps` next to the answers file, and `Stop` moves them into the
+answer.
+
+The answer is drawn one block at a time (a paragraph, a list, a code fence...,
+the same split as `mods/md-preview`), and the cursor is a block, marked by a bar
+at its left. `j`/`k` move by block, `ctrl-d/u` by five, `gg`/`G` to the ends,
+`{` `}` to the previous or next heading, and a click moves the cursor. `v` or
+`V` selects over blocks (`o` swaps the ends, Esc leaves). Counts work (`3j`) in
+answers without a numbered list; with one, the digit keys jump to the numbered
+item with that number (`1`, `2`, ... and `1` `2` within 0.7 s for 12), the first
+one at or after the cursor, else the first, and the footer says which numbers
+exist.
+
+`l` goes inside a block that has parts: the rows of a table (`l` again for its
+cells, then `h`/`l` between cells), the items of a list, ordered or not (`l`
+again for the items nested in the current one, which `j`/`k` walk), the lines of
+a code block. `j`/`k` move among the parts, `h` goes one level out (Esc all the
+way), and the whole block stays a unit of its own when you are not inside. The
+part under the cursor is lit: in a table or code block by highlighting the
+rendered text (`TextView.highlight_range`), in a list by drawing the list one
+row per item (and per nested item, indented) and tinting the row. The header
+says where you are ("row 2/5 · cell 1/3"). Selections (`v`) work on whole blocks
+only. A paragraph that leads into a list or a code block with no blank line is
+the first part of that block.
+
+`H` hands off what you are looking at to another agent, in both views: the
+selection or the part under the cursor, else the whole answer, with your
+comments on the answer below it, in `<answer>` tags. A box asks for an optional
+note (typed first, it goes above the answer, e.g. "review this"), and lists the
+agents of the space and "New agent": `↑`/`↓` (`ctrl-n`/`ctrl-p`, `Tab`) pick,
+`Enter` hands off, `Shift-Enter` is a new line in the note, `Esc` cancels. The
+text is pasted into the agent's prompt and nothing is submitted (you read it,
+edit it, press Enter), the way Review pastes (`mods/review/paste.py`), and you
+land in that agent's tab. "New agent" starts a Claude (`claude
+--permission-mode auto`, as `prefix i`) in a new tab through `herdr-app-run
+--from <terminal> --tab --background`, and the text is pasted once it shows up
+as an agent. Agents that need an answer are refused, and agents on other
+machines are not listed (pasting works on this computer only).
+
+`/` searches the answers in view (all of the chat's, or the one answer): type,
+`Enter` moves the cursor to the first block with the text and lights every
+match; `n`/`N` go to the next/previous one (a folded answer opens on the way,
+`n` copies a hint as before when no search is applied), `Esc` clears it.
+`ctrl-n`/`ctrl-p` jump to the next/previous block that has a comment, across
+the answers in the chat view.
+
+`y` copies the selected blocks' Markdown (the block, or the part you are on,
+when none), `Y` the whole answer, `ctrl-h` / `ctrl-l` go to the older or newer
+answer, `r` reloads, `q` closes, and so does Esc once there is nothing left for
+it to undo (the search, a selection, a level inside a block, the comment,
+search or handoff box). Esc reaches the mod as a command (`mod:annotate` in
+`keys.json`): the app closes a popup on it itself otherwise.
+
+`c` opens a comment box under the selected blocks (under the item, in a list),
+inside the dialog: `Enter` saves, `Shift-Enter` is a new line, `Tab` picks a
+tag, `Esc` drops it. The comment goes into Review's list (`review.items`, see
+`mods/review`) like any other, with an `anchor` (terminal, session and answer
+number, lines, and for a part its span) that lets the dialog show it again.
+Comments on a whole block are yellow (tinted block, yellow bar, a BLOCK badge),
+with the card under the block. Comments on a part (a row, cell, item or line)
+are purple: the part is highlighted, the card carries a ↳ ROW / CELL / ITEM /
+SUBITEM / LINE badge and a quote of the part, and it sits under its list item,
+or under the table or code block. A Delete button on the card removes it; `d`
+removes the comments on the cursor's block (or on the part you are in), `D` all
+the comments on this answer and on the diffs of its files, nothing else in
+Review; neither can be undone. Once Review has sent the comments to the agent
+they are no longer shown.
+
+The footer lists, between its buttons, what the blocks under the cursor (or the
+selection, or the part) hold, found with plain patterns: fenced code blocks,
+inline code (between backticks), URLs and file paths (up to eight; a URL or path
+that is a whole inline code is listed once). The keys `a s f w e x t u` copy
+them, as do clicks. They are in the footer, not a row of their own, so the text
+does not move when they come and go; on a narrow popup the last ones are cut
+off, but their keys still work. A path on a remote machine is copied as written.
+There is no cursor inside a paragraph; the mouse can still select text in a
+block. The comment box uses `lib/input.js`, `textbox.js` and `theme.js`: run
+`herdr-app-libs sync` after a pull.
 
 ## Markdown preview (`mods/md-preview/`)
 

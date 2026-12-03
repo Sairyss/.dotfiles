@@ -62,7 +62,8 @@
     "alt-o": "tab-history.back",
     "alt-i": "tab-history.forward",
     "ctrl-g": "mod.open:prefix",
-    "cmd-alt-t": "mod.open:auto-title"
+    "cmd-alt-t": "mod.open:auto-title",
+    "alt-shift-f": "mod.open:annotate"
   },
   "mod:prefix": {
     "ctrl-g": "prefix.fff"
@@ -72,6 +73,7 @@
     "-": "prefix.split-down",
     "z": "prefix.zoom",
     "shift-y": "prefix.copy-mode",
+    "m": "prefix.annotate",
     "shift-p": "prefix.review-toggle",
     "shift-r": "prefix.review-paste",
     "shift-g": "prefix.send-prefix",
@@ -147,6 +149,9 @@
   },
   "mod:jobs-popup": {
     "escape": "jobs-popup.back"
+  },
+  "mod:annotate": {
+    "escape": "annotate.back"
   },
   "mod:jobs-popup-keys": {
     "j": "jobs-popup.down",

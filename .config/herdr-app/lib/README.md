@@ -42,6 +42,7 @@ first sight of a job), it says so at the top, and each mod's copy has its own.
 | `util.js` | Small pure helpers: paths, durations, machine ids, a space's folder |
 | `secrets.js` | Secrets on demand (environment, keyring, login shell) |
 | `run.js` | Starting programs through `herdr-app-run`, error toasts |
+| `diffview.js` | One file's diff as rows for the mod's own scroll list: line numbers, tints, word emphasis, syntax colours through `delta` when installed, a cursor and line selection with vim keys, comment cards (the host stores and sends the comments) |
 
 ## Theme
 

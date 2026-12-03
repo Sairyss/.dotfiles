@@ -22,12 +22,13 @@
 // when it starts and on the "review.inbox" command, and deletes each file once it is in review.items.
 
 import { View, div, image, svg } from "gpui-kit";
-import { v_flex, h_flex, Editor, EditorState, ScrollHandle } from "gpui-base";
+import { v_flex, h_flex, Editor, EditorState, ScrollHandle, TextView } from "gpui-base";
 import { keycap, iconButton, chromeIcon } from "./shared-ui.js";
 import { TextEditor, NONE, CHANGED } from "./shared-input.js";
 import { fieldBox, colsFor } from "./shared-textbox.js";
 import { focused, settings, shared, setShared, props, run, hc, exec, home, appHome, readTextFile, writeTextFile, checking, agents, panes, spaces, nextCommand, openOverlay, closeOverlay, notify } from "herdr";
 import { panelTheme as theme } from "./shared-theme.js";
+import { parseDiff, syntaxColors, diffElements } from "./shared-diffview.js";
 
 // ---- Shared state -----------------------------------------------------------------------------------------
 
@@ -46,9 +47,13 @@ const KINDS = [
 const kindOf = (id) => KINDS.find((k) => k.id === id) ?? null;
 // none -> Bug -> Must fix -> Question -> Nit -> none
 const nextKind = (id) => KINDS[KINDS.findIndex((k) => k.id === id) + 1]?.id ?? (id ? null : KINDS[0].id);
-// Lines of text a card shows (code and quotes); longer ones are cut, or scroll inside the code editor.
+// Lines of terminal text a card shows; longer text scrolls inside its editor (code: CARD_ROWS, answers: MD_MAX_H).
 const CARD_LINES = 5;
 const INBOX_MAX_TEXT = 60000; // characters of code kept from one neovim comment
+const CARD_ROWS = 8; // code lines a card's preview shows (v opens all of it)
+const MD_MAX_H = 150; // px of an agent's answer a card shows as Markdown before it scrolls
+// A comment on an agent's answer (the annotate mod: `anchor.lines`, its text a part of the answer's Markdown).
+const isAnswer = (item) => Boolean(item.anchor?.lines) && !item.anchor.file;
 
 // Comments belong to a space: the panel shows (and delivers, undoes, archives) those of the shown space only, and
 // switching space switches the review. One list is kept for all spaces; an item with no `space` (made before this
@@ -97,6 +102,28 @@ function dedent(text) {
   return cut ? rows.map((r) => r.slice(Math.min(cut, r.match(/^[ \t]*/)[0].length))).join("\n") : text;
 }
 
+// (Comments on an agent's answer are drawn as Markdown instead: isAnswer.)
+// A card's code as a diff for lib/diffview.js (line numbers, syntax colours, red and green rows), or null for plain
+// text: a comment on diff lines (annotate: `anchor.file`, its text the lines with their +/- markers) as those lines
+// under a hunk header at its first line; code from neovim (`ref`) as unchanged lines from `start`. Both lose the indent
+// all their lines share. The file's path (for the language) comes with it.
+function cardDiff(item) {
+  const a = item.anchor;
+  if (a?.file && Number.isInteger(a.start)) {
+    const lines = String(item.text).replace(/\n$/, "").split("\n");
+    if (!lines.every((l) => l === "" || " +-".includes(l[0]))) return null;
+    // the indent all the lines share is dropped after their markers: deep code would show mostly blanks in a narrow card
+    const body = dedent(lines.map((l) => l.slice(1)).join("\n")).split("\n");
+    // each side numbered from its own first line (oldStart / newStart; older comments only have the start of theirs)
+    const o = a.oldStart ?? a.start, n = a.newStart ?? a.start;
+    return { path: a.file, text: [`@@ -${o} +${n} @@`, ...lines.map((l, i) => (l[0] ?? " ") + body[i])].join("\n") };
+  }
+  if (!item.ref) return null;
+  const path = item.path ?? item.ref.slice(1).split("#")[0];
+  const code = dedent(String(item.text)).replace(/\s+$/, "").split("\n");
+  return { path, text: [`@@ -${item.start ?? 1} +${item.start ?? 1} @@`, ...code.map((l) => ` ${l}`)].join("\n") };
+}
+
 // The message the agent gets. Comments are in the order they were made. ESC is removed: it would end a paste.
 function buildPrompt(list) {
   const n = list.length;
@@ -113,7 +140,11 @@ function buildPrompt(list) {
     const where = same ? "" : whereOf(item);
     const tag = kindOf(item.kind);
     out.push("", `## ${i + 1}.${tag ? ` [${tag.label}]` : ""}${where ? ` (${where})` : ""}`, "");
-    if (item.ref) out.push(item.ref, "");
+    if (item.ref && item.anchor?.file) {
+      // lines of a diff (the annotate mod): the reference and the lines themselves, which may be gone from the file
+      const f = fence(item.text);
+      out.push(item.ref, "", `${f}diff`, String(item.text).replace(/\s+$/, ""), f, "");
+    } else if (item.ref) out.push(item.ref, "");
     else {
       const text = dedent(item.text).replace(/^(?:[ \t]*\n)+/, "").replace(/\s+$/, "");
       const f = fence(text);
@@ -237,6 +268,7 @@ const HELP = [
   ["IN THE PANEL", [
     [["j", "k"], "select a comment"],
     [["J", "K"], "move it down or up"],
+    [["space"], "fold or open it (⇧: all of them)"],
     [["e"], "edit"],
     [["v"], "view the code or text in a popup"],
     [["t"], "tag"],
@@ -273,6 +305,11 @@ export default class Review extends View {
       this.handle = cx.focus_handle();
       this.noEditor = new Set(); // items an editor could not be made for (not retried)
       this.editors = new Map(); // item id -> read-only code editor state (made in handlers, never in render)
+      this.folded = new Set(); // ids of the cards folded to their header (Space, shift-Space, or the arrow)
+      this.diffs = new Map(); // item id -> { text, model }: a card's code parsed for lib/diffview.js
+      this.diffColors = new Map(); // syntax colours from delta (lib/diffview.js syntaxColors)
+      // A redraw asked for from outside a handler (delta's colours arrived): this task's context outlives any render.
+      cx.spawn(async (cx2) => { for (;;) { await new Promise((r) => { this.wake = r; }); cx2.notify(); } });
       cx.spawn(async (cx2) => { await this.takeInbox(cx2); });
       // Key commands (review.paste, review.send: keys.json or the prefix popup, see README), delivered to the shown panel.
       cx.spawn(async (cx2) => {
@@ -322,7 +359,7 @@ export default class Review extends View {
 
   // ---- Panel ----------------------------------------------------------------------------------------------
 
-  // Read-only editor states for the cards: the code of a neovim comment, or the text selected in copy mode (plain,
+  // Read-only editor states for the cards: the text selected in copy mode (plain,
   // wrapped). An editor scrolls and selects like the code blocks do. Safe to run any time.
   ensureEditors(cx) {
     // Forget the editors of comments that are gone for good (not those a pending Undo brings back).
@@ -330,6 +367,8 @@ export default class Review extends View {
     for (const [id, state] of this.editors) if (!keep.has(id)) { state.release(); this.editors.delete(id); }
     for (const item of allItems()) {
       if (this.editors.has(item.id) || this.noEditor.has(item.id)) continue;
+      // drawn as a diff or as Markdown (codePreview): no editor needed
+      if (cardDiff(item) || isAnswer(item)) { this.noEditor.add(item.id); continue; }
       try {
         this.editors.set(item.id, makeEditor(item));
       } catch { this.noEditor.add(item.id); /* no preview: the card falls back to plain text */ }
@@ -546,6 +585,8 @@ export default class Review extends View {
     else if ((k === "j" || k === "down") && item) this.move(item, 1);
     else if ((k === "k" || k === "up") && item) this.move(item, -1);
     else if ((k === "e" || k === "enter") && item) this.edit(item);
+    else if ((k === "space" || k === " ") && !shift && item) this.toggleFold(item);
+    else if ((k === "space" || k === " ") && shift) this.foldAll(list);
     else if ((k === "d" || k === "x" || k === "backspace" || k === "delete") && item) { this.remove(item); at(this.sel); if (list.length < 2) this.keyed = false; }
     else if (k === "v" && item) this.openSnippet(item, true);
     else if (k === "t" && item) this.setKind(item);
@@ -558,11 +599,39 @@ export default class Review extends View {
     cx.notify();
   }
 
-  // A comment from neovim: the file and lines it points at, over the code, highlighted.
+  // Space / the arrow: fold one card to its header, or open it; shift-Space: fold them all, or open them all when they all are.
+  toggleFold(item) { this.folded.has(item.id) ? this.folded.delete(item.id) : this.folded.add(item.id); }
+  foldAll(list) {
+    if (list.every((i) => this.folded.has(i.id))) this.folded.clear();
+    else list.forEach((i) => this.folded.add(i.id));
+  }
+
+  // A card's code: as a diff (lib/diffview.js; cardDiff says which cards have one), its first CARD_ROWS lines; else the
+  // neovim code in a small read-only editor, or the quoted terminal text.
   codePreview(t, item) {
+    const cd = cardDiff(item);
+    if (cd) {
+      let d = this.diffs.get(item.id);
+      if (!d || d.text !== cd.text) this.diffs.set(item.id, d = { text: cd.text, model: parseDiff(cd.text) });
+      const colors = syntaxColors(d.model, { path: cd.path, theme: t, cache: this.diffColors, done: () => this.wake?.() });
+      const size = Math.max(11, (settings().font_size ?? 13) - 2);
+      // the hunk header (row 0) is left out: the card's header already says where the lines are
+      const rows = diffElements(d.model, { theme: t, id: `rv-d-${item.id}`, colors: colors ?? null, fontSize: size }).elements.slice(1);
+      const more = rows.length - CARD_ROWS;
+      return v_flex().rounded(6).bg(t.background).overflow_hidden().py(2)
+        .children(rows.slice(0, CARD_ROWS))
+        .when(more > 0, (el) => el.child(div().px(8).py(1).text_size(10.5).text_color(t.dim).child(`+ ${more} more line${more === 1 ? "" : "s"} · v to view`)));
+    }
+    // a part of an agent's answer: rendered as the answer was, in a quote with an accent bar, scrolling when long
+    if (isAnswer(item)) {
+      return h_flex().rounded(6).bg(t.background).overflow_hidden()
+        .child(div().w(2).bg(t.accent).flex_none())
+        .child(div().id(`rv-md-${item.id}`).flex_1().min_w(0).max_h(MD_MAX_H).overflow_y_scrollbar().px(10).py(6).text_size(12.5).text_color(t.muted)
+          .child(TextView.markdown(`rv-mdt-${item.id}`, dedent(String(item.text)).trim()).selectable(true)));
+    }
     const state = this.editors.get(item.id);
     // A quote may wrap, which the count of its lines doesn't show: at least two rows, so a long line is not one.
-    const rows = Math.max(item.ref ? 1 : 2, dedent(item.text).replace(/\s+$/, "").split("\n").length);
+    const rows = Math.max(2, dedent(item.text).replace(/\s+$/, "").split("\n").length);
     const lineH = Math.round(Math.max(11, settings().font_size - 2) * 1.5);
     return v_flex().rounded(8).bg(t.background).overflow_hidden()
       .child(state
@@ -618,27 +687,41 @@ export default class Review extends View {
         .hover((st) => st.bg(t.hover)).on_click((_e, cx2) => { this.setKind(item); cx2.notify(); }).tooltip(k ? `Tag: ${k.label}. Click to change it (Bug, Must fix, Question, Nit, none)` : "Add a tag (Bug, Must fix, Question, Nit)").child(k ? k.label : "Tag");
     };
 
-    const card = (item, i) =>
-      v_flex().id(`rv-${item.id}`).gap(5).px(8).py(6).rounded(8).bg(t.surface).border_1()
-        .border_color(this.keyed && i === this.sel ? t.accent : t.border)
+    // A card: a stripe in its tag's colour, a header (fold arrow, number, where it is from, tag), the comment, the code or
+    // text it is about, and its buttons. Folded: the header with the comment's first line in place of where it is from.
+    const card = (item, i) => {
+      const folded = this.folded.has(item.id), on = this.keyed && i === this.sel, k = kindOf(item.kind);
+      const hue = k ? t[k.color] : t.border;
+      const arrow = div().id(`rv-f-${item.id}`).w(16).h(18).flex().items_center().justify_center().rounded(4).flex_none().cursor_pointer()
+        .text_size(11).text_color(on ? t.accent : t.dim).hover((st) => st.bg(t.hover))
+        .on_click((_e, cx2) => { this.sel = i; this.toggleFold(item); cx2.notify(); })
+        .tooltip(folded ? "Open (space)" : "Fold (space)").child(folded ? "▸" : "▾");
+      return h_flex().id(`rv-${item.id}`).items_stretch().rounded(8).overflow_hidden().bg(t.surface).border_1()
+        .border_color(on ? t.accent : t.border)
         .on_click(() => { this.sel = i; })
-        // One header: the number, what the comment is about (the file and line, else the folder and program) and the tag.
-        .child(h_flex().items_center().gap(6)
-          .child(div().w(18).h(18).flex().items_center().justify_center().rounded(5).bg(t.selected).flex_none().text_size(10).font_medium().text_color(t.muted).child(String(i + 1)))
-          .child(div().id(`rv-src-${item.id}`).flex_1().min_w(0).cursor_pointer().on_click(() => this.jump(item))
-            .tooltip(item.ref ? "Open this file at this line in neovim" : "Go to the terminal this came from").child(meta(item)))
-          .child(expandBtn(`rv-x-${item.id}`, () => this.openSnippet(item, true), false, "View the code or text in a popup"))
-          .child(kindPill(item)))
-        .child(this.codePreview(t, item))
-        .child(v_flex().px(2).text_size(12.5).text_color(t.foreground).children(item.comment.split("\n").map((line) => div().child(line || " "))))
-        .child(h_flex().items_center().gap(2)
-          .child(upBtn(`rv-up-${item.id}`, () => this.move(item, -1), i === 0, "Move up (sent earlier)"))
-          .child(downBtn(`rv-dn-${item.id}`, () => this.move(item, 1), i === list.length - 1, "Move down (sent later)"))
-          .child(div().flex_1())
-          .child(pasteBtn(`rv-p1-${item.id}`, (_e, cx2) => this.deliver("paste", cx2, item.id), !target || busy, "Paste only this comment into the agent's prompt (no Enter)"))
-          .child(sendBtn(`rv-s1-${item.id}`, (_e, cx2) => this.deliver("send", cx2, item.id), !target || busy, "Send only this comment to the agent"))
-          .child(iconButton(t, `rv-ed-${item.id}`, "square-pen", () => this.edit(item), "Edit the comment and its tag"))
-          .child(iconButton(t, `rv-rm-${item.id}`, "x", () => this.remove(item), "Delete this comment")));
+        .child(div().w(3).flex_none().bg(hue))
+        .child(v_flex().flex_1().min_w(0).gap(6).pl(6).pr(8).py(6)
+          .child(h_flex().items_center().gap(6).min_w(0)
+            .child(arrow)
+            .child(div().h(18).min_w(18).px(4).flex().items_center().justify_center().rounded(5).bg(t.selected).flex_none().text_size(10).font_medium().text_color(t.muted).child(String(i + 1)))
+            .child(folded
+              ? div().flex_1().min_w(0).truncate().text_size(12).text_color(t.foreground).child(item.comment.split("\n")[0])
+              : div().id(`rv-src-${item.id}`).flex_1().min_w(0).cursor_pointer().on_click(() => this.jump(item))
+                .tooltip(item.ref && item.path ? "Open this file at this line in neovim" : "Go to the terminal this came from").child(meta(item)))
+            .when(!folded, (el) => el.child(expandBtn(`rv-x-${item.id}`, () => this.openSnippet(item, true), false, "View the code or text in a popup")))
+            .child(kindPill(item)))
+          .when(!folded, (el) => el
+            .child(v_flex().px(2).text_size(13).line_height("18px").text_color(t.foreground).children(item.comment.split("\n").map((line) => div().child(line || " "))))
+            .child(this.codePreview(t, item))
+            .child(h_flex().items_center().gap(2).opacity(on ? 1 : 0.7)
+              .child(upBtn(`rv-up-${item.id}`, () => this.move(item, -1), i === 0, "Move up (sent earlier)"))
+              .child(downBtn(`rv-dn-${item.id}`, () => this.move(item, 1), i === list.length - 1, "Move down (sent later)"))
+              .child(div().flex_1())
+              .child(pasteBtn(`rv-p1-${item.id}`, (_e, cx2) => this.deliver("paste", cx2, item.id), !target || busy, "Paste only this comment into the agent's prompt (no Enter)"))
+              .child(sendBtn(`rv-s1-${item.id}`, (_e, cx2) => this.deliver("send", cx2, item.id), !target || busy, "Send only this comment to the agent"))
+              .child(iconButton(t, `rv-ed-${item.id}`, "square-pen", () => this.edit(item), "Edit the comment and its tag"))
+              .child(iconButton(t, `rv-rm-${item.id}`, "x", () => this.remove(item), "Delete this comment")))));
+    };
 
     const archive = archiveOf();
     const batchRow = (b) =>

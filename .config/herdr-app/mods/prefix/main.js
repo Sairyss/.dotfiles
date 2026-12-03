@@ -73,6 +73,8 @@ const ACTIONS = {
   "pane-close": ["pane.close"],
   // copy mode (mods/copy-mode): it waits for the terminal that was focused before this popup
   "copy-mode": ["mod.open", { name: "copy-mode" }],
+  // the focused agent's last answer as Markdown with a cursor, to comment on for review (mods/annotate)
+  annotate: ["mod.open", { name: "annotate" }],
   // the review panel (comments made in copy mode)
   "review-toggle": ["layout.toggle", { id: "review" }],
   // review comments to the agent: paste puts them into its prompt (you press Enter), send sends them
