@@ -60,7 +60,7 @@ import { fieldBox, fieldLine, colsFor } from "./shared-textbox.js";
 import { popupTheme, alpha } from "./shared-theme.js";
 import { parseDiff, syntaxColors, newDiffCursor, clampCursor, moveCursor, diffKey, endVisual, diffElements, rowHeightFor } from "./shared-diffview.js";
 // Must equal overlay.height in mod.json: a popup is as tall as its content, so a percentage height would be 0.
-const POPUP_H = 970;
+const POPUP_H = 985;
 const DIFF_WINDOW = 200; // rows built each side of the cursor in a long diff
 const WHEEL_STEP = 60; // rows the wheel may go from the window's centre before it is built again
 const HEADER_H = 50; // the title bar has a fixed height: a longer or shorter meta text must not move the text below
