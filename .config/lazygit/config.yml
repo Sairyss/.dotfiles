@@ -17,7 +17,9 @@ promptToReturnFromSubprocess: false
 git:
   diffRenderers:
     # word-level diff highlighting (requires `git-delta`)
-    - command: delta --dark --paging=never --line-numbers --hunk-header-style=omit
+    # Line numbers like bat's: right-aligned, no `⋮` before them, no `│` after them, one space between the two
+    # columns and before the code (delta's default formats are "{nm:^4}⋮" and "{np:^4}│").
+    - command: delta --dark --paging=never --line-numbers --hunk-header-style=omit --line-numbers-left-format='{nm:>4}' --line-numbers-right-format='{np:>4} ' --line-numbers-left-style=dim --line-numbers-right-style=dim
 gui:
   # same colors as lazygit inside neovim: snacks.nvim generates them from the neovim theme (tokyonight)
   # into ~/.cache/nvim/lazygit-theme.yml, copied here so lazygit outside neovim matches

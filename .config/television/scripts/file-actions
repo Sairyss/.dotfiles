@@ -39,14 +39,18 @@ diff_preview() {
     cfgfile=$(bat --config-file 2>/dev/null || true)
     [[ -f $cfgfile ]] && theme=$(sed -n 's/^--theme[= ]*"\{0,1\}\([^"]*\)"\{0,1\}[[:space:]]*$/\1/p' "$cfgfile" | tail -1 | sed 's/[[:space:]]*$//')
   fi
-  local pager=${FFF_PREVIEW_PAGER:-delta --dark --paging=never --line-numbers --hunk-header-style=omit}
-  command -v "${pager%% *}" >/dev/null 2>&1 || pager=cat
+  # same flags as lazygit's delta (lazygit/config.yml); an array, as the right-hand format ends in a space
+  local -a pager=(delta --dark --paging=never --line-numbers --hunk-header-style=omit
+    --line-numbers-left-format='{nm:>4}' --line-numbers-right-format='{np:>4} '
+    --line-numbers-left-style=dim --line-numbers-right-style=dim)
+  [[ -z ${FFF_PREVIEW_PAGER:-} ]] || read -ra pager <<<"$FFF_PREVIEW_PAGER"
+  command -v "${pager[0]}" >/dev/null 2>&1 || pager=(cat)
   # through the environment, not a flag: a theme name may have spaces (the pager string is split into words)
   [[ -z $theme ]] || export BAT_THEME=$theme
   case $status in
     ''|clean|ignored) return 1 ;;
-    untracked|staged_new|*new*) git -C "$dir" diff --no-index --color=always -- /dev/null "$file" | $pager || true ;;
-    *) git -C "$dir" diff HEAD --color=always -- "$file" | $pager || true ;;
+    untracked|staged_new|*new*) git -C "$dir" diff --no-index --color=always -- /dev/null "$file" | "${pager[@]}" || true ;;
+    *) git -C "$dir" diff HEAD --color=always -- "$file" | "${pager[@]}" || true ;;
   esac
 }
 
