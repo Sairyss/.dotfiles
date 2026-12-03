@@ -9,6 +9,7 @@ requirements = ["python3", "git", "bat", "herdr"]
 command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/fff-files list"
 display = "{split:\\t:1}"
 no_sort = true
+frecency = false
 # Used only by herdr-app's tv mod (see mods/README.md, "row decoration"): a bar, the file name and a pill in
 # the colour of the git status (modified, untracked, ...) like fff.nvim, and the directory dimmed after the name
 color = "{split:\\t:2}"

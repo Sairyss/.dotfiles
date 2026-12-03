@@ -6,6 +6,8 @@ requirements = ["rg", "bat", "git"]
 [source]
 # stdin from /dev/null: without a path rg reads stdin when that is no terminal (the herdr app's picker)
 command = "rg . --no-heading --line-number < /dev/null | ${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-rows --hits"
+no_sort = true
+frecency = false
 # Used only by herdr-app's tv mod: ask ripgrep on every keystroke, the query is its regex, instead of fuzzy
 # filtering every line of the folder (scripts/lib/text-query.sh: the query is a pattern plus ext:js, path:src,
 # !path:test, type:py, -w, -F, -i, -s). The rows are not marked with the filter's terms: the pattern is a regex.
