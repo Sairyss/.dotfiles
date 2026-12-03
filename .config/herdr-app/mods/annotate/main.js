@@ -11,7 +11,7 @@
 // one file are joined). The cursor reaches them with k above the first block (stepCur, stepsKey): l / Enter open a
 // group or an entry, h closes, y copies; S opens the files, again all of them, again closes. l on an open file goes
 // into its diff (lib/diffview.js; diffIn, diffKeyed): j k v y as in the diff view, c comments on lines (to Review, with
-// a file reference), d deletes the comments there, h leaves.
+// a file reference; again on the same lines edits that comment), d deletes the comments there, h leaves.
 //
 // Two views, ctrl-t switches: "chat" (the default) stacks the last 10 answers and their prompts, newest at the
 // bottom; the answer the cursor is in is drawn like the "single" view below (all its keys work), j / k at its last /
@@ -31,7 +31,7 @@
 //   v V  select blocks (o swaps the ends)   y copy them (the block when none)   Y the whole answer
 //   l / h  into a block with parts (table rows, then cells; list items, then the items nested in one; code lines) / back
 //          out; j k move among the parts (h l between cells)
-//   c  comment under them   D  delete all comments on this answer   d  delete the comments on the cursor's block (or the Delete button on a comment)   ctrl-h / ctrl-l  older / newer answer   r  reload   q, Esc  close
+//   c  comment under them (again on the same blocks or part: edits that comment)   D  delete all comments on this answer   d  delete the comments on the cursor's block (or the Delete button on a comment)   ctrl-h / ctrl-l  older / newer answer   r  reload   q, Esc  close
 //   a s f w e x t u  copy what the blocks under the cursor hold: code (fenced and `inline`), URLs, file paths (in the footer)
 // A comment goes into Review's list (shared "review.items", the item shape is in mods/review/main.js, "State") with
 // an `anchor` that lets this view draw it again: the blocks it covers are tinted and a card sits under them. Once
@@ -701,12 +701,35 @@ export default class Annotate extends View {
     const pick = this.picked();
     if (pick.text.trim() === "") return notify({ title: "Annotate", body: "Nothing to comment on", level: "warning" });
     const [from, to] = this.covered();
-    this.comp = { from, to, pick, kind: null };
+    const same = (a) => a.lines?.[0] === pick.lines[0] && a.lines[1] === pick.lines[1]
+      && (pick.span ? a.span?.[0] === pick.span[0] && a.span[1] === pick.span[1] && a.block === pick.block : !a.span);
+    this.openComposer({ from, to, pick, kind: null }, this.existing(same));
     this.mode = "move";
-    this.ed = new TextEditor({ multiline: true });
-    this.ed.set("");
-    this.reveal = true;
     cx.notify();
+  }
+
+  // The last comment of this answer in Review's list whose anchor `same` accepts: c on exactly what it is on edits it.
+  existing(same) {
+    const turn = this.turnKey();
+    return (shared("review.items") ?? []).filter((i) => i.anchor?.terminal === this.address && i.anchor.turn === turn && same(i.anchor)).pop() ?? null;
+  }
+
+  // The comment box for `comp`, filled with `old` (a comment to edit: its card is hidden while the box is open, Enter
+  // writes over it) or empty.
+  openComposer(comp, old) {
+    this.comp = { ...comp, kind: old?.kind ?? comp.kind, edit: old?.id ?? null };
+    this.ed = new TextEditor({ multiline: true });
+    this.ed.set(old?.comment ?? "");
+    this.reveal = true;
+  }
+
+  // Enter on an edited comment: its text and tag change in place (same id, place in Review's list). False when Review
+  // no longer has it (sent meanwhile): the caller adds it as a new one.
+  updateComment(comment, kind) {
+    const items = shared("review.items") ?? [];
+    if (!this.comp.edit || !items.some((i) => i.id === this.comp.edit)) return false;
+    setShared("review.items", items.map((i) => (i.id === this.comp.edit ? { ...i, comment, kind } : i)));
+    return true;
   }
 
   commentKey(e, cx) {
@@ -714,7 +737,8 @@ export default class Annotate extends View {
     const k = (e.keystroke ?? e.key ?? "").toLowerCase();
     if (e.key === "escape") { this.comp = null; cx.notify(); }
     else if (e.key === "enter" && !e.modifiers?.shift) { this.saveComment(); cx.notify(); }
-    else if (e.key === "tab") { c.kind = nextKind(c.kind); cx.notify(); }
+    // ctrl-t, not Tab: the app takes Tab (focus) before a mod sees it
+    else if (k === "ctrl-t") { c.kind = nextKind(c.kind); cx.notify(); }
     else if (this.ed.handle(e, k, { paste: () => cx.read_from_clipboard() ?? "" }) !== NONE) cx.notify();
     cx.stop_propagation();
   }
@@ -725,8 +749,9 @@ export default class Annotate extends View {
     if (!comment) return;
     const { pick, kind } = this.comp;
     const pane = panes().find((p) => p.terminal === this.address);
-    setShared("review.sent", null); // a new comment ends the Undo of the last batch
     if (this.comp.diff) return this.saveDiffComment(comment, kind, pane);
+    if (this.updateComment(comment, kind)) { this.comp = null; return; }
+    setShared("review.sent", null); // a new comment ends the Undo of the last batch (an edit does not, as in Review)
     setShared("review.items", [...(shared("review.items") ?? []), {
       id: newId(), at: Date.now(), space: spaceOf(this.address), text: pick.text, comment, kind,
       terminal: this.address, machine: splitAddress(this.address)[0], cwd: pane?.cwd ?? null,
@@ -938,7 +963,7 @@ export default class Annotate extends View {
       .child(div().w(4).flex_none().bg(hue))
       .child(v_flex().flex_1().min_w(0).p(10).gap(8)
         .child(h_flex().gap(6).items_center().flex_wrap()
-          .child(div().text_size(11.5).font_medium().text_color(pt.dim).child("COMMENT ON"))
+          .child(div().text_size(11.5).font_medium().text_color(pt.dim).child(this.comp.edit ? "EDIT COMMENT ON" : "COMMENT ON"))
           .child(this.scopePill(pt, part, label))
           .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(pt.dim).child(String(pick.text).split("\n")[0])))
         .child(h_flex().gap(6).items_center().flex_wrap()
@@ -950,7 +975,7 @@ export default class Annotate extends View {
             if (cols !== this.cols) (this.cols = cols), cx.notify();
           })
           .child(fieldBox(pt, this.ed, { cols: this.cols, size: 14, placeholder: "What should change?" })))
-        .child(div().text_size(11.5).text_color(pt.dim).child("↵ save · ⇧↵ new line · tab tag · esc cancel")));
+        .child(div().text_size(11.5).text_color(pt.dim).child("↵ save · ⇧↵ new line · ctrl-t tag · esc cancel")));
   }
 
   button(id, label, t, handler) {
@@ -1346,10 +1371,11 @@ export default class Annotate extends View {
   // c in a diff: the comment box under the range's last line; it goes to Review with a file reference (saveDiffComment).
   startDiffComment(f, range, cx) {
     if (this.busyBox()) return;
-    this.comp = { diff: { stop: this.stepCur, path: f.path, ...range }, pick: { text: range.snippet }, from: -1, to: -1, kind: null };
-    this.ed = new TextEditor({ multiline: true });
-    this.ed.set("");
-    this.reveal = true;
+    // the same lines: the same side and numbers, and the same diff rows (a line number repeats when a file was edited
+    // more than once in the turn); comments made before `rows` was kept match on the numbers only
+    const same = (a) => a.file === f.path && a.side === range.side && a.start === range.start && a.end === range.end
+      && (!a.rows || (a.rows[0] === range.rows[0] && a.rows[1] === range.rows[1]));
+    this.openComposer({ diff: { stop: this.stepCur, path: f.path, ...range }, pick: { text: range.snippet }, from: -1, to: -1, kind: null }, this.existing(same));
     cx.notify();
   }
 
@@ -1358,7 +1384,7 @@ export default class Annotate extends View {
   saveDiffComment(comment, kind, pane) {
     const d = this.comp.diff, lines = d.start === d.end ? `${d.start}` : `${d.start}-${d.end}`;
     const ext = d.path.includes(".") ? d.path.split(".").pop().toLowerCase() : "txt";
-    setShared("review.items", [...(shared("review.items") ?? []), {
+    if (!this.updateComment(comment, kind)) setShared("review.sent", null), setShared("review.items", [...(shared("review.items") ?? []), {
       id: newId(), at: Date.now(), space: spaceOf(this.address), text: d.snippet, comment, kind,
       ref: `@${d.path}#L${lines}${d.side === "old" ? " (removed lines)" : ""}`, lang: ext,
       terminal: this.address, machine: splitAddress(this.address)[0], cwd: pane?.cwd ?? null,
@@ -1390,7 +1416,8 @@ export default class Annotate extends View {
   // The comments Review still holds on a file of an answer, as lib/diffview.js draws them.
   diffComments(answer, path, t) {
     const turn = this.turnKeyOf(answer);
-    return (shared("review.items") ?? []).filter((i) => i.anchor?.terminal === this.address && i.anchor.turn === turn && i.anchor.file === path)
+    return (shared("review.items") ?? []).filter((i) => i.anchor?.terminal === this.address && i.anchor.turn === turn && i.anchor.file === path
+      && i.id !== this.comp?.edit) // the comment being edited is drawn as the box
       .map((i) => ({ id: i.id, side: i.anchor.side, start: i.anchor.start, end: i.anchor.end, rows: i.anchor.rows, text: i.comment,
         kind: KINDS.find((k) => k.id === i.kind)?.label, color: t[KINDS.find((k) => k.id === i.kind)?.color] ?? t[SCOPE.part] }));
   }
@@ -1575,14 +1602,14 @@ export default class Annotate extends View {
     return true;
   }
 
-  // The keys of the box: you type a note (optional, goes above the answer); the arrows, ctrl-n / ctrl-p or Tab pick the
+  // The keys of the box: you type a note (optional, goes above the answer); the arrows or ctrl-n / ctrl-p pick the
   // agent, Enter hands off, Shift-Enter is a new line in the note, Esc cancels.
   handoffKey(e, cx) {
     const ho = this.handoff, key = frameKeyName(e) ?? e.key, k = (e.keystroke ?? e.key ?? "").toLowerCase();
     const rows = ho.targets.length + (ho.canStart ? 1 : 0);
     if (e.key === "escape") { this.handoff = null; cx.notify(); }
     else if (ho.busy) { /* waiting for the agent */ }
-    else if (key === "down" || key === "ctrl-n" || e.key === "tab") { ho.sel = (ho.sel + 1) % rows; cx.notify(); }
+    else if (key === "down" || key === "ctrl-n") { ho.sel = (ho.sel + 1) % rows; cx.notify(); }
     else if (key === "up" || key === "ctrl-p") { ho.sel = (ho.sel + rows - 1) % rows; cx.notify(); }
     else if (e.key === "enter" && !e.modifiers?.shift) this.handoffTo(ho.targets[ho.sel] ?? null, cx);
     else if (ho.note.handle(e, k, { paste: () => cx.read_from_clipboard() ?? "" }) !== NONE) cx.notify();
@@ -1694,7 +1721,7 @@ export default class Annotate extends View {
     const onSteps = !passive && this.stepCur != null; // the cursor is on the steps above: no block is lit
     const [from, to] = passive || onSteps ? [-1, -1] : this.covered();
     const cur = passive || onSteps ? -1 : this.cur, comp = passive ? null : this.comp;
-    const notes = passive ? this.commentsFor(answer) : this.comments();
+    const notes = passive ? this.commentsFor(answer) : this.comments().filter((c) => c.id !== this.comp?.edit); // the edited one is the box
     const query = this.query.toLowerCase();
     const covers = (blk, c) => c.anchor.lines[0] <= blk.end && c.anchor.lines[1] >= blk.start;
     const kindColor = (id) => pt[KINDS.find((x) => x.id === id)?.color] ?? pt.ansi3;

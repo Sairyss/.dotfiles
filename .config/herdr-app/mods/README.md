@@ -573,7 +573,7 @@ the first part of that block.
 selection or the part under the cursor, else the whole answer, with your
 comments on the answer below it, in `<answer>` tags. A box asks for an optional
 note (typed first, it goes above the answer, e.g. "review this"), and lists the
-agents of the space and "New agent": `↑`/`↓` (`ctrl-n`/`ctrl-p`, `Tab`) pick,
+agents of the space and "New agent": `↑`/`↓` (`ctrl-n`/`ctrl-p`) pick,
 `Enter` hands off, `Shift-Enter` is a new line in the note, `Esc` cancels. The
 text is pasted into the agent's prompt and nothing is submitted (you read it,
 edit it, press Enter), the way Review pastes (`mods/review/paste.py`), and you
@@ -598,19 +598,22 @@ search or handoff box). Esc reaches the mod as a command (`mod:annotate` in
 `keys.json`): the app closes a popup on it itself otherwise.
 
 `c` opens a comment box under the selected blocks (under the item, in a list),
-inside the dialog: `Enter` saves, `Shift-Enter` is a new line, `Tab` picks a
-tag, `Esc` drops it. The comment goes into Review's list (`review.items`, see
-`mods/review`) like any other, with an `anchor` (terminal, session and answer
-number, lines, and for a part its span) that lets the dialog show it again.
-Comments on a whole block are yellow (tinted block, yellow bar, a BLOCK badge),
-with the card under the block. Comments on a part (a row, cell, item or line)
-are purple: the part is highlighted, the card carries a ↳ ROW / CELL / ITEM /
-SUBITEM / LINE badge and a quote of the part, and it sits under its list item,
-or under the table or code block. A Delete button on the card removes it; `d`
-removes the comments on the cursor's block (or on the part you are in), `D` all
-the comments on this answer and on the diffs of its files, nothing else in
-Review; neither can be undone. Once Review has sent the comments to the agent
-they are no longer shown.
+inside the dialog: `Enter` saves, `Shift-Enter` is a new line, `ctrl-t` picks a
+tag (not `Tab`: the app takes it for the keyboard focus), `Esc` drops it. `c`
+on exactly what a comment is on (the same blocks or part, the same diff lines)
+opens that comment in the box to edit it instead. The comment goes into
+Review's list (`review.items`, see `mods/review`) like any other, with an
+`anchor` (terminal, session and answer number, lines, and for a part its span)
+that lets the dialog show it again. Comments on a whole block are yellow
+(tinted block, yellow bar, a BLOCK badge), with the card under the block.
+Comments on a part (a row, cell, item or line) are purple: the part is
+highlighted, the card carries a ↳ ROW / CELL / ITEM / SUBITEM / LINE badge and
+a quote of the part, and it sits under its list item, or under the table or
+code block. A Delete button on the card removes it; `d` removes the comments on
+the cursor's block (or on the part you are in), `D` all the comments on this
+answer and on the diffs of its files, nothing else in Review; neither can be
+undone. Once Review has sent the comments to the agent they are no longer
+shown.
 
 The footer lists, between its buttons, what the blocks under the cursor (or the
 selection, or the part) hold, found with plain patterns: fenced code blocks,
