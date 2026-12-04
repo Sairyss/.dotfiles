@@ -1,6 +1,7 @@
 // Tab history: a back/forward list of the tabs you visited, like neovim's jumplist (ctrl-o / ctrl-i).
 //   tab-history.back / .forward   (keys.json: alt-o / alt-i) go to the previous / next tab of the history
 //   tab-history.toggle   the most recent other tab: press again to come back (keys.json: prefix v)
+//   tab-history.close   close the focused tab and go to the latest tab of the history in its space (prefix shift-x)
 //   tab-history.enter-<kind>   "get into a group": from a tab that is not of that kind (agent, terminal: the kinds of
 //     lib/tab-kind.js) go to the latest tab of that kind in the history, in the shown space; from one that is, run
 //     the group's own cycling (ENTER below), so the key starts where you were and goes on in the group's order
@@ -217,6 +218,21 @@ class Core {
     this.goingTo = { id: to, until: Date.now() + SETTLE + 200 };
   }
 
+  // `close`: close the focused tab, going first to the latest tab of the history in its space (the app would pick the
+  // neighbour). When it is the last tab of its space, the latest tab of any space. Selecting before closing is exact
+  // where observe() has to guess afterwards, which matters from the prefix popup (nothing is focused there).
+  close() {
+    this.observe();
+    const id = this.focusNow()?.tab;
+    if (!id) return;
+    const live = this.liveTabs();
+    const space = live.get(id);
+    const others = [...this.hist].reverse().filter((t) => t !== id && live.has(t));
+    const to = others.find((t) => live.get(t) === space) ?? others[0];
+    if (to) this.jump(to);
+    run("tab.close", { id });
+  }
+
   // `enter-<kind>`: see the top of the file. The history is walked newest first; going there is a normal visit (focus
   // stays, the history records it), not a move of the cursor.
   enter(kind) {
@@ -255,6 +271,7 @@ class Core {
       if (c === "back") this.step(-1);
       else if (c === "forward") this.step(1);
       else if (c === "toggle") this.toggle();
+      else if (c === "close") this.close();
       else if (c.startsWith("enter-")) this.enter(c.slice(6));
     } catch (e) {
       console.log("tab-history:", e); // a failed command must not end the listener

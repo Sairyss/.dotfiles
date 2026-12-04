@@ -110,7 +110,8 @@ const ACTIONS = {
   ...Object.fromEntries([...SPACE_KEYS].map((k) => [`space-mark-${k}`, ["space-mark", k]])),
   // toggle between the last two tabs (mods/tab-history): the same key again comes back
   "tab-toggle": ["tab-history.toggle"],
-  "tab-close": ["tab.close", (f) => ({ id: f.tab })],
+  // closes the tab and goes back to the last tab of the history in the same space (mods/tab-history)
+  "tab-close": ["tab-history.close"],
   "tab-rename": ["tab.rename", (f) => ({ id: f.tab })],
   "space-new": ["space.new"],
   "space-rename": ["space.rename", (f) => ({ id: f.space })],

@@ -98,6 +98,11 @@ by recency, so right after `alt-o` it may go to a tab ahead of the cursor.
 Nothing is focused while the prefix popup closes, so it uses the last focus
 the mod saw.
 
+`prefix X` (`prefix.tab-close`, `tab-history.close`) closes the focused tab
+after going to the latest tab of the history in the same space; when it was
+the space's last tab, to the latest tab of any space. It selects first and
+closes second, so it does not depend on observe() guessing after the close.
+
 `prefix j` / `prefix k` (`tab-history.enter-agent` / `.enter-terminal`) use
 the history to get into a group: from a tab that is not an agent (not a
 terminal), `prefix j` (`prefix k`) goes to the latest agent (terminal) tab of
