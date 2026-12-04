@@ -467,8 +467,8 @@ const NAV = { up: -1, down: 1, "ctrl-p": -1, "ctrl-n": 1, pageup: -10, pagedown:
 // spaces (herdr-app) instead of the terminal UI's, and herdr-run places commands from the terminal that was focused.
 const appEnv = (was) => ["HERDR_RUN_TARGET=app", ...(was?.terminal ? [`HERDR_APP_RUN_FROM=${was.terminal}`] : [])];
 // A focused terminal on another machine is "machine/t7": the channel's commands then run on that machine (hc exec
-// --on, which needs the channel's scripts and tools there too; the machine's own herdr-run places commands in the
-// machine's own herdr, not in this app), in the folder of that terminal. A channel with `[metadata] machine = "host"`
+// --on, which needs the channel's scripts and tools there too; the machine's herdr-run hands its requests to this app
+// through a label on that terminal, see "herdr-run on connected machines" in the README), in the folder of that terminal. A channel with `[metadata] machine = "host"`
 // (its secrets are only on this computer, or it reaches other machines itself) is run here instead.
 const machineOf = (was) => (was?.terminal?.includes("/") ? was.terminal.split("/")[0] : null);
 const sh = (cmd, cwd, timeout = 60000, was = null, host = false) => {
@@ -477,7 +477,13 @@ const sh = (cmd, cwd, timeout = 60000, was = null, host = false) => {
     return exec("env", [...appEnv(was), "sh", "-c", cmd], { cwd: (on ? undefined : cwd) ?? undefined, timeout });
   }
   const secs = Math.min(600, Math.max(1, Math.ceil(timeout / 1000)));
-  return hc(["exec", "--on", on, ...(cwd ? ["--cwd", cwd] : []), "--timeout", String(secs), "sh", "-c", cmd]);
+  // `hc exec` has no terminal and none of the app's variables: the machine's herdr-run would take the non-herdr path
+  // (an $EDITOR with no tty). So it learns it runs for the app, which terminal was focused (it places commands from
+  // it) and that this terminal may carry its requests to the host (HERDR_APP_RUN_VIA, see "herdr-run on connected
+  // machines" in the README): the bare id, as the machine knows it.
+  const bare = was.terminal.slice(was.terminal.indexOf("/") + 1);
+  return hc(["exec", "--on", on, ...(cwd ? ["--cwd", cwd] : []), "--timeout", String(secs),
+    "env", "HERDR_RUN_TARGET=app", `HERDR_APP_RUN_FROM=${bare}`, `HERDR_APP_RUN_VIA=${bare}`, "sh", "-c", cmd]);
 };
 
 // The palette channels pick colours from by name (`color` of a state rule or a badge): theme colours, nothing channel-specific.
@@ -836,10 +842,12 @@ export default class Tv extends View {
     return v ? this.entries[v.i] : null;
   }
 
+  // A single step (up/down, ctrl-n/p, j/k) wraps past the first/last row; page jumps, home and end stop at the ends.
   move(by, cx) {
     const n = this.ch ? this.view.length : this.channelRows().length;
     if (!n) return;
-    this.sel = Math.max(0, Math.min(n - 1, this.sel + by));
+    const to = this.sel + by;
+    this.sel = Math.abs(by) === 1 ? (to + n) % n : Math.max(0, Math.min(n - 1, to));
     this.dir = Math.sign(by) || this.dir; // which neighbour prefetch() makes ahead
     this.reveal();
     cx.notify();
@@ -1104,7 +1112,7 @@ export default class Tv extends View {
     if (MAX_KEYS.includes(k)) return this.toggleMax(), cx.stop_propagation();
     if (k in NAV) return this.move(NAV[k], cx), cx.stop_propagation();
     // like neovim: half the visible rows (a channel's own ctrl-d, such as "delete", was taken above)
-    if (k === "ctrl-d" || k === "ctrl-u") return this.move((k === "ctrl-d" ? 1 : -1) * Math.max(1, Math.floor(this.listPx / ROW / 2)), cx), cx.stop_propagation();
+    if (k === "ctrl-d" || k === "ctrl-u") return this.move((k === "ctrl-d" ? 1 : -1) * Math.max(2, Math.floor(this.listPx / ROW / 2)), cx), cx.stop_propagation();
     if (k in HISTORY_KEYS) return this.stepHistory(HISTORY_KEYS[k], cx), cx.stop_propagation();
     if (k === "ctrl-t" && this.ch) return this.back(cx), cx.stop_propagation();
     if (k === "ctrl-s" && this.ch && sourcesOf(this.ch.def).length > 1) {

@@ -270,7 +270,12 @@ the host:
 
 1. On the machine, `herdr-app-run` finds no app and sets the label `run.req`
    on its own terminal (the original arguments, the directory it was called in,
-   the asking terminal from `$HERDR_APP_RUN_FROM`).
+   the asking terminal from `$HERDR_APP_RUN_FROM`). A process with no terminal
+   of its own, such as a television channel's action (the tv mod runs it with
+   `hc exec --on`), names one in `$HERDR_APP_RUN_VIA`; the tv mod sets it to the
+   terminal that was focused, together with `HERDR_RUN_TARGET=app` and
+   `HERDR_APP_RUN_FROM`. Without it such a process has no way to ask:
+   `edit-file` would start `$EDITOR` with no tty and nothing would happen.
 2. `hc` pushes label changes to this computer as events. `bin/herdr-app-remote`
    (started by `mods/remote-run/`, a block of 0 px in the layout) waits on
    `hc events`, so it reacts at once; nothing is polled. It checks the request,

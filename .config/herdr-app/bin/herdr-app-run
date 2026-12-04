@@ -306,6 +306,9 @@ in_app() { app_status=$("$app" status 2>/dev/null); }
 # (default 30) is how long the host may take. One request per terminal at a time.
 # The request is the original arguments, with the paths of --edit, --cwd and --work-dir made absolute (the host
 # can't see this machine's current directory), and this directory; the host never takes the machine from it.
+# The label goes on the terminal this runs in ($HC_TERMINAL_ID), else on $HERDR_APP_RUN_VIA: a process with no terminal
+# of its own (what `hc exec` runs, e.g. a television channel's action started by the app's tv mod) names a terminal of
+# its machine that can carry the request, the one that was focused. Its label is set for the moment of the request.
 REQ_PY='
 import json, os, sys
 cwd, rid, frm = sys.argv[1:4]
@@ -359,7 +362,8 @@ while True:
                 sys.exit(int(r.get("code") or 0))
 '
 forward_request() {
-  [[ -n ${HC_TERMINAL_ID:-} && -z ${HERDR_APP_RUN_NO_FORWARD:-} ]] || return 0
+  local via=${HC_TERMINAL_ID:-${HERDR_APP_RUN_VIA:-}}
+  [[ -n $via && -z ${HERDR_APP_RUN_NO_FORWARD:-} ]] || return 0
   command -v "$hc" >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 || return 0
   # what herdr-app-remote refuses runs in place, as it did before forwarding existed (see the README)
   [[ -z $history$track_dir && $mode != @(idle|shell|split|workspace|workdir) ]] || return 0
@@ -369,14 +373,14 @@ forward_request() {
   dbg "forwarding to the host: $req"
   # the stream starts before the label is set, so the answer can't be missed
   # (the first line of the stream is a snapshot of the terminal, which WAIT_PY reads too, so a fast answer isn't lost)
-  coproc EV { "$hc" events --json --terminal "$HC_TERMINAL_ID" 2>/dev/null; }
+  coproc EV { "$hc" events --json --terminal "$via" 2>/dev/null; }
   # Ctrl-C in a popup must not leave the request or the stream behind
-  trap 'kill "$EV_PID" 2>/dev/null; "$hc" label "$HC_TERMINAL_ID" run.req= run.ack= run.res= >/dev/null 2>&1; exit 130' INT TERM
-  "$hc" label "$HC_TERMINAL_ID" "run.req=$req" >/dev/null 2>&1 || { kill "$EV_PID" 2>/dev/null || true; trap - INT TERM; return 0; }
+  trap 'kill "$EV_PID" 2>/dev/null; "$hc" label "$via" run.req= run.ack= run.res= >/dev/null 2>&1; exit 130' INT TERM
+  "$hc" label "$via" "run.req=$req" >/dev/null 2>&1 || { kill "$EV_PID" 2>/dev/null || true; trap - INT TERM; return 0; }
   out=$(python3 -I -c "$WAIT_PY" "$id" "$ack_t" "$res_t" <&"${EV[0]}") || rc=$?
   kill "$EV_PID" 2>/dev/null || true
   trap - INT TERM
-  "$hc" label "$HC_TERMINAL_ID" run.req= run.ack= run.res= >/dev/null 2>&1 || true
+  "$hc" label "$via" run.req= run.ack= run.res= >/dev/null 2>&1 || true
   if ((rc == 250)); then dbg "no host answered: running here"; return 0; fi
   [[ -z $out ]] || printf '%s\n' "$out"
   exit "$rc"

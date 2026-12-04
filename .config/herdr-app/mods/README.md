@@ -209,9 +209,10 @@ A native version of `tv` for the channels in `~/.config/television/cable`
 lists the channels, the ones you used most first, then `custom` ones; a
 channel whose tools (`requirements`) are missing is marked. Enter opens a
 channel:
-type to filter, up/down (or `ctrl-n`/`ctrl-p`) to move, `ctrl-d`/`ctrl-u` half
-a page (a channel that binds `ctrl-d` itself keeps its own action), enter or a
-click to run the enter action, `esc` to close.
+type to filter, up/down (or `ctrl-n`/`ctrl-p`) to move (a single step wraps
+around at the first and last row), `ctrl-d`/`ctrl-u` half a page (a channel that
+binds `ctrl-d` itself keeps its own action), enter or a click to run the enter
+action, `esc` to close.
 
 `alt-m`, the icon next to Esc or the footer chip makes it full screen
 and back to the usual size (`width` in `mods/tv/mod.json`). An overlay can't be
