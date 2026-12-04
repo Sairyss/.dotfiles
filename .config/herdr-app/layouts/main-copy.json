@@ -300,6 +300,16 @@
           }
         },
         {
+          "id": "remote-run",
+          "type": "block",
+          "content": {
+            "mod": "remote-run"
+          },
+          "size": {
+            "px": 0
+          }
+        },
+        {
           "id": "sidebar-footer",
           "type": "block",
           "content": {

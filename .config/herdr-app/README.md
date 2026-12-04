@@ -31,6 +31,7 @@ layouts, state, sockets, `.d.ts` files). That state is not tracked;
 | `mods/tab-groups/` | Tab bar grouped into terminals, agents (`ctrl-1`..`9`) and apps (icons at the right); see `mods/README.md` |
 | `mods/tab-history/` | Back/forward through visited tabs (`alt-o` / `alt-i`), return on close, optional history panel |
 | `mods/jobs/` | Long-running commands at the bottom of the sidebar |
+| `mods/remote-run/`, `bin/herdr-app-remote` | Listener for `herdr-app-run` calls made on connected machines (see "herdr-run on connected machines") |
 | `zsh/jobs.zsh` | zsh hook that publishes slow commands for `mods/jobs/` |
 | `claude/`, `bin/herdr-app-claude` | Claude Code plugin with the hooks for `mods/jobs/` and `mods/file-tree/` (see "Claude Code hooks") |
 | `claude/jobs-plugin/` | Claude Code hook (`jobs.mjs`, on by default; `HERDR_APP_CLAUDE_JOBS=0` skips it) that publishes Claude's slow Bash commands for `mods/jobs/` |
@@ -258,6 +259,82 @@ Supported, with the TUI's meaning: default (idle shell, else new tab), `--tab`,
   it for the programs it starts (nvim, Claude, yazi, btop): the app reports no
   focused terminal while the popup has the keyboard, so the mod passes the one
   focused before it opened.
+
+## herdr-run on connected machines
+
+The app runs only on this computer; a connected machine (an `hc machine`,
+such as a VM or container) has `hc` but no `herdr-app`. A program there that
+calls `herdr-run` or `herdr-app-run` (lazygit's edit command in a popup, a
+television channel's script) has no window to talk to, so the call is handed to
+the host:
+
+1. On the machine, `herdr-app-run` finds no app and sets the label `run.req`
+   on its own terminal (the original arguments, the directory it was called in,
+   the asking terminal from `$HERDR_APP_RUN_FROM`).
+2. `hc` pushes label changes to this computer as events. `bin/herdr-app-remote`
+   (started by `mods/remote-run/`, a block of 0 px in the layout) waits on
+   `hc events`, so it reacts at once; nothing is polled. It checks the request,
+   sets `run.ack` and runs `herdr-app-run` here with `HERDR_MACHINE` naming the
+   machine, then sets `run.res` (`id`, `code`, `out`).
+3. The caller prints the output and exits with the code, so `&& kill $PPID` in
+   lazygit's config works as on this computer.
+
+`--edit` then works as it does here: an nvim of that machine whose directory
+contains the file is focused and gets the file (`:drop`), else one in the same
+space, else a new tab in the file's git root, in a space of that machine. Any
+other command opens a new tab in one of its spaces, in the directory it was
+called in. The space is the asking terminal's or the focused terminal's when it
+is on the machine, else one with a terminal in the file's directory, else the
+machine's first.
+
+The machine comes from the address of the terminal that set the label, never
+from the request, and a request without an absolute directory is refused. The
+host runs it only while the label still holds that request (a client that gave
+up has withdrawn it). Only `--tab`, `--job`, `--background` (`--bg`), `--keep`,
+`--linger`, `--reuse`, `--cwd`, `--edit`, `--line`, `--from` (taken as a
+terminal of that machine), `--dry-run` and a command are accepted; the options
+that run in or type into a terminal of this computer (`--here`, `--idle`,
+`--shell`, `--workspace`, `--work-dir`, `--split`, `--track-dir`, `--history`)
+are refused by the listener. The client doesn't even send them: see below.
+
+Not done for a machine's request, and the workaround:
+
+- `--work-dir`, `--workspace`, `--idle`, `--shell`, `--split`, `--track-dir`
+  and `--history` are not forwarded: on a machine they run in place, as before
+  forwarding existed (the command runs in the terminal that called it). They
+  pick, type into or split existing terminals, and on the host that could reach
+  this computer's terminals; the listener refuses them too (exit code 2). Making
+  them work means filtering each mode to the machine's terminals.
+- `--reuse` never finds a terminal of the machine (the host's reuse check
+  only looks at local terminals): a new tab opens each time.
+- The default mode never types into an idle shell of the machine (a remote
+  terminal's program is not known): it always opens a new tab.
+- Workaround: a television channel that needs these runs on the host
+  (`[metadata] machine = "host"`, see "Things to be aware of"). There
+  `herdr-app-run` sees every machine's terminals, and the channel reaches the
+  machine itself with `hc exec --on` where it has to (the `herdr-zoxide`
+  channel works this way). Programs that run on the machine, such as lazygit's
+  popup, use the forwarding above, which is enough for `--edit` and for opening
+  tabs.
+- `--here` and `--ask` run on the machine itself, as before; they are not
+  forwarded.
+- Races: the client waits 2 seconds for the host's ack; a host that takes
+  longer than that to see the request may still run it after the client has
+  started the command itself (the host checks that the request is current just
+  before it acks, which makes this rare, not impossible). A host exit code of
+  250 is reported as 1 (the client reads 250 as "no answer").
+- A host terminal with `$HC_TERMINAL_ID` set and the app closed waits the 2
+  seconds on every call before the command runs in place.
+
+Without an answer within 2 seconds (`$HERDR_APP_RUN_ACK_TIMEOUT`: the app is
+closed, or the listener is not running) the request is withdrawn and the command
+runs in place. The host may take 30 seconds (`$HERDR_APP_RUN_TIMEOUT`).
+`$HERDR_APP_RUN_NO_FORWARD=1` turns forwarding off. One request per terminal at
+a time. The machine needs `hc` (found through `$HC_BIN`, `PATH`, then
+`~/.local/bin`) and this config's `herdr-app-run`; for reuse also the nvim
+config with `server.lua` (its socket). `herdr-app-remote start|stop|status`
+manages the listener by hand. `--dry-run` goes through the same path, so the
+plan it prints is the host's.
 
 ## Mod guides
 

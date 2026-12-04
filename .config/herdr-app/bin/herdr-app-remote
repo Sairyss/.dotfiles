@@ -1,0 +1,196 @@
+#!/usr/bin/env bash
+# Usage: herdr-app-remote start | watch | stop | status
+#
+# The host's side of "A request for the host" in bin/herdr-app-run: a program on a connected machine (a lazygit popup,
+# a tv channel) can't reach the app, which only runs here, so its herdr-app-run sets the label `run.req` on its own
+# terminal. hc pushes label changes of every machine's terminals to this computer as events, so this script reacts at
+# once, without polling:
+#   1. `hc events` -> a terminal "machine/tN" got a new run.req (JSON: id, cwd, from, args)
+#   2. check the request (allowed flags only, see ALLOWED) and that the app answers; set run.ack=<id> and clear run.req
+#   3. run herdr-app-run here with HERDR_MACHINE=<machine>, HERDR_APP_RUN_CWD=<the request's directory> and
+#      HERDR_APP_RUN_FROM=<the asking terminal, qualified>, set run.res (JSON: id, code, out)
+# The machine is taken from the address of the terminal the event is about, never from the request, so a machine can
+# only start things on itself (a new tab in one of its spaces, or an nvim of its own). Flags that would type into or
+# run in a terminal of this computer (--here, --idle, --shell, --workspace, --work-dir, --split) are refused.
+# A request that arrives while this script is down is simply not answered: the asker then runs the command itself.
+#
+# start   launch `watch` detached unless one runs (the remote-run mod does this when the app loads it); idempotent
+# watch   in the foreground: handle requests until hc stops (it reconnects while the app answers, else exits)
+# stop    end the running one; status: say whether one runs
+# Needs bash 4.4+, python3, hc and herdr-app. Overrides: $HC_BIN, $HERDR_APP_BIN, $HERDR_APP_RUN, $HERDR_APP_REMOTE,
+# $HERDR_APP_HOME (the app's folder); the lock is in $XDG_RUNTIME_DIR (else $TMPDIR, else /tmp).
+# Debug: HERDR_APP_RUN_DEBUG=1 logs to the file of herdr-app-run.
+set -euo pipefail
+
+PATH="$PATH:$HOME/.local/bin"
+home="${HERDR_APP_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr-app}"
+hc="${HC_BIN:-hc}"
+app="${HERDR_APP_BIN:-herdr-app}"
+run="${HERDR_APP_RUN:-$home/bin/herdr-app-run}"
+self="${HERDR_APP_REMOTE:-$home/bin/herdr-app-remote}"
+lockdir="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/herdr-app-remote-$(id -u).lock" # a directory: mkdir is atomic; holds `pid`
+log="${XDG_STATE_HOME:-$HOME/.local/state}/herdr/herdr-run.log"
+
+dbg() {
+  [[ -n ${HERDR_APP_RUN_DEBUG:-} ]] || return 0
+  { mkdir -p "$(dirname "$log")" && printf '%s herdr-app-remote[%s]: %s\n' "$(date '+%F %T')" "$$" "$*" >>"$log"; } 2>/dev/null || true
+}
+
+# running: the pid in the lock is alive and is one of ours (a recycled pid after a crash is not)
+running() {
+  local p; p=$(cat "$lockdir/pid" 2>/dev/null) && [[ -n $p ]] && kill -0 "$p" 2>/dev/null &&
+    [[ $(ps -p "$p" -o args= 2>/dev/null) == *herdr-app-remote* ]]
+}
+# acquire: one listener only, even when two starts come at once; a lock whose owner is gone is taken over
+acquire() {
+  while ! mkdir "$lockdir" 2>/dev/null; do
+    running && return 1
+    rm -rf "$lockdir"
+  done
+  echo $$ >"$lockdir/pid"
+}
+
+# Terminals that got a run.req they haven't had: "<address><TAB><request json>" per line. The first line of the stream
+# is a snapshot of every terminal and is ignored: a request left over from a client that died must not run later.
+FILTER='
+import json, sys
+last = {}
+for line in sys.stdin:
+    try:
+        e = json.loads(line)
+    except ValueError:
+        continue
+    p = e.get("params") or {}
+    if p.get("type") != "labels" or "/" not in p.get("terminal", ""):  # only terminals of other machines
+        continue
+    req = ((p.get("data") or {}).get("labels") or {}).get("run.req")
+    addr = p["terminal"]
+    if not req:
+        last.pop(addr, None)
+    elif last.get(addr) != req:
+        last[addr] = req
+        sys.stdout.write(addr + "\t" + req.replace("\n", " ") + "\n")
+        sys.stdout.flush()
+'
+
+# The request, checked: NUL-terminated id, directory, asking terminal (qualified with the machine), then the arguments
+# for herdr-app-run; or "ERR" and a message. ALLOWED: the flags a machine may use (with a value: VALUED).
+CHECK='
+import json, sys
+machine, raw = sys.argv[1:3]
+ALLOWED = {"--tab", "--job", "--background", "--bg", "--keep", "--reuse", "--dry-run"}
+VALUED = {"--cwd", "--edit", "--line", "--linger", "--from"}
+try:
+    r = json.loads(raw)
+    rid, cwd, frm, args = str(r["id"]), str(r.get("cwd") or ""), str(r.get("from") or ""), [str(a) for a in r["args"]]
+except (ValueError, KeyError, TypeError):
+    sys.stdout.write("ERR\0bad request\0")
+    sys.exit(0)
+if not cwd.startswith("/"):  # (also what herdr-app-run relies on to stay on the machine: it is checked there too)
+    sys.stdout.write("ERR\0the request has no absolute directory\0")
+    sys.exit(0)
+out, i = [], 0
+while i < len(args):
+    a = args[i]
+    if a == "--":
+        out += args[i:]
+        break
+    if a in ALLOWED:
+        out.append(a)
+    elif a in VALUED and i + 1 < len(args):
+        if a == "--from":
+            frm = args[i + 1]
+        else:
+            out += [a, args[i + 1]]
+        i += 1
+    elif a.startswith("-"):
+        sys.stdout.write("ERR\0%s is not supported for a connected machine\0" % a)
+        sys.exit(0)
+    else:  # the command, without --
+        out += args[i:]
+        break
+    i += 1
+if frm and "/" not in frm:
+    frm = machine + "/" + frm
+elif frm.split("/")[0] != machine:
+    frm = ""
+sys.stdout.write("\0".join([rid, cwd, frm] + out) + "\0")
+'
+
+# handle ADDRESS REQUEST
+handle() {
+  local addr=$1 req=$2 m=${1%%/*} f id cwd from code=0 out json
+  dbg "request from $addr: $req"
+  "$app" status >/dev/null 2>&1 || { dbg "app does not answer: ignored"; return 0; } # the asker runs it itself
+  mapfile -d '' -t f < <(python3 -I -c "$CHECK" "$m" "$req")
+  if [[ ${f[0]:-} == ERR ]]; then
+    # no id to answer with: take it from the request if there is one
+    id=$(python3 -I -c 'import json,sys; print(json.loads(sys.argv[1]).get("id",""))' "$req" 2>/dev/null || true)
+    [[ -n $id ]] || return 0
+    "$hc" label "$addr" run.req= "run.ack=$id" >/dev/null 2>&1 || true
+    answer "$addr" "$id" 2 "herdr-app-run: ${f[1]}"
+    return 0
+  fi
+  id=${f[0]} cwd=${f[1]} from=${f[2]}
+  # still the terminal's request? A client that gave up (no ack in time) has withdrawn it and runs the command itself
+  "$hc" get "$addr" 2>/dev/null | python3 -I -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("labels", {}).get("run.req") == sys.argv[1] else 1)' "$req" ||
+    { dbg "request of $addr was withdrawn: ignored"; return 0; }
+  "$hc" label "$addr" run.req= "run.ack=$id" >/dev/null 2>&1 || true
+  out=$(HERDR_MACHINE=$m HERDR_APP_RUN_CWD=$cwd HERDR_APP_RUN_FROM=$from HERDR_APP_RUN_NO_FORWARD=1 \
+    "$run" "${f[@]:3}" 2>&1) || code=$?
+  dbg "run for $addr: code=$code out=${out//$'\n'/ }"
+  ((code != 250)) || code=1 # 250 is what the client reads as "no answer"
+  answer "$addr" "$id" "$code" "$out"
+}
+
+# answer ADDRESS ID CODE OUT
+answer() {
+  local json
+  json=$(python3 -I -c 'import json,sys; sys.stdout.write(json.dumps({"id": sys.argv[1], "code": int(sys.argv[2]), "out": sys.argv[3]}, separators=(",", ":")))' "$2" "$3" "$4")
+  "$hc" label "$1" "run.res=$json" >/dev/null 2>&1 || true
+}
+
+watch() {
+  acquire || { echo "already running (pid $(cat "$lockdir/pid"))" >&2; exit 0; }
+  # TERM ends the pipeline below too (pkill -P: its processes are children of this shell)
+  trap 'pkill -P $$ 2>/dev/null; rm -rf "$lockdir"' EXIT
+  trap 'exit 0' TERM INT
+  while :; do
+    # (each request in the background: a slow one doesn't hold the next). The pipeline runs in the background and is
+    # waited for, so a TERM is handled at once and not after the stream ends
+    { "$hc" events --json 2>/dev/null | python3 -I -c "$FILTER" | while IFS=$'\t' read -r addr req; do
+      handle "$addr" "$req" &
+    done; } &
+    wait $! || true
+    # the stream ended (hc restarted?): reconnect while the app is there
+    sleep 2
+    "$app" status >/dev/null 2>&1 || { dbg "app is gone: exiting"; exit 0; }
+  done
+}
+
+case ${1:-} in
+  watch) watch ;;
+  start)
+    running && exit 0
+    # (setsid: its own process group, which stop ends as a whole; not everywhere, then nohup alone)
+    if command -v setsid >/dev/null 2>&1; then
+      HERDR_APP_REMOTE=$self setsid "$self" watch >/dev/null 2>&1 </dev/null &
+    else
+      HERDR_APP_REMOTE=$self nohup "$self" watch >/dev/null 2>&1 </dev/null &
+    fi
+    ;;
+  stop)
+    if running; then
+      p=$(cat "$lockdir/pid")
+      # the group when it leads one (started by `start` with setsid), else the process; its trap ends the rest
+      kill -- "-$p" 2>/dev/null || kill "$p"
+      echo stopped
+    else
+      echo "not running"
+    fi
+    ;;
+  status)
+    if running; then echo "running (pid $(cat "$lockdir/pid"))"; else echo "not running"; exit 1; fi
+    ;;
+  *) sed -n '2,/^set -/{/^#/s/^# \{0,1\}//p;}' "${BASH_SOURCE[0]}" | head -n 30; exit 2 ;;
+esac

@@ -53,7 +53,9 @@
 # you typed; without it the line starts with a space, which keeps what a key binding typed out of it.
 # --dry-run prints the mode and the exact herdr-app/hc calls without doing anything; -h, --help; -- ends
 # the options. Not in the app: done/failed marks in the sidebar and the "Started in background" toast.
-# Outside the app (no window reachable) the command just runs as is.
+# Outside the app (no window reachable) the command just runs as is, except on a connected machine: its terminals
+# show in the app on the host, which has the window, so there the request is handed to the host (see "A request
+# for the host" below; HERDR_APP_RUN_NO_FORWARD=1 turns that off, then the command runs as is).
 # Failures are appended to ${XDG_STATE_HOME:-~/.local/state}/herdr/herdr-run.log, the same file as herdr-run.
 set -Eeuo pipefail
 
@@ -87,6 +89,7 @@ usage() { sed -n '2,/^set -/{/^#/s/^# \{0,1\}//p;}' "${BASH_SOURCE[0]}"; }
 
 from=${HERDR_APP_RUN_FROM:-} history= pre= mode= mode_flag= keep= linger= bg= reuse= dry= ask= ask_if= opt_cwd= workdir= edit_file= edit_line= track_dir=
 cmd_args=()
+orig_args=("$@") # for forward_request
 
 # set_mode MODE FLAG: the options that pick where to run exclude each other
 set_mode() {
@@ -135,9 +138,13 @@ if [[ -n $edit_file ]]; then
   [[ -z $cmd ]] || fail "--edit takes no command" 2
   [[ -z $opt_cwd ]] || fail "--edit conflicts with --cwd" 2
   [[ -z $mode ]] || fail "--edit conflicts with $mode_flag" 2
-  [[ -e $edit_file ]] || fail "--edit: no such file: $edit_file"
-  edit_file=$(cd -P -- "$(dirname -- "$edit_file")" && printf '%s/%s' "$PWD" "$(basename -- "$edit_file")")
-  opt_cwd=$(git -C "$(dirname -- "$edit_file")" rev-parse --show-toplevel 2>/dev/null || dirname -- "$edit_file")
+  # for a machine's request (HERDR_MACHINE) the file is that machine's: its existence, real path and git root are
+  # looked up there below, with the nvims
+  if [[ -z ${HERDR_MACHINE:-} ]]; then
+    [[ -e $edit_file ]] || fail "--edit: no such file: $edit_file"
+    edit_file=$(cd -P -- "$(dirname -- "$edit_file")" && printf '%s/%s' "$PWD" "$(basename -- "$edit_file")")
+    opt_cwd=$(git -C "$(dirname -- "$edit_file")" rev-parse --show-toplevel 2>/dev/null || dirname -- "$edit_file")
+  fi
   # a 0 or empty line number means none
   if [[ ${edit_line:-0} =~ ^[1-9][0-9]*$ ]]; then
     printf -v cmd '%q +%s %q' "${HERDR_RUN_NVIM:-nvim}" "$edit_line" "$edit_file"
@@ -289,7 +296,95 @@ wrapper_argv() {
 app_status=
 in_app() { app_status=$("$app" status 2>/dev/null); }
 
+# A request for the host. On a machine that has no app (a connected machine: the app on the host shows its terminals,
+# `hc` carries them) this script has no window to talk to. Instead of running the command right here, in the terminal
+# you are typing in (a lazygit popup would freeze under it), it hands the request to the host: a label on its own
+# terminal, `run.req`, which the host's herdr-app-remote sees as an event at once (no polling), runs this script there
+# with HERDR_MACHINE naming this machine, and answers with `run.ack` and `run.res` (JSON: id, code, out). The output
+# and the exit code of the host's run are this script's. Without an answer within HERDR_APP_RUN_ACK_TIMEOUT seconds
+# (default 2: no app, no host script) the request is withdrawn and the command runs as is. HERDR_APP_RUN_TIMEOUT
+# (default 30) is how long the host may take. One request per terminal at a time.
+# The request is the original arguments, with the paths of --edit, --cwd and --work-dir made absolute (the host
+# can't see this machine's current directory), and this directory; the host never takes the machine from it.
+REQ_PY='
+import json, os, sys
+cwd, rid, frm = sys.argv[1:4]
+args = sys.argv[4:]
+VALUED = ("--edit", "--cwd", "--work-dir", "--line", "--linger", "--from", "--ask-if")
+i = 0
+while i < len(args) and args[i].startswith("-") and args[i] != "--":  # the options only, not the words of the command
+    if args[i] in VALUED and i + 1 < len(args):
+        if args[i] in ("--edit", "--cwd", "--work-dir") and args[i + 1]:
+            args[i + 1] = os.path.normpath(os.path.join(cwd, args[i + 1]))
+        i += 1
+    i += 1
+sys.stdout.write(json.dumps({"id": rid, "cwd": cwd, "from": frm, "args": args}, separators=(",", ":")))
+'
+# waits on the terminal's own events for the answer: exits 250 without an ack, else with the host's exit code
+WAIT_PY='
+import json, os, select, sys, time
+rid, ack_t, res_t = sys.argv[1], float(sys.argv[2]), float(sys.argv[3])
+start, acked, buf = time.monotonic(), False, b""
+while True:
+    left = start + (res_t if acked else ack_t) - time.monotonic()
+    if left <= 0:
+        if not acked:
+            sys.exit(250)
+        sys.stdout.write("herdr-app-run: the host did not finish within %gs\n" % res_t)
+        sys.exit(1)
+    if not select.select([0], [], [], left)[0]:
+        continue
+    chunk = os.read(0, 65536)
+    if not chunk:  # the stream ended
+        sys.exit(1 if acked else 250)
+    *lines, buf = (buf + chunk).split(b"\n")
+    for line in lines:
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        p = e.get("params") or {}
+        # the first line is a snapshot of the terminal (an answer that came before the stream connected is in it)
+        labs = [t.get("labels") or {} for t in e.get("terminals") or []]
+        if p.get("type") == "labels":
+            labs.append((p.get("data") or {}).get("labels") or {})
+        for lab in labs:
+            acked = acked or lab.get("run.ack") == rid
+            try:
+                r = json.loads(lab.get("run.res") or "null") or {}
+            except ValueError:
+                continue
+            if r.get("id") == rid:
+                sys.stdout.write(r.get("out") or "")
+                sys.exit(int(r.get("code") or 0))
+'
+forward_request() {
+  [[ -n ${HC_TERMINAL_ID:-} && -z ${HERDR_APP_RUN_NO_FORWARD:-} ]] || return 0
+  command -v "$hc" >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 || return 0
+  # what herdr-app-remote refuses runs in place, as it did before forwarding existed (see the README)
+  [[ -z $history$track_dir && $mode != @(idle|shell|split|workspace|workdir) ]] || return 0
+  local id req ack_t=${HERDR_APP_RUN_ACK_TIMEOUT:-2} res_t=${HERDR_APP_RUN_TIMEOUT:-30} rc=0 out
+  id=$$.$(us)
+  req=$(python3 -I -c "$REQ_PY" "$PWD" "$id" "$from" "${orig_args[@]}")
+  dbg "forwarding to the host: $req"
+  # the stream starts before the label is set, so the answer can't be missed
+  # (the first line of the stream is a snapshot of the terminal, which WAIT_PY reads too, so a fast answer isn't lost)
+  coproc EV { "$hc" events --json --terminal "$HC_TERMINAL_ID" 2>/dev/null; }
+  # Ctrl-C in a popup must not leave the request or the stream behind
+  trap 'kill "$EV_PID" 2>/dev/null; "$hc" label "$HC_TERMINAL_ID" run.req= run.ack= run.res= >/dev/null 2>&1; exit 130' INT TERM
+  "$hc" label "$HC_TERMINAL_ID" "run.req=$req" >/dev/null 2>&1 || { kill "$EV_PID" 2>/dev/null || true; trap - INT TERM; return 0; }
+  out=$(python3 -I -c "$WAIT_PY" "$id" "$ack_t" "$res_t" <&"${EV[0]}") || rc=$?
+  kill "$EV_PID" 2>/dev/null || true
+  trap - INT TERM
+  "$hc" label "$HC_TERMINAL_ID" run.req= run.ack= run.res= >/dev/null 2>&1 || true
+  if ((rc == 250)); then dbg "no host answered: running here"; return 0; fi
+  [[ -z $out ]] || printf '%s\n' "$out"
+  exit "$rc"
+}
+
 if [[ $mode == here ]] || ! in_app; then
+  # (--ask needs this very terminal, and --here means it)
+  [[ $mode == here || -n $ask$ask_if ]] || forward_request
   [[ -z $opt_cwd ]] || cd -- "$opt_cwd"
   [[ -z $workdir ]] || cd -- "$workdir"
   if [[ -n $ask || -n $ask_if && $cmd =~ $ask_if ]]; then
@@ -386,6 +481,30 @@ else
 fi
 # a remote terminal's program is not known (`hc ls` says zsh while nvim runs in it): never typed into
 [[ $f_remote == 1 ]] && { f_cwd=-; f_idle=; }
+
+# A request for a machine (HERDR_MACHINE: herdr-app-remote runs this script for a command a connected machine asked
+# for, see "A request for the host" above; the file-tree mod sets it too): paths, directories and the nvim to reuse
+# are the machine's, so the space it runs in has to be one of that machine's, and the focused terminal of another
+# machine or of this computer says nothing about it. Which space: the terminal that asked or is focused when it is on
+# the machine; else the one with a terminal in the file's (or the request's) directory; else the machine's first.
+# HERDR_APP_RUN_CWD is the directory the request was made in (the default folder of a new tab).
+mach=${HERDR_MACHINE:-}
+remote_space() { # PATH
+  [[ -n $mach ]] || return 0
+  local i best=-1
+  if ((fi >= 0)) && [[ ${T_ID[fi]} == "$mach"/* ]]; then
+    :
+  else
+    for i in "${!T_ID[@]}"; do
+      [[ ${T_ID[i]} == "$mach"/* ]] || continue
+      ((best >= 0)) || best=$i
+      if [[ -n ${1:-} && ${T_CWD[i]} != - && ( $1 == "${T_CWD[i]}" || $1 == "${T_CWD[i]}"/* ) ]]; then best=$i; break; fi
+    done
+    ((best >= 0)) || fail "no space of machine $mach is open in the app"
+    f_space=${T_SPACE[best]} f_tab=${T_TAB[best]}
+  fi
+  f_remote=1 f_idle= f_cwd=${HERDR_APP_RUN_CWD:--}
+}
 
 # ---------- actions ----------
 
@@ -551,12 +670,74 @@ echo_mode() {
   dbg "args: $* | from=${from:-} mode=${mode:-default} cmd=$cmd focused=$foc prog=$prog idle=${f_idle:-no} cwd=$f_cwd"
   [[ -z $dry ]] || echo "mode=${mode:-default} bg=${bg:-no} focused=$foc idle=${f_idle:-no} cwd=$f_cwd"
 }
-echo_mode
+if [[ -n $mach ]]; then # a machine's request: nothing of this computer's focus is printed back
+  dbg "machine $mach: mode=${mode:-default} space=$f_space"
+  [[ -z $dry ]] || echo "mode=${mode:-default} bg=${bg:-no} machine=$mach"
+else
+  echo_mode
+fi
+
+# The two calls --edit makes on a machine (sh, POSIX; run there with `hc exec --on`). The first prints ROOT <git root of
+# the file's folder, else the folder>, then one NVIM <id> <working directory> line per candidate terminal id whose nvim
+# socket answers (the naming is defined in nvim/lua/plugins/herdr/server.lua), or MISSING for no such file. The second
+# sends the drop to the nvim of a terminal id.
+REMOTE_EDIT_SH='f=$1; shift
+[ -e "$f" ] || { echo MISSING; exit 0; }
+PATH="$PATH:$HOME/.local/bin"
+d=$(dirname -- "$f"); printf "ROOT\t%s\n" "$(git -C "$d" rev-parse --show-toplevel 2>/dev/null || printf %s "$d")"
+dir=${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}; nv=${HERDR_RUN_NVIM:-nvim}
+for id; do
+  s=$dir/herdr-nvim-$(printf %s "$id" | tr -c "[:alnum:]" _).sock
+  [ -S "$s" ] || continue
+  c=$("$nv" --server "$s" --remote-expr "getcwd()" 2>/dev/null) || continue
+  printf "NVIM\t%s\t%s\n" "$id" "$c"
+done'
+REMOTE_NVIM_SH='PATH="$PATH:$HOME/.local/bin"
+s=${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/herdr-nvim-$(printf %s "$1" | tr -c "[:alnum:]" _).sock
+exec "${HERDR_RUN_NVIM:-nvim}" --server "$s" --remote-expr "$2"'
+
+# a request for a machine without --edit: the space of that machine. Always when a machine is named, whatever else the
+# request says: this is what keeps it on that machine's terminals
+[[ -z $mach || -n $edit_file ]] || remote_space "${opt_cwd:-${HERDR_APP_RUN_CWD:-}}"
 
 # --edit: hand the file to a running nvim and go to it. Each nvim listens on a socket named after its terminal
 # (~/.config/nvim/lua/plugins/herdr/server.lua); a socket that doesn't answer (nvim crashed) is skipped. Score: the file is
 # below the nvim's directory 10, same space +4, same tab +1; elsewhere without a path match is no candidate.
-if [[ -n $edit_file ]]; then
+if [[ -n $edit_file && -n $mach ]]; then
+  # On the machine: the file, its git root and the nvims that answer are asked in one call there (one round trip).
+  # Candidates are the machine's own terminals; same scoring as below.
+  ids=()
+  for i in "${!T_ID[@]}"; do [[ ${T_ID[i]} == "$mach"/* ]] && ids+=("${T_ID[i]#*/}"); done
+  info=$("$hc" exec --on "$mach" --timeout 10 sh -c "$REMOTE_EDIT_SH" sh "$edit_file" "${ids[@]}") ||
+    fail "--edit: machine $mach did not answer"
+  [[ $info != MISSING* ]] || fail "--edit: no such file on $mach: $edit_file"
+  opt_cwd=$(awk -F'\t' '$1 == "ROOT" { print $2; exit }' <<<"$info")
+  remote_space "$edit_file"
+  best=-1 best_score=0 best_id=
+  while IFS=$'\t' read -r tag id dir; do
+    [[ $tag == NVIM ]] || continue
+    for i in "${!T_ID[@]}"; do [[ ${T_ID[i]} == "$mach/$id" ]] && break; done
+    [[ ${T_ID[i]:-} == "$mach/$id" ]] || continue
+    score=1
+    [[ $edit_file == "$dir"/* ]] && score=10
+    if [[ ${T_SPACE[i]} == "$f_space" ]]; then
+      score=$((score + 4))
+      [[ ${T_TAB[i]} != "$f_tab" ]] || score=$((score + 1))
+    elif ((score < 10)); then
+      continue
+    fi
+    ((score > best_score)) || continue
+    best=$i best_score=$score best_id=$id
+  done <<<"$info"
+  if ((best >= 0)); then
+    quoted=${edit_file//\'/\'\'}
+    expr="execute('drop${edit_line:+ +$edit_line} ' . fnameescape('$quoted'))"
+    go_to "$best"
+    if [[ -n $dry ]]; then echo "on $mach: nvim --server <socket of $best_id> --remote-expr \"$expr\""; exit 0; fi
+    if "$hc" exec --on "$mach" --timeout 10 sh -c "$REMOTE_NVIM_SH" sh "$best_id" "$expr" >/dev/null 2>&1; then exit 0; fi
+  fi
+  [[ -z $dry ]] || echo "edit: no nvim to reuse on $mach: new tab in $opt_cwd"
+elif [[ -n $edit_file ]]; then
   nvim=${HERDR_RUN_NVIM:-nvim}
   sockdir=${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}
   best=-1 best_score=0 best_sock=
