@@ -17,7 +17,7 @@ layouts, state, sockets, `.d.ts` files). That state is not tracked;
 | `keys.json` | All key bindings: the app's, and each mod's own in a `mod:<name>` section (see "Keys") |
 | `settings.json` | Theme and other personal settings |
 | `themes/tokyo-night.json` | The Tokyo Night theme |
-| `layouts/main-copy.json` | Our layout (copy of `main`): left `sidebar` (files, spaces, agents, tab history, neovims, jobs), right `rightbar` (review, Slack, pipelines, usage, footer) |
+| `layouts/main-copy.json` | Our layout (copy of `main`): left `sidebar` (files, spaces, agents, tab history, neovims, jobs), right `rightbar` (review, pipelines, usage, footer; Slack is off) |
 | `mods/prefix/` | Prefix key mod; program keys use herdr-app-run |
 | `mods/status-bar/` | Status bar at the bottom of the layout |
 | `mods/sidebar-footer/` | Footer of the right panel: no "Add machine", has date and time |
@@ -37,7 +37,7 @@ layouts, state, sockets, `.d.ts` files). That state is not tracked;
 | `claude/jobs-plugin/` | Claude Code hook (`jobs.mjs`, on by default; `HERDR_APP_CLAUDE_JOBS=0` skips it) that publishes Claude's slow Bash commands for `mods/jobs/` |
 | `claude/statusline.sh` | Claude Code status line; also saves the rate limits for the over9k-usage mod |
 | `mods/jobs-popup/`, `bin/herdr-app-jobs` | `prefix o`: every job with its details, and buttons to stop a running one |
-| `mods/slack-unread/` | New Slack messages in the right panel, read-only |
+| `mods/slack-unread/` | New Slack messages in the right panel, read-only (off: not in the layout) |
 | `mods/over9k-prompts/` | Timeline panel, ✕ hides it (herdr-over9k fork) |
 | `mods/bitbucket-pipelines/` | Your last 3 Bitbucket pipelines in the right panel |
 | `mods/tv/` | Television channels as a native picker |

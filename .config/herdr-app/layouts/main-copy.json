@@ -257,20 +257,6 @@
               "min": 120
             },
             {
-              "id": "slack-unread",
-              "type": "block",
-              "content": {
-                "mod": "slack-unread",
-                "props": {
-                  "block": "slack-unread"
-                }
-              },
-              "size": {
-                "px": 20
-              },
-              "min": 0
-            },
-            {
               "id": "bitbucket-pipelines",
               "type": "block",
               "content": {
