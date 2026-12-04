@@ -56,4 +56,27 @@ if not vim.g.vscode then
 
   keymap("n", "<leader><space>", ":FFFFind<CR>", { desc = "Smart Find Files", silent = true, noremap = true })
   keymap("n", "<leader>v", "<C-^>", { desc = "Switch to previous buffer", silent = true, noremap = true })
+
+  -- Copy an `@path#Lstart-end` reference (the format agents understand). Plain keymaps: they used to live in the
+  -- claudecode.nvim spec (plugins/ai.lua, disabled), so they work without that plugin.
+  --   <leader>ay  path relative to the cwd      <leader>aY  absolute path
+  -- Normal mode uses the cursor's line, visual mode the selected lines.
+  local function copy_ref(fmt)
+    return function()
+      local s, e = vim.fn.line("."), vim.fn.line(".")
+      if vim.fn.mode():match("^[vV\22]") then
+        s, e = vim.fn.line("v"), vim.fn.line(".")
+        vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<Esc>", true, false, true), "nx", false)
+      end
+      if s > e then
+        s, e = e, s
+      end
+      local ref = "@" .. vim.fn.expand(fmt) .. (s == e and "#L" .. s or "#L" .. s .. "-" .. e)
+      vim.fn.setreg("+", ref)
+      vim.fn.setreg('"', ref)
+      vim.notify("Copied: " .. ref, vim.log.levels.INFO)
+    end
+  end
+  vim.keymap.set({ "n", "x" }, "<leader>ay", copy_ref("%:."), { desc = "Copy @file#lines reference (relative)" })
+  vim.keymap.set({ "n", "x" }, "<leader>aY", copy_ref("%:p"), { desc = "Copy @file#lines reference (absolute)" })
 end
