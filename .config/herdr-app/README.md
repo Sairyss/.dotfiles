@@ -288,9 +288,12 @@ the host:
 contains the file is focused and gets the file (`:drop`), else one in the same
 space, else a new tab in the file's git root, in a space of that machine. Any
 other command opens a new tab in one of its spaces, in the directory it was
-called in. The space is the asking terminal's or the focused terminal's when it
-is on the machine, else one with a terminal in the file's directory, else the
-machine's first.
+called in. With `--reuse`, a terminal of the machine in that space that runs the
+same program in the same directory is shown instead (the program and directory
+are asked of the machine; the client resolves the directory there, so symlinks
+match what `hc` reports). The space is the asking terminal's or the focused
+terminal's when it is on the machine, else one with a terminal in the file's
+directory, else the machine's first.
 
 The machine comes from the address of the terminal that set the label, never
 from the request, and a request without an absolute directory is refused. The
@@ -310,8 +313,6 @@ Not done for a machine's request, and the workaround:
   pick, type into or split existing terminals, and on the host that could reach
   this computer's terminals; the listener refuses them too (exit code 2). Making
   them work means filtering each mode to the machine's terminals.
-- `--reuse` never finds a terminal of the machine (the host's reuse check
-  only looks at local terminals): a new tab opens each time.
 - The default mode never types into an idle shell of the machine (a remote
   terminal's program is not known): it always opens a new tab.
 - Workaround: a television channel that needs these runs on the host

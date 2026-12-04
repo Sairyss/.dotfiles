@@ -318,10 +318,12 @@ i = 0
 while i < len(args) and args[i].startswith("-") and args[i] != "--":  # the options only, not the words of the command
     if args[i] in VALUED and i + 1 < len(args):
         if args[i] in ("--edit", "--cwd", "--work-dir") and args[i + 1]:
-            args[i + 1] = os.path.normpath(os.path.join(cwd, args[i + 1]))
+            p = os.path.join(cwd, args[i + 1])
+            # a directory as hc reports it (symlinks resolved), which --reuse compares; a file as given
+            args[i + 1] = os.path.realpath(p) if args[i] != "--edit" else os.path.normpath(p)
         i += 1
     i += 1
-sys.stdout.write(json.dumps({"id": rid, "cwd": cwd, "from": frm, "args": args}, separators=(",", ":")))
+sys.stdout.write(json.dumps({"id": rid, "cwd": os.path.realpath(cwd), "from": frm, "args": args}, separators=(",", ":")))
 '
 # waits on the terminal's own events for the answer: exits 250 without an ack, else with the host's exit code
 WAIT_PY='
@@ -407,12 +409,13 @@ fi
 # fg), the command a kind-2 tab was started with (else -). The program
 # and directory come from hc (herdr-app ls has neither), the places from herdr-app ls. `hc ls` only knows the
 # terminal'"'"'s own program (zsh even while nvim runs in it), so the foreground process comes from `hc get`, one call
-# per terminal in parallel (remote ones too: hc asks the machine).
+# per terminal in parallel (remote ones only when remote_fg: hc asks the machine).
 PY='
 import json, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
 st, tree, hc = (json.loads(a) for a in sys.argv[1:4])
 hcbin = sys.argv[4]
+remote_fg = sys.argv[5] == "1"  # ask the machines what their terminals run (a round trip each, in parallel)
 info = {t["address"]: t for t in hc.get("terminals", [])}
 def fg(addr):
     try:
@@ -434,7 +437,7 @@ def fg(addr):
     except Exception:
         return {}
 SHELLS = {"sh", "bash", "zsh", "fish", "dash", "ksh", "nu", "xonsh"}
-local = list(info)
+local = [a for a in info if remote_fg or "/" not in a]
 with ThreadPoolExecutor(8) as ex:
     for a, f in zip(local, ex.map(fg, local)):
         name = f.get("name")
@@ -462,7 +465,11 @@ for s in tree["spaces"]:
                              "1" if s.get("machine") or "/" in t["terminal"] else "0", str(i.get("kind", 0)),
                              i.get("start") or "-"]))
 '
-rows=$(python3 -I -c "$PY" "$app_status" "$("$app" ls)" "$("$hc" ls --json)" "$hc")
+# What a machine's terminal runs is asked of the machine only where it is used: --shell (their startup commands) and
+# --reuse for a machine's request. Everything else needs only where they are, which the app and `hc ls` know (so a
+# command on this computer no longer waits for a round trip to every connected machine).
+remote_fg=; [[ $mode == shell || ( -n $reuse && -n ${HERDR_MACHINE:-} ) ]] && remote_fg=1
+rows=$(python3 -I -c "$PY" "$app_status" "$("$app" ls)" "$("$hc" ls --json)" "$hc" "$remote_fg")
 T_ID=() T_PROG=() T_CWD=() T_SPACE=() T_TAB=() T_PANE=() T_REMOTE=() T_KIND=() T_START=() fi=-1 app_fi=-1
 while IFS=$'\t' read -r id prog cwd space tab pane foc remote kind start; do
   [[ -n $id ]] || continue
@@ -772,12 +779,15 @@ elif [[ -n $edit_file ]]; then
   [[ -z $dry ]] || echo "edit: no nvim to reuse: new tab in $opt_cwd"
 fi
 
-# --reuse: the same program in the same directory already runs in the focused space
+# --reuse: the same program in the same directory already runs in the focused space. For a machine's request those are
+# the machine's terminals (their program and directory are the machine's own, asked of it by `hc get` above, and the
+# directory was resolved on the machine by the client), else the local ones
 if [[ -n $reuse && -n $cmd && ( -z $mode || $mode == tab ) ]]; then
   prog=$(label_of "$cmd")
-  want=$(dir_real "${opt_cwd:-$f_cwd}")
+  if [[ -n $mach ]]; then want=${opt_cwd:-$f_cwd}; else want=$(dir_real "${opt_cwd:-$f_cwd}"); fi
   for i in "${!T_ID[@]}"; do
-    [[ ${T_SPACE[i]} == "$f_space" && ${T_REMOTE[i]} == 0 && ${T_CWD[i]} == "$want" ]] || continue
+    if [[ -n $mach ]]; then [[ ${T_ID[i]} == "$mach"/* ]] || continue; else [[ ${T_REMOTE[i]} == 0 ]] || continue; fi
+    [[ ${T_SPACE[i]} == "$f_space" && ${T_CWD[i]} == "$want" ]] || continue
     [[ $(label_of "${T_PROG[i]}") == "$prog" && ${T_PROG[i]} != - ]] && ! is_shell "${T_PROG[i]}" || continue
     ((i == fi)) || go_to "$i"
     exit 0
