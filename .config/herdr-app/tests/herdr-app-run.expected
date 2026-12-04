@@ -154,21 +154,33 @@ rc=0
 asked: m1/t2 m1/t3 t1 t4 
 
 ### mach-empty-reuse: HERDR_MACHINE= herdr-app-run --dry-run --from m1/t2 --reuse --tab -- nvim .
-mode=tab bg=no focused=m1/t2 idle=no cwd=-
-herdr-app do tab.new --space s2 --argv <argv>
+mode=tab bg=no focused=m1/t2 idle=no cwd=<tmp>
+herdr-app do tab.new --space s1 --folder <tmp> --argv <argv>
 rc=0
 asked: t1 t4 
 
 ### mach-empty-workdir: HERDR_MACHINE= herdr-app-run --dry-run --from m1/t2 --work-dir /l/proj
-mode=workdir bg=no focused=m1/t2 idle=no cwd=-
+mode=workdir bg=no focused=m1/t2 idle=no cwd=<tmp>
 herdr-app do space.select --id s1
 rc=0
 asked: t1 t4 
 
 ### mach-empty-workspace: HERDR_MACHINE= herdr-app-run --dry-run --from m1/t2 --workspace
-mode=workspace bg=no focused=m1/t2 idle=no cwd=-
-herdr-app-run: --workspace: the focused terminal's directory is not known, give --cwd
-rc=1
+mode=workspace bg=no focused=m1/t2 idle=no cwd=<tmp>
+herdr-app do space.new --folder <tmp> --name <tmp-name>
+rc=0
+asked: t1 t4 
+
+### mach-empty-workdir-pwd: HERDR_MACHINE= herdr-app-run --dry-run --from m1/t2 --work-dir .
+mode=workdir bg=no focused=m1/t2 idle=no cwd=<tmp>
+herdr-app do space.new --folder <tmp> --name <tmp-name>
+rc=0
+asked: t1 t4 
+
+### nofocus-workdir-pwd:  herdr-app-run --dry-run --work-dir . -- make
+mode=workdir bg=no focused=none idle=no cwd=<tmp>
+herdr-app do space.new --folder <tmp> --name <tmp-name> --argv <argv>
+rc=0
 asked: t1 t4 
 
 ### mach-get-fails: HERDR_MACHINE=m1 FAIL_GET=m1/t2 FOCUS=p1 herdr-app-run --dry-run --work-dir /r/proj -- make
@@ -211,13 +223,32 @@ run: echo hi
 rc=0
 asked: 
 
-### fwd-refused-borrowed: NO_APP=1 HERDR_APP_RUN_VIA=t2 herdr-app-run --work-dir /tmp -- echo hi
-herdr-app-run: the host doesn't take --work-dir from a connected machine, and this process has no terminal to run it in
+### fwd-refused-borrowed: NO_APP=1 HERDR_APP_RUN_VIA=t2 herdr-app-run --idle -- echo hi
+herdr-app-run: the host doesn't take --idle from a connected machine, and this process has no terminal to run it in
 rc=1
 asked: 
 
-### fwd-ask-borrowed: NO_APP=1 HERDR_APP_RUN_VIA=t2 herdr-app-run --ask-if ^x --tab -- echo hi
-herdr-app-run: the host doesn't take --ask from a connected machine, and this process has no terminal to run it in
+### fwd-workdir: NO_APP=1 HOST=answer HERDR_APP_RUN_VIA=t2 herdr-app-run --work-dir /tmp --track-dir
+host ran it
+rc=3
+asked: 
+hc: label t2 run.req.<id>={"id":"<id>","cwd":"<tmp>","from":"","args":["--work-dir","/tmp","--track-dir"]}
+hc: label t2 run.req.<id>= run.ack.<id>= run.res.<id>=
+
+### fwd-ask-nomatch: NO_APP=1 HOST=answer HERDR_APP_RUN_VIA=t2 herdr-app-run --ask-if ^x --tab -- echo hi
+host ran it
+rc=3
+asked: 
+hc: label t2 run.req.<id>={"id":"<id>","cwd":"<tmp>","from":"","args":["--tab","--","echo","hi"]}
+hc: label t2 run.req.<id>= run.ack.<id>= run.res.<id>=
+
+### fwd-ask-match: NO_APP=1 HERDR_APP_RUN_VIA=t2 herdr-app-run --ask-if ^echo --tab -- echo hi
+herdr-app-run: the host doesn't take --ask-if from a connected machine, and this process has no terminal to run it in
+rc=1
+asked: 
+
+### fwd-idle-askif: NO_APP=1 HERDR_APP_RUN_VIA=t2 herdr-app-run --idle --ask-if ^x -- echo hi
+herdr-app-run: the host doesn't take --idle from a connected machine, and this process has no terminal to run it in
 rc=1
 asked: 
 
@@ -237,6 +268,8 @@ ERR|bad request id||
 ERR|the request has no absolute directory|7.7|
 ### host-check-flag
 ERR|--here is not supported for a connected machine|7.7|
+### host-check-workdir
+7.7|/r||--work-dir|/r/p|--track-dir|
 ### host-check-not-json
 ERR|bad request|7.7|
 ### host-handle-live
@@ -250,4 +283,13 @@ label m1/t2 run.req.7.7= run.ack.7.7=1
 label m1/t2 run.ack.7.7= run.res.7.7={"id":"7.7","code":2,"out":"herdr-app-run: --idle is not supported for a connected machine"}
 
 ### host-handle-refused-withdrawn
+
+### host-listener-version
+same version: kept
+newer script: replaced
+the old one is gone
+stopped
+stopped
+by hand: nothing left
+rc=0
 

@@ -320,6 +320,9 @@ args = sys.argv[4:]
 VALUED = ("--edit", "--cwd", "--work-dir", "--line", "--linger", "--from", "--ask-if")
 i = 0
 while i < len(args) and args[i].startswith("-") and args[i] != "--":  # the options only, not the words of the command
+    if args[i] == "--ask-if" and i + 1 < len(args):  # forwarded only when it doesn'"'"'t match: it asks nothing
+        del args[i:i + 2]
+        continue
     if args[i] in VALUED and i + 1 < len(args):
         if args[i] in ("--edit", "--cwd", "--work-dir") and args[i + 1]:
             p = os.path.join(cwd, args[i + 1])
@@ -379,9 +382,12 @@ forward_request() {
   command -v "$hc" >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 || return 0
   # what herdr-app-remote refuses runs in place, as it did before forwarding existed (see the README); a process that
   # only borrowed a terminal (HERDR_APP_RUN_VIA) has nowhere to run it, so it fails
-  if [[ -n $history$track_dir$ask$ask_if || $mode == @(idle|shell|split|workspace|workdir) ]]; then
-    local opt=$mode_flag
-    [[ -z $ask$ask_if ]] || opt=--ask
+  # (--workspace, --work-dir and --track-dir are taken: on the host they only see the machine's own terminals, spaces
+  # and zoxide. An --ask-if that doesn't match asks nothing: it is left out of the request)
+  if [[ -n $history$ask || ( -n $ask_if && $cmd =~ $ask_if ) || $mode == @(idle|shell|split) ]]; then
+    local opt=$mode_flag # the option it is refused for, for the message
+    if [[ -n $ask_if && $cmd =~ $ask_if ]]; then opt=--ask-if; fi
+    [[ -z $ask ]] || opt=--ask
     [[ -z $history ]] || opt=--history
     [[ -n ${HC_TERMINAL_ID:-} ]] ||
       fail "the host doesn't take $opt from a connected machine, and this process has no terminal to run it in"
@@ -393,7 +399,7 @@ forward_request() {
   dbg "forwarding to the host: $req"
   # the stream starts before the label is set, so the answer can't be missed
   # (the first line of the stream is a snapshot of the terminal, which WAIT_PY reads too, so a fast answer isn't lost)
-  coproc EV { "$hc" events --json --terminal "$via" 2>/dev/null; }
+  coproc EV { exec "$hc" events --json --terminal "$via" 2>/dev/null; } # exec: killing EV_PID ends hc itself
   # Ctrl-C in a popup, or closing it (HUP), must not leave the request or the stream behind
   trap 'kill "$EV_PID" 2>/dev/null; "$hc" label "$via" "run.req.$id=" "run.ack.$id=" "run.res.$id=" >/dev/null 2>&1; exit 130' INT TERM HUP
   if ! "$hc" label "$via" "run.req.$id=$req" >/dev/null 2>&1; then
@@ -534,9 +540,17 @@ on_target() { if [[ -n $target ]]; then [[ ${T_ID[$1]} == "$target"/* ]]; else [
 target_dir() { if [[ -n $target ]]; then printf '%s\n' "$1"; else dir_real "$1"; fi; }
 # The focused terminal on a machine is never typed into when it is idle: `hc send` waits for ~3 s of quiet, a new tab
 # is quicker. Its directory (the machine's own, from hc) is kept: a new tab, split or space opens there. Unless the
-# target is this computer (HERDR_MACHINE set but empty): then that directory means nothing here.
+# target is this computer (HERDR_MACHINE set but empty): then it says nothing about where to run, and a space of this
+# computer (its first terminal's) and the caller's directory are taken instead.
 [[ $f_remote == 1 ]] && f_idle=
-[[ $f_remote == 0 || -n $target ]] || f_cwd=-
+if [[ $f_remote == 1 && -z $target ]]; then
+  f_space= f_tab= f_cwd=$PWD f_remote=0
+  for i in "${!T_ID[@]}"; do
+    [[ ${T_ID[i]} != */* ]] || continue
+    f_space=${T_SPACE[i]} f_tab=${T_TAB[i]}
+    break
+  done
+fi
 
 # A request for a machine (mach: HERDR_MACHINE names it; herdr-app-remote runs this script for a command a connected
 # machine asked for, see "A request for the host" above; the file-tree mod sets it too). Unlike the target it is never
@@ -896,7 +910,11 @@ case ${mode:-default} in
       elif [[ -d $want ]] && command -v zoxide >/dev/null 2>&1; then zoxide add -- "$want" 2>/dev/null || true; fi
     fi
     # 1. the focused terminal is there: exactly the default mode
-    if [[ -z $target && $f_cwd == "$want" ]]; then [[ -z $cmd ]] || default_in_focus "$want"; exit 0; fi
+    # (a terminal of this computer: with none focused, or a machine's, f_cwd is only where the caller runs)
+    if [[ -z $target ]] && ((fi >= 0)) && [[ ${T_REMOTE[fi]} == 0 && $f_cwd == "$want" ]]; then
+      [[ -z $cmd ]] || default_in_focus "$want"
+      exit 0
+    fi
     # 2. a terminal of any space is exactly there (an idle one first)
     pick=-1
     for i in "${!T_ID[@]}"; do

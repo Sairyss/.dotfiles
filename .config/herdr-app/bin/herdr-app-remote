@@ -12,11 +12,15 @@
 #      HERDR_APP_RUN_FROM=<the asking terminal, qualified>, set run.res.<id> (JSON: id, code, out)
 # A label per request: two requests that share a terminal at once (a tv action and a key binding) don't clash.
 # The machine is taken from the address of the terminal the event is about, never from the request, so a machine can
-# only start things on itself (a new tab in one of its spaces, or an nvim of its own). Flags that would type into or
-# run in a terminal of this computer (--here, --idle, --shell, --workspace, --work-dir, --split) are refused.
+# only start things on itself (a new tab in one of its spaces, or an nvim of its own; --workspace and --work-dir only
+# see its terminals and spaces, --track-dir runs zoxide there). Every other flag is refused: --here and --ask (and
+# --ask-if, which the client leaves out when it doesn't match) need the asker's own terminal, and --idle, --shell,
+# --split and --history are not limited to the machine's terminals.
 # A request that arrives while this script is down is simply not answered: the asker then runs the command itself.
 #
-# start   launch `watch` detached unless one runs (the remote-run mod does this when the app loads it); idempotent
+# start   launch `watch` detached unless one runs (the remote-run mod does this when the app loads it, then every
+#         minute); idempotent. A listener started from an older version of this script is replaced: it keeps the
+#         code it read at its start, and an old one doesn't understand the requests of a new herdr-app-run
 # watch   in the foreground: handle requests until hc stops (it reconnects while the app answers, else exits)
 # stop    end the running one; status: say whether one runs
 # Needs bash 4.4+, python3, hc and herdr-app. Overrides: $HC_BIN, $HERDR_APP_BIN, $HERDR_APP_RUN, $HERDR_APP_REMOTE,
@@ -43,13 +47,25 @@ running() {
   local p; p=$(cat "$lockdir/pid" 2>/dev/null) && [[ -n $p ]] && kill -0 "$p" 2>/dev/null &&
     [[ $(ps -p "$p" -o args= 2>/dev/null) == *herdr-app-remote* ]]
 }
+# version: a checksum of this script; `watch` keeps it in the lock, `start` compares (cksum: POSIX, unlike stat)
+version() { cksum <"$self" 2>/dev/null | cut -d' ' -f1; }
 # acquire: one listener only, even when two starts come at once; a lock whose owner is gone is taken over
 acquire() {
+  local n=0
   while ! mkdir "$lockdir" 2>/dev/null; do
     running && return 1
+    # no pid yet: another listener may have just made the lock and not written it; taken for stale only after 1 s
+    if [[ ! -s $lockdir/pid ]] && ((n++ < 10)); then sleep 0.1; continue; fi
     rm -rf "$lockdir"
   done
-  echo $$ >"$lockdir/pid"
+  # each file whole or not at all (written aside, then renamed: a reader never sees one empty), the version before
+  # the pid: a start that sees the pid sees its version too
+  version >"$lockdir/.version" && mv -f "$lockdir/.version" "$lockdir/version"
+  echo $$ >"$lockdir/.pid" && mv -f "$lockdir/.pid" "$lockdir/pid"
+  # a lock taken over as stale by two at once (each removed it and made its own): the last one keeps it, the others
+  # see that here and leave
+  sleep 0.3
+  [[ $(cat "$lockdir/pid" 2>/dev/null) == "$$" ]]
 }
 
 # Terminals that got a run.req.<id> they haven't had: "<address><TAB><id><TAB><request json>" per line. The first line
@@ -95,8 +111,8 @@ machine, lid, raw = sys.argv[1:4]
 if not re.fullmatch(r"[0-9.]{1,40}", lid):
     sys.stdout.write("ERR\0bad request id\0\0")
     sys.exit(0)
-ALLOWED = {"--tab", "--job", "--background", "--bg", "--keep", "--reuse", "--dry-run"}
-VALUED = {"--cwd", "--edit", "--line", "--linger", "--from"}
+ALLOWED = {"--tab", "--job", "--background", "--bg", "--keep", "--reuse", "--dry-run", "--workspace", "--track-dir"}
+VALUED = {"--cwd", "--edit", "--line", "--linger", "--from", "--work-dir"}
 try:
     r = json.loads(raw)
     rid, cwd, frm, args = str(r["id"]), str(r.get("cwd") or ""), str(r.get("from") or ""), [str(a) for a in r["args"]]
@@ -171,10 +187,24 @@ answer() {
   "$hc" label "$1" "run.ack.$2=" "run.res.$2=$json" >/dev/null 2>&1 || true
 }
 
+# kill_tree PID: the process and everything below it, children first (pgrep -P: procps and BSD)
+kill_tree() {
+  local c
+  for c in $(pgrep -P "$1" 2>/dev/null); do kill_tree "$c"; done
+  kill "$1" 2>/dev/null || true
+}
+
 watch() {
   acquire || { echo "already running (pid $(cat "$lockdir/pid"))" >&2; exit 0; }
-  # TERM ends the pipeline below too (pkill -P: its processes are children of this shell)
-  trap 'pkill -P $$ 2>/dev/null; rm -rf "$lockdir"' EXIT
+  # on exit the lock goes (only while it is still this one's: a listener killed late must not take the lock of the one
+  # that replaced it), then the whole pipeline, grandchildren too (a stop right after the start can come while it is
+  # being forked): its process group when this leads one (as `start` makes it, setsid), else the tree below it (a
+  # `watch` run by hand shares its group with the shell)
+  # (further TERMs are ignored first: each start sends one, and one that came in the middle would end this before the
+  # lock is gone, leaving a lock that looks stale to the next listeners)
+  trap 'trap "" TERM INT; [[ $(cat "$lockdir/pid" 2>/dev/null) != "$$" ]] || rm -rf "$lockdir"
+    if [[ $(ps -o pgid= -p $$ | tr -d " ") == "$$" ]]; then kill -- -$$ 2>/dev/null
+    else for c in $(pgrep -P $$ 2>/dev/null); do kill_tree "$c"; done; fi' EXIT
   trap 'exit 0' TERM INT
   while :; do
     # (each request in the background: a slow one doesn't hold the next). The pipeline runs in the background and is
@@ -192,7 +222,23 @@ watch() {
 case ${1:-} in
   watch) watch ;;
   start)
-    running && exit 0
+    if running; then
+      # the version of that very listener: the pid is read before and after it (the version is written before the
+      # pid), so one that another start put in place meanwhile is not taken for the old one and killed
+      p=$(cat "$lockdir/pid" 2>/dev/null) || exit 0
+      v=$(cat "$lockdir/version" 2>/dev/null) || v=
+      [[ $(cat "$lockdir/pid" 2>/dev/null) == "$p" ]] || exit 0
+      [[ $v != "$(version)" ]] || exit 0
+      dbg "the listener runs an older version of this script: replacing it"
+      # only that old one is waited for and forced: another start at the same time may already have put a new one
+      # in its place, whose lock must stay (or both would run, and a request would be handled twice)
+      old() { [[ $(cat "$lockdir/pid" 2>/dev/null) == "$p" ]] && running; }
+      kill -- "-$p" 2>/dev/null || kill "$p" 2>/dev/null || true
+      for _ in 1 2 3 4 5 6 7 8 9 10; do old || break; sleep 0.2; done # its trap removes the lock
+      # still there after 2 s: forced, or the new one would find it running, give up, and nothing would listen until
+      # the next start (requests it was handling end with it; their askers report that the host did not finish)
+      if old; then kill -9 -- "-$p" 2>/dev/null || kill -9 "$p" 2>/dev/null || true; rm -rf "$lockdir"; fi
+    fi
     # (setsid: its own process group, which stop ends as a whole; not everywhere, then nohup alone)
     if command -v setsid >/dev/null 2>&1; then
       HERDR_APP_REMOTE=$self setsid "$self" watch >/dev/null 2>&1 </dev/null &

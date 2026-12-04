@@ -293,7 +293,10 @@ the host:
    (started by `mods/remote-run/`, a block of 0 px in the layout) waits on
    `hc events`, so it reacts at once; nothing is polled. It checks the request,
    sets `run.ack.<id>` and runs `herdr-app-run` here with `HERDR_MACHINE`
-   naming the machine, then sets `run.res.<id>` (`id`, `code`, `out`).
+   naming the machine, then sets `run.res.<id>` (`id`, `code`, `out`). The
+   listener keeps the code it started with; the mod's `start` (every minute)
+   replaces one that runs an older version of the script, so an update reaches
+   it within a minute without restarting the app.
 3. The caller prints the output and exits with the code, so `&& kill $PPID` in
    lazygit's config works as on this computer.
 
@@ -303,40 +306,44 @@ terminal (`$HERDR_APP_RUN_VIA`) fails with a message instead, since a program
 with no terminal would hang. The same goes for the options the host refuses
 (see below): they run in place in a terminal, and fail without one. A request
 left on a terminal by a client that died never runs later. The host and the
-machine need the same version of
-both scripts: the label names are the protocol.
+machine need the same version of both scripts: the label names are the
+protocol.
 
 `--edit` then works as it does here: an nvim of that machine whose directory
 contains the file is focused and gets the file (`:drop`), else one in the same
 space, else a new tab in the file's git root, in a space of that machine. Any
 other command opens a new tab in one of its spaces, in the directory it was
-called in. With `--reuse`, a terminal of the machine in that space that runs the
-same program in the same directory is shown instead (the program and directory
-are asked of the machine; the client resolves the directory there, so symlinks
-match what `hc` reports). The space is the asking terminal's or the focused
-terminal's when it is on the machine, else one with a terminal in the file's
-directory, else the machine's first.
+called in (`--workspace` and `--work-dir`: see below). With `--reuse`, a
+terminal of the machine in that space that runs the same program in the same
+directory is shown instead (the program and directory are asked of the machine;
+the client resolves the directory there, so symlinks match what `hc` reports).
+The space is the asking terminal's or the focused terminal's when it is on the
+machine, else one with a terminal in the file's directory, else the machine's
+first.
 
 The machine comes from the address of the terminal that set the label, never
 from the request, and a request without an absolute directory is refused. The
 host runs it only while the label still holds that request (a client that gave
 up has withdrawn it). Only `--tab`, `--job`, `--background` (`--bg`), `--keep`,
 `--linger`, `--reuse`, `--cwd`, `--edit`, `--line`, `--from` (taken as a
-terminal of that machine), `--dry-run` and a command are accepted; the options
-that run in or type into a terminal of this computer (`--here`, `--idle`,
-`--shell`, `--workspace`, `--work-dir`, `--split`, `--track-dir`, `--history`)
-are refused by the listener. The client doesn't even send them: see below.
+terminal of that machine), `--workspace`, `--work-dir`, `--track-dir`,
+`--dry-run` and a command are accepted. `--workspace` and `--work-dir` only see
+the machine's terminals and spaces: they go to a terminal of the machine in the
+directory (an idle shell there gets the command, typed with `hc send`), else
+create a space on the machine; `--track-dir` runs `zoxide add` there. The
+listener refuses every other option: `--here`, `--ask` and `--ask-if` need the
+asker's own terminal (the client leaves out an `--ask-if` that doesn't match),
+and `--idle`, `--shell`, `--split` and `--history` are not limited to the
+machine's terminals. The client doesn't even send them: see below.
 
 Not done for a machine's request, and the workaround:
 
-- `--work-dir`, `--workspace`, `--idle`, `--shell`, `--split`, `--track-dir`
-  and `--history` are not forwarded: on a machine they run in place, as before
-  forwarding existed (the command runs in the terminal that called it). They
-  pick, type into or split existing terminals, and on the host that could reach
-  this computer's terminals; the listener refuses them too (exit code 2). Making
-  them work means filtering each mode to the machine's terminals.
-- The default mode never types into an idle shell of the machine (a remote
-  terminal's program is not known): it always opens a new tab.
+- `--idle`, `--shell`, `--split` and `--history` are not forwarded: called
+  from a terminal of the machine they run in place, as before forwarding
+  existed; a process that only borrowed a terminal (`$HERDR_APP_RUN_VIA`)
+  fails with a message. The listener refuses them too (exit code 2).
+- The default mode never types into an idle shell of the machine (`hc send`
+  waits ~3 s for quiet): it always opens a new tab.
 - Workaround: a television channel that needs these runs on the host
   (`[metadata] machine = "host"`, see "Things to be aware of"). There
   `herdr-app-run` sees every machine's terminals, and the channel reaches the

@@ -3,7 +3,8 @@
 // app to talk to and sets a label on its terminal instead; hc pushes that to this computer as an event, and the
 // listener runs herdr-app-run here for it. Nothing is shown (a block of 0 px in the layout, like over9k-usage) and
 // nothing is polled for requests: the listener waits on `hc events`. `start` is idempotent; it is repeated every
-// minute only so a listener that was killed comes back.
+// minute so a listener that was killed comes back, and one still running an older version of the script (it keeps the
+// code it started with) is replaced.
 import { View, div } from "gpui-kit";
 import { exec, appHome, checking } from "herdr";
 

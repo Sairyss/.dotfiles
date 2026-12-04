@@ -87,7 +87,7 @@ chmod +x "$T/herdr-app" "$T/hc"
 out="$T/actual"
 : >"$out"
 # norm: stable output (the argv JSON of a new tab, request ids, the temp dir)
-norm() { sed -E -e 's/--argv (\\.|[^ \\])+/--argv <argv>/' -e 's/[0-9]+\.[0-9]{10,}/<id>/g' -e "s#$T#<tmp>#g"; }
+norm() { sed -E -e 's/--argv (\\.|[^ \\])+/--argv <argv>/' -e 's/[0-9]+\.[0-9]{10,}/<id>/g' -e "s#$T#<tmp>#g" -e "s#${T##*/}#<tmp-name>#g"; }
 
 # case NAME [VAR=value...] -- ARGS...: herdr-app-run in a clean environment
 case_() {
@@ -143,6 +143,8 @@ case_ mach-workdir-cmd     HERDR_MACHINE=m1 FOCUS=p1 -- --dry-run --work-dir /r/
 case_ mach-empty-reuse     HERDR_MACHINE= -- --dry-run --from m1/t2 --reuse --tab -- nvim .
 case_ mach-empty-workdir   HERDR_MACHINE= -- --dry-run --from m1/t2 --work-dir /l/proj
 case_ mach-empty-workspace HERDR_MACHINE= -- --dry-run --from m1/t2 --workspace
+case_ mach-empty-workdir-pwd HERDR_MACHINE= -- --dry-run --from m1/t2 --work-dir .
+case_ nofocus-workdir-pwd  -- --dry-run --work-dir . -- make
 case_ mach-get-fails       HERDR_MACHINE=m1 FAIL_GET=m1/t2 FOCUS=p1 -- --dry-run --work-dir /r/proj -- make
 
 # ---------- forwarding: on a machine, no app; hc carries the request to the host ----------
@@ -152,8 +154,11 @@ case_ fwd-nohost-terminal  NO_APP=1 HC_TERMINAL_ID=t2 -- --dry-run --tab -- echo
 case_ fwd-nohost-borrowed  NO_APP=1 HERDR_APP_RUN_VIA=t2 -- --tab -- echo hi
 case_ fwd-label-fails      NO_APP=1 FAIL_LABEL=1 HERDR_APP_RUN_VIA=t2 -- --tab -- echo hi
 case_ fwd-refused-here     NO_APP=1 HC_TERMINAL_ID=t2 -- --dry-run --idle -- echo hi
-case_ fwd-refused-borrowed NO_APP=1 HERDR_APP_RUN_VIA=t2 -- --work-dir /tmp -- echo hi
-case_ fwd-ask-borrowed     NO_APP=1 HERDR_APP_RUN_VIA=t2 -- --ask-if '^x' --tab -- echo hi
+case_ fwd-refused-borrowed NO_APP=1 HERDR_APP_RUN_VIA=t2 -- --idle -- echo hi
+case_ fwd-workdir          NO_APP=1 HOST=answer HERDR_APP_RUN_VIA=t2 -- --work-dir /tmp --track-dir
+case_ fwd-ask-nomatch      NO_APP=1 HOST=answer HERDR_APP_RUN_VIA=t2 -- --ask-if '^x' --tab -- echo hi
+case_ fwd-ask-match        NO_APP=1 HERDR_APP_RUN_VIA=t2 -- --ask-if '^echo' --tab -- echo hi
+case_ fwd-idle-askif       NO_APP=1 HERDR_APP_RUN_VIA=t2 -- --idle --ask-if '^x' -- echo hi
 
 # ---------- herdr-app-remote: the host's filter, check and handler ----------
 
@@ -185,6 +190,7 @@ host host-check-id-mismatch check 7.7 '{"id":"8.8","cwd":"/r","args":["x"]}'
 host host-check-bad-id      check '7 x=y' '{"id":"7 x=y","cwd":"/r","args":["x"]}'
 host host-check-relative    check 7.7 '{"id":"7.7","cwd":"r","args":["x"]}'
 host host-check-flag        check 7.7 '{"id":"7.7","cwd":"/r","args":["--here","x"]}'
+host host-check-workdir     check 7.7 '{"id":"7.7","cwd":"/r","args":["--work-dir","/r/p","--track-dir"]}'
 host host-check-not-json    check 7.7 'not json'
 
 handle_case() { # LABEL-VALUE REQUEST: handle REQUEST while the terminal's label holds LABEL-VALUE
@@ -210,6 +216,41 @@ host host-handle-withdrawn handle_case "${req/nvim/vim}" "$req"
 refused='{"id":"7.7","cwd":"/r","args":["--idle","x"]}'
 host host-handle-refused   handle_case "$refused" "$refused"
 host host-handle-refused-withdrawn handle_case "$req" "$refused" # nobody waits for it: not even a refusal is written
+
+# the listener: `start` keeps one that runs this version and replaces an older one (it keeps the code it started with,
+# and an old one doesn't understand a new client's requests). A copy of the script under its own lock directory.
+listener_case() {
+  local d="$T/listener" r rc=0
+  mkdir -p "$d/run" "$d/bin"
+  cp "$REMOTE" "$d/bin/herdr-app-remote"
+  printf '#!/usr/bin/env bash\n[[ $1 == events ]] && exec sleep 60\nexit 0\n' >"$d/hc"
+  chmod +x "$d/hc"
+  r=$d/bin/herdr-app-remote
+  (
+    export XDG_RUNTIME_DIR="$d/run" HERDR_APP_REMOTE="$r" HC_BIN="$d/hc" HERDR_APP_BIN="$T/herdr-app" \
+      XDG_STATE_HOME="$d/st"
+    pid() { cat "$d/run/herdr-app-remote-$(id -u).lock/pid" 2>/dev/null; }
+    wait_pid() { local n; for n in $(seq 20); do [[ -n $(pid) && $(pid) != "$1" ]] && return; sleep 0.1; done; }
+    "$r" start; wait_pid ""; a=$(pid)
+    "$r" start; sleep 0.3
+    [[ $(pid) == "$a" ]] && echo "same version: kept" || echo "same version: REPLACED"
+    echo "# a newer version" >>"$r"
+    "$r" start; wait_pid "$a"
+    [[ $(pid) != "$a" ]] && echo "newer script: replaced" || echo "newer script: KEPT"
+    kill -0 "$a" 2>/dev/null && echo "the old one is STILL RUNNING" || echo "the old one is gone"
+    "$r" stop
+    # one run by hand (no setsid: it shares the group of its shell): stop ends its whole pipeline too
+    ("$r" watch >/dev/null 2>&1 &)
+    sleep 0.5
+    "$r" stop
+    sleep 0.3
+    [[ -z $(pgrep -f "^sleep 60$" -P "$(pgrep -d, -f "[/]listener/bin/herdr-app-remote" || echo 1)") ]] &&
+      [[ -z $(pgrep -f "[/]listener/bin/herdr-app-remote watch") ]] && echo "by hand: nothing left" ||
+      echo "by hand: PROCESSES LEFT"
+  ) || rc=$?
+  echo "rc=$rc"
+}
+host host-listener-version listener_case
 
 # ---------- compare ----------
 
