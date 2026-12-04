@@ -36,7 +36,8 @@
 #   --cwd DIR  run in DIR instead of the focused terminal's directory (an idle terminal is only reused when it
 #              is already in DIR, otherwise a new tab opens)
 #   --reuse    jump to a terminal of the focused space that runs the same program in the same directory instead
-#              of starting another (looser than herdr-run: the arguments are not compared)
+#              of starting another (looser than herdr-run: the arguments are not compared). A focused terminal
+#              on a connected machine: that machine's terminals, asked of it
 #   --edit FILE [--line N]  open FILE in a running nvim (:drop) and go there; else a new tab with nvim [+N] FILE in
 #              the file's git root. $HERDR_RUN_NVIM replaces nvim. An nvim is found by its socket, named after
 #              its terminal (~/.config/nvim/lua/plugins/herdr/server.lua defines the name); one whose directory contains
@@ -299,11 +300,14 @@ in_app() { app_status=$("$app" status 2>/dev/null); }
 # A request for the host. On a machine that has no app (a connected machine: the app on the host shows its terminals,
 # `hc` carries them) this script has no window to talk to. Instead of running the command right here, in the terminal
 # you are typing in (a lazygit popup would freeze under it), it hands the request to the host: a label on its own
-# terminal, `run.req`, which the host's herdr-app-remote sees as an event at once (no polling), runs this script there
-# with HERDR_MACHINE naming this machine, and answers with `run.ack` and `run.res` (JSON: id, code, out). The output
-# and the exit code of the host's run are this script's. Without an answer within HERDR_APP_RUN_ACK_TIMEOUT seconds
-# (default 2: no app, no host script) the request is withdrawn and the command runs as is. HERDR_APP_RUN_TIMEOUT
-# (default 30) is how long the host may take. One request per terminal at a time.
+# terminal, `run.req.<id>`, which the host's herdr-app-remote sees as an event at once (no polling), runs this script
+# there with HERDR_MACHINE naming this machine, and answers with `run.ack.<id>` and `run.res.<id>` (JSON: id, code,
+# out). The output and the exit code of the host's run are this script's. The labels are named after the request, so
+# requests that share a terminal at the same time don't overwrite or withdraw each other. Without an answer within
+# HERDR_APP_RUN_ACK_TIMEOUT seconds (default 2: no app, no host script) the request is withdrawn and the command runs
+# as is in this terminal; a process with no terminal of its own (HERDR_APP_RUN_VIA) fails instead, as a program
+# started without a terminal would hang or draw nowhere. HERDR_APP_RUN_TIMEOUT (default 30) is how long the host may
+# take.
 # The request is the original arguments, with the paths of --edit, --cwd and --work-dir made absolute (the host
 # can't see this machine's current directory), and this directory; the host never takes the machine from it.
 # The label goes on the terminal this runs in ($HC_TERMINAL_ID), else on $HERDR_APP_RUN_VIA: a process with no terminal
@@ -354,43 +358,61 @@ while True:
         if p.get("type") == "labels":
             labs.append((p.get("data") or {}).get("labels") or {})
         for lab in labs:
-            acked = acked or lab.get("run.ack") == rid
+            acked = acked or bool(lab.get("run.ack." + rid))
             try:
-                r = json.loads(lab.get("run.res") or "null") or {}
+                r = json.loads(lab.get("run.res." + rid) or "null") or {}
             except ValueError:
                 continue
             if r.get("id") == rid:
                 sys.stdout.write(r.get("out") or "")
                 sys.exit(int(r.get("code") or 0))
 '
+# no_host WHY: the host didn't take the request. In a terminal the command runs here as is; without one (a process
+# that only borrows a terminal for the request, HERDR_APP_RUN_VIA) there is nowhere to run it, so it fails
+no_host() {
+  [[ -z ${HC_TERMINAL_ID:-} ]] || { dbg "$1: running here"; return 0; }
+  fail "$1 (is herdr-app-remote running on the host? HERDR_APP_RUN_NO_FORWARD=1 runs it here)"
+}
 forward_request() {
   local via=${HC_TERMINAL_ID:-${HERDR_APP_RUN_VIA:-}}
   [[ -n $via && -z ${HERDR_APP_RUN_NO_FORWARD:-} ]] || return 0
   command -v "$hc" >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 || return 0
-  # what herdr-app-remote refuses runs in place, as it did before forwarding existed (see the README)
-  [[ -z $history$track_dir && $mode != @(idle|shell|split|workspace|workdir) ]] || return 0
+  # what herdr-app-remote refuses runs in place, as it did before forwarding existed (see the README); a process that
+  # only borrowed a terminal (HERDR_APP_RUN_VIA) has nowhere to run it, so it fails
+  if [[ -n $history$track_dir$ask$ask_if || $mode == @(idle|shell|split|workspace|workdir) ]]; then
+    local opt=$mode_flag
+    [[ -z $ask$ask_if ]] || opt=--ask
+    [[ -z $history ]] || opt=--history
+    [[ -n ${HC_TERMINAL_ID:-} ]] ||
+      fail "the host doesn't take $opt from a connected machine, and this process has no terminal to run it in"
+    return 0
+  fi
   local id req ack_t=${HERDR_APP_RUN_ACK_TIMEOUT:-2} res_t=${HERDR_APP_RUN_TIMEOUT:-30} rc=0 out
-  id=$$.$(us)
+  id=$$.$(us) # digits and a dot: the host takes only such ids, they name labels
   req=$(python3 -I -c "$REQ_PY" "$PWD" "$id" "$from" "${orig_args[@]}")
   dbg "forwarding to the host: $req"
   # the stream starts before the label is set, so the answer can't be missed
   # (the first line of the stream is a snapshot of the terminal, which WAIT_PY reads too, so a fast answer isn't lost)
   coproc EV { "$hc" events --json --terminal "$via" 2>/dev/null; }
-  # Ctrl-C in a popup must not leave the request or the stream behind
-  trap 'kill "$EV_PID" 2>/dev/null; "$hc" label "$via" run.req= run.ack= run.res= >/dev/null 2>&1; exit 130' INT TERM
-  "$hc" label "$via" "run.req=$req" >/dev/null 2>&1 || { kill "$EV_PID" 2>/dev/null || true; trap - INT TERM; return 0; }
+  # Ctrl-C in a popup, or closing it (HUP), must not leave the request or the stream behind
+  trap 'kill "$EV_PID" 2>/dev/null; "$hc" label "$via" "run.req.$id=" "run.ack.$id=" "run.res.$id=" >/dev/null 2>&1; exit 130' INT TERM HUP
+  if ! "$hc" label "$via" "run.req.$id=$req" >/dev/null 2>&1; then
+    kill "$EV_PID" 2>/dev/null || true; trap - INT TERM HUP
+    no_host "could not set the request label on $via"
+    return 0
+  fi
   out=$(python3 -I -c "$WAIT_PY" "$id" "$ack_t" "$res_t" <&"${EV[0]}") || rc=$?
   kill "$EV_PID" 2>/dev/null || true
-  trap - INT TERM
-  "$hc" label "$via" run.req= run.ack= run.res= >/dev/null 2>&1 || true
-  if ((rc == 250)); then dbg "no host answered: running here"; return 0; fi
+  trap - INT TERM HUP
+  "$hc" label "$via" "run.req.$id=" "run.ack.$id=" "run.res.$id=" >/dev/null 2>&1 || true
+  if ((rc == 250)); then no_host "no host answered within ${ack_t}s"; return 0; fi
   [[ -z $out ]] || printf '%s\n' "$out"
   exit "$rc"
 }
 
 if [[ $mode == here ]] || ! in_app; then
-  # (--ask needs this very terminal, and --here means it)
-  [[ $mode == here || -n $ask$ask_if ]] || forward_request
+  # (--ask needs this very terminal: forward_request runs it here, or fails without one)
+  [[ $mode == here ]] || forward_request
   [[ -z $opt_cwd ]] || cd -- "$opt_cwd"
   [[ -z $workdir ]] || cd -- "$workdir"
   if [[ -n $ask || -n $ask_if && $cmd =~ $ask_if ]]; then
@@ -409,13 +431,14 @@ fi
 # fg), the command a kind-2 tab was started with (else -). The program
 # and directory come from hc (herdr-app ls has neither), the places from herdr-app ls. `hc ls` only knows the
 # terminal'"'"'s own program (zsh even while nvim runs in it), so the foreground process comes from `hc get`, one call
-# per terminal in parallel (remote ones only when remote_fg: hc asks the machine).
+# per terminal in parallel. This computer'"'"'s terminals are always asked; of the machines only ASK'"'"'s (see target
+# below): a machine name, "" none, or "@focus" the machine of the focused terminal (FROM, else the app'"'"'s focus).
 PY='
 import json, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
 st, tree, hc = (json.loads(a) for a in sys.argv[1:4])
 hcbin = sys.argv[4]
-remote_fg = sys.argv[5] == "1"  # ask the machines what their terminals run (a round trip each, in parallel)
+ask, frm = sys.argv[5:7]
 info = {t["address"]: t for t in hc.get("terminals", [])}
 def fg(addr):
     try:
@@ -437,11 +460,17 @@ def fg(addr):
     except Exception:
         return {}
 SHELLS = {"sh", "bash", "zsh", "fish", "dash", "ksh", "nu", "xonsh"}
-local = [a for a in info if remote_fg or "/" not in a]
+if ask == "@focus":  # the same terminal the script takes for the focused one
+    terms = [(t["terminal"], t.get("pane")) for s in tree["spaces"] for tab in s["tabs"] for t in tab["terminals"]]
+    foc = frm if any(a == frm for a, _ in terms) else next((a for a, p in terms if p and p == st.get("focused_pane")), "")
+    ask = foc.split("/", 1)[0] if "/" in foc else ""
+local = [a for a in info if "/" not in a or (ask and a.startswith(ask + "/"))]
 with ThreadPoolExecutor(8) as ex:
     for a, f in zip(local, ex.map(fg, local)):
         name = f.get("name")
         if not name:
+            if "/" in a:  # a machine that didn'"'"'t answer: `hc ls` may say zsh while a program runs, so not idle
+                info[a] = {**info[a], "agent": "-"}
             continue
         if name in SHELLS and f.get("job"):  # the jobs mod lists it as working: busy, not at a prompt
             name += "-job"
@@ -465,11 +494,15 @@ for s in tree["spaces"]:
                              "1" if s.get("machine") or "/" in t["terminal"] else "0", str(i.get("kind", 0)),
                              i.get("start") or "-"]))
 '
-# What a machine's terminal runs is asked of the machine only where it is used: --shell (their startup commands) and
-# --reuse for a machine's request. Everything else needs only where they are, which the app and `hc ls` know (so a
-# command on this computer no longer waits for a round trip to every connected machine).
-remote_fg=; [[ $mode == shell || ( -n $reuse && -n ${HERDR_MACHINE:-} ) ]] && remote_fg=1
-rows=$(python3 -I -c "$PY" "$app_status" "$("$app" ls)" "$("$hc" ls --json)" "$hc" "$remote_fg")
+# The target: the machine this run is about, empty for this computer. HERDR_MACHINE when it is set (a machine's request,
+# or a caller that names the machine; set but empty: this computer, whatever is focused), else the machine of the
+# focused terminal. Only the target's terminals count where a mode looks for one (--reuse, --shell, --workspace,
+# --work-dir), and only they are asked what they run: a command never waits for another machine. The modes that only
+# need where the focused terminal is (a new tab, a split) don't ask a machine at all.
+if [[ -n ${HERDR_MACHINE+x} ]]; then target=$HERDR_MACHINE; else target=@focus; fi
+fg_of=$target
+[[ -n $reuse || $mode == @(shell|workspace|workdir) ]] || fg_of=
+rows=$(python3 -I -c "$PY" "$app_status" "$("$app" ls)" "$("$hc" ls --json)" "$hc" "$fg_of" "$from")
 T_ID=() T_PROG=() T_CWD=() T_SPACE=() T_TAB=() T_PANE=() T_REMOTE=() T_KIND=() T_START=() fi=-1 app_fi=-1
 while IFS=$'\t' read -r id prog cwd space tab pane foc remote kind start; do
   [[ -n $id ]] || continue
@@ -490,11 +523,24 @@ if ((fi >= 0)); then
 else
   f_space= f_tab= f_cwd=$PWD f_remote=0 f_idle=
 fi
-# a remote terminal's program is not known (`hc ls` says zsh while nvim runs in it): never typed into
-[[ $f_remote == 1 ]] && { f_cwd=-; f_idle=; }
+if [[ $target == @focus ]]; then
+  target=
+  if ((fi >= 0)) && [[ ${T_ID[fi]} == */* ]]; then target=${T_ID[fi]%%/*}; fi
+fi
+# on_target INDEX: the terminal is one of the target's
+on_target() { if [[ -n $target ]]; then [[ ${T_ID[$1]} == "$target"/* ]]; else [[ ${T_ID[$1]} != */* ]]; fi; }
+# target_dir DIR: DIR as hc reports the target's directories: symlinks resolved here, a machine's as given (resolved
+# there by the client of a request; it can't be done from this computer)
+target_dir() { if [[ -n $target ]]; then printf '%s\n' "$1"; else dir_real "$1"; fi; }
+# The focused terminal on a machine is never typed into when it is idle: `hc send` waits for ~3 s of quiet, a new tab
+# is quicker. Its directory (the machine's own, from hc) is kept: a new tab, split or space opens there. Unless the
+# target is this computer (HERDR_MACHINE set but empty): then that directory means nothing here.
+[[ $f_remote == 1 ]] && f_idle=
+[[ $f_remote == 0 || -n $target ]] || f_cwd=-
 
-# A request for a machine (HERDR_MACHINE: herdr-app-remote runs this script for a command a connected machine asked
-# for, see "A request for the host" above; the file-tree mod sets it too): paths, directories and the nvim to reuse
+# A request for a machine (mach: HERDR_MACHINE names it; herdr-app-remote runs this script for a command a connected
+# machine asked for, see "A request for the host" above; the file-tree mod sets it too). Unlike the target it is never
+# taken from the focus: here the focus may be anywhere. Paths, directories and the nvim to reuse
 # are the machine's, so the space it runs in has to be one of that machine's, and the focused terminal of another
 # machine or of this computer says nothing about it. Which space: the terminal that asked or is focused when it is on
 # the machine; else the one with a terminal in the file's (or the request's) directory; else the machine's first.
@@ -649,8 +695,8 @@ type_into() {
     dbg "typed into ${T_ID[$1]} by attach"
     return 0
   fi
-  # Ctrl-C drops what is half typed (see TYPE_PY), only on this computer: a connected machine's terminal is taken
-  # for idle from `hc ls`, which may say zsh while a program runs, and must not be interrupted on that guess
+  # Ctrl-C drops what is half typed (see TYPE_PY), only on this computer: a machine's terminal is only typed into by
+  # --workspace/--work-dir, and if what it runs was not current a Ctrl-C would stop a program
   [[ ${T_REMOTE[$1]} == 1 ]] || do_hc keys "${T_ID[$1]}" ctrl+c
   local l
   for l in "${lines[@]}"; do do_hc send "${T_ID[$1]}" "$l"; done
@@ -779,15 +825,12 @@ elif [[ -n $edit_file ]]; then
   [[ -z $dry ]] || echo "edit: no nvim to reuse: new tab in $opt_cwd"
 fi
 
-# --reuse: the same program in the same directory already runs in the focused space. For a machine's request those are
-# the machine's terminals (their program and directory are the machine's own, asked of it by `hc get` above, and the
-# directory was resolved on the machine by the client), else the local ones
+# --reuse: the same program in the same directory already runs in the focused space (a terminal of the target)
 if [[ -n $reuse && -n $cmd && ( -z $mode || $mode == tab ) ]]; then
   prog=$(label_of "$cmd")
-  if [[ -n $mach ]]; then want=${opt_cwd:-$f_cwd}; else want=$(dir_real "${opt_cwd:-$f_cwd}"); fi
+  want=$(target_dir "${opt_cwd:-$f_cwd}")
   for i in "${!T_ID[@]}"; do
-    if [[ -n $mach ]]; then [[ ${T_ID[i]} == "$mach"/* ]] || continue; else [[ ${T_REMOTE[i]} == 0 ]] || continue; fi
-    [[ ${T_SPACE[i]} == "$f_space" && ${T_CWD[i]} == "$want" ]] || continue
+    on_target "$i" && [[ ${T_SPACE[i]} == "$f_space" && ${T_CWD[i]} == "$want" ]] || continue
     [[ $(label_of "${T_PROG[i]}") == "$prog" && ${T_PROG[i]} != - ]] && ! is_shell "${T_PROG[i]}" || continue
     ((i == fi)) || go_to "$i"
     exit 0
@@ -842,27 +885,22 @@ case ${mode:-default} in
   workspace|workdir)
     if [[ $mode == workdir ]]; then want=$workdir; else want=${opt_cwd:-$f_cwd}; fi
     [[ $want != - ]] || fail "$mode_flag: the focused terminal's directory is not known, give --cwd"
-    # on a machine (HERDR_MACHINE, else the focused terminal's): the directory is that machine's and only its
-    # terminals and spaces count
-    # (HERDR_MACHINE set but empty: this computer, whatever is focused)
-    m=${HERDR_MACHINE:-}
-    if [[ -z ${HERDR_MACHINE+x} ]] && ((fi >= 0)) && [[ ${T_REMOTE[fi]} == 1 ]]; then m=${T_ID[fi]%%/*}; fi
-    if [[ -n $m ]]; then remote=1; else remote=0; want=$(dir_real "$want"); fi
+    # the directory is the target's, and only its terminals and spaces count
+    want=$(target_dir "$want")
     if [[ -n $track_dir ]]; then
-      if [[ -n $dry ]]; then echo "zoxide add ${m:+(on $m) }$want"
-      elif [[ $remote == 1 ]]; then
+      if [[ -n $dry ]]; then echo "zoxide add ${target:+(on $target) }$want"
+      elif [[ -n $target ]]; then
         # in the background: a machine that answers slowly must not hold up the jump. nohup, so closing the popup
         # this runs from (SIGHUP) doesn't kill it before it reaches the machine
-        nohup "$hc" exec --on "$m" --timeout 10 zoxide add -- "$want" >/dev/null 2>&1 &
+        nohup "$hc" exec --on "$target" --timeout 10 zoxide add -- "$want" >/dev/null 2>&1 &
       elif [[ -d $want ]] && command -v zoxide >/dev/null 2>&1; then zoxide add -- "$want" 2>/dev/null || true; fi
     fi
     # 1. the focused terminal is there: exactly the default mode
-    if [[ $remote == 0 && $f_cwd == "$want" ]]; then [[ -z $cmd ]] || default_in_focus "$want"; exit 0; fi
+    if [[ -z $target && $f_cwd == "$want" ]]; then [[ -z $cmd ]] || default_in_focus "$want"; exit 0; fi
     # 2. a terminal of any space is exactly there (an idle one first)
     pick=-1
     for i in "${!T_ID[@]}"; do
-      if [[ $remote == 1 ]]; then [[ ${T_ID[i]} == "$m"/* ]] || continue; else [[ ${T_REMOTE[i]} == 0 ]] || continue; fi
-      [[ ${T_CWD[i]} == "$want" ]] || continue
+      on_target "$i" && [[ ${T_CWD[i]} == "$want" ]] || continue
       if is_shell "${T_PROG[i]}"; then pick=$i; break; fi
       ((pick >= 0)) || pick=$i
     done
@@ -880,7 +918,7 @@ case ${mode:-default} in
     fi
     # 3. no such space: a new one, named after the directory
     a=(space.new --folder "$want" --name "$(basename -- "$want")")
-    [[ $remote == 0 ]] || a+=(--machine "$m")
+    [[ -z $target ]] || a+=(--machine "$target")
     [[ -z $cmd ]] || a+=(--argv "$(wrapper_argv)")
     [[ -z $bg ]] || a+=(--focus false)
     do_app "${a[@]}"

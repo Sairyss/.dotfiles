@@ -1,0 +1,253 @@
+### local-tab: FOCUS=p1 herdr-app-run --dry-run --tab -- true
+mode=tab bg=no focused=t1 idle=1 cwd=/l/proj
+herdr-app do tab.new --space s1 --folder /l/proj --argv <argv>
+rc=0
+asked: t1 t4 
+
+### local-default-idle: FOCUS=p1 herdr-app-run --dry-run -- make
+mode=default bg=no focused=t1 idle=1 cwd=/l/proj
+hc keys t1 ctrl+c
+hc send t1 \ make
+rc=0
+asked: t1 t4 
+
+### local-reuse: FOCUS=p1 herdr-app-run --dry-run --reuse --tab -- nvim .
+mode=tab bg=no focused=t1 idle=1 cwd=/l/proj
+herdr-app do space.select --id s1
+herdr-app do tab.select --id tb4
+herdr-app do pane.focus --pane p4
+rc=0
+asked: t1 t4 
+
+### local-idle: FOCUS=p4 herdr-app-run --dry-run --idle -- make
+mode=idle bg=no focused=t4 idle=no cwd=/l/proj
+herdr-app do space.select --id s1
+herdr-app do tab.select --id tb1
+herdr-app do pane.focus --pane p1
+hc keys t1 ctrl+c
+hc send t1 \ make
+rc=0
+asked: t1 t4 
+
+### local-shell: FOCUS=p1 herdr-app-run --dry-run --shell
+mode=shell bg=no focused=t1 idle=1 cwd=/l/proj
+herdr-app do space.select --id s1
+herdr-app do tab.select --id tb4
+herdr-app do pane.focus --pane p4
+rc=0
+asked: t1 t4 
+
+### local-workspace-same: FOCUS=p1 herdr-app-run --dry-run --workspace -- make
+mode=workspace bg=no focused=t1 idle=1 cwd=/l/proj
+hc keys t1 ctrl+c
+hc send t1 \ make
+rc=0
+asked: t1 t4 
+
+### local-workdir-new: FOCUS=p1 herdr-app-run --dry-run --work-dir /l/other
+mode=workdir bg=no focused=t1 idle=1 cwd=/l/proj
+herdr-app do space.new --folder /l/other --name other
+rc=0
+asked: t1 t4 
+
+### remote-tab:  herdr-app-run --dry-run --from m1/t2 --tab -- true
+mode=tab bg=no focused=m1/t2 idle=no cwd=/r/proj
+herdr-app do tab.new --space s2 --folder /r/proj --argv <argv>
+rc=0
+asked: t1 t4 
+
+### remote-default:  herdr-app-run --dry-run --from m1/t2 -- true
+mode=default bg=no focused=m1/t2 idle=no cwd=/r/proj
+herdr-app do tab.new --space s2 --folder /r/proj --argv <argv>
+rc=0
+asked: t1 t4 
+
+### remote-split:  herdr-app-run --dry-run --from m1/t2 --split -- true
+mode=split bg=no focused=m1/t2 idle=no cwd=/r/proj
+herdr-app do terminal.open --place right --argv <argv> --folder /r/proj
+rc=0
+asked: t1 t4 
+
+### remote-reuse-hit:  herdr-app-run --dry-run --from m1/t2 --reuse --tab -- nvim .
+mode=tab bg=no focused=m1/t2 idle=no cwd=/r/proj
+herdr-app do space.select --id s2
+herdr-app do tab.select --id tb3
+herdr-app do pane.focus --pane p3
+rc=0
+asked: m1/t2 m1/t3 t1 t4 
+
+### remote-reuse-focus: FOCUS=p2 herdr-app-run --dry-run --reuse -- nvim .
+mode=default bg=no focused=m1/t2 idle=no cwd=/r/proj
+herdr-app do space.select --id s2
+herdr-app do tab.select --id tb3
+herdr-app do pane.focus --pane p3
+rc=0
+asked: m1/t2 m1/t3 t1 t4 
+
+### remote-reuse-miss:  herdr-app-run --dry-run --from m1/t2 --reuse --tab -- btop
+mode=tab bg=no focused=m1/t2 idle=no cwd=/r/proj
+herdr-app do tab.new --space s2 --folder /r/proj --argv <argv>
+rc=0
+asked: m1/t2 m1/t3 t1 t4 
+
+### remote-shell:  herdr-app-run --dry-run --from m1/t2 --shell
+mode=shell bg=no focused=m1/t2 idle=no cwd=/r/proj
+herdr-app do space.select --id s2
+herdr-app do tab.select --id tb3
+herdr-app do pane.focus --pane p3
+rc=0
+asked: m1/t2 m1/t3 t1 t4 
+
+### remote-workspace:  herdr-app-run --dry-run --from m1/t2 --workspace
+mode=workspace bg=no focused=m1/t2 idle=no cwd=/r/proj
+herdr-app do space.select --id s2
+rc=0
+asked: m1/t2 m1/t3 t1 t4 
+
+### remote-workdir-other:  herdr-app-run --dry-run --from m1/t2 --work-dir /r/new
+mode=workdir bg=no focused=m1/t2 idle=no cwd=/r/proj
+herdr-app do space.new --folder /r/new --name new --machine m1
+rc=0
+asked: m1/t2 m1/t3 t1 t4 
+
+### remote-idle:  herdr-app-run --dry-run --from m1/t2 --idle -- make
+mode=idle bg=no focused=m1/t2 idle=no cwd=/r/proj
+herdr-app do tab.new --space s2 --folder /r/proj --argv <argv>
+rc=0
+asked: t1 t4 
+
+### mach-reuse: HERDR_MACHINE=m1 HERDR_APP_RUN_CWD=/r/proj herdr-app-run --dry-run --reuse --tab -- nvim .
+mode=tab bg=no machine=m1
+herdr-app do space.select --id s2
+herdr-app do tab.select --id tb3
+herdr-app do pane.focus --pane p3
+rc=0
+asked: m1/t2 m1/t3 t1 t4 
+
+### mach-reuse-other-foc: HERDR_MACHINE=m1 HERDR_APP_RUN_CWD=/r/proj FOCUS=p5 herdr-app-run --dry-run --reuse -- nvim .
+mode=default bg=no machine=m1
+herdr-app do space.select --id s2
+herdr-app do tab.select --id tb3
+herdr-app do pane.focus --pane p3
+rc=0
+asked: m1/t2 m1/t3 t1 t4 
+
+### mach-tab: HERDR_MACHINE=m1 HERDR_APP_RUN_CWD=/r/proj FOCUS=p1 herdr-app-run --dry-run --tab -- true
+mode=tab bg=no machine=m1
+herdr-app do tab.new --space s2 --folder /r/proj --argv <argv>
+rc=0
+asked: t1 t4 
+
+### mach-workdir: HERDR_MACHINE=m1 FOCUS=p1 herdr-app-run --dry-run --work-dir /r/proj
+mode=workdir bg=no machine=m1
+herdr-app do space.select --id s2
+rc=0
+asked: m1/t2 m1/t3 t1 t4 
+
+### mach-workdir-cmd: HERDR_MACHINE=m1 FOCUS=p1 herdr-app-run --dry-run --work-dir /r/proj -- make
+mode=workdir bg=no machine=m1
+herdr-app do space.select --id s2
+herdr-app do tab.select --id tb2
+herdr-app do pane.focus --pane p2
+hc send m1/t2 \ make
+rc=0
+asked: m1/t2 m1/t3 t1 t4 
+
+### mach-empty-reuse: HERDR_MACHINE= herdr-app-run --dry-run --from m1/t2 --reuse --tab -- nvim .
+mode=tab bg=no focused=m1/t2 idle=no cwd=-
+herdr-app do tab.new --space s2 --argv <argv>
+rc=0
+asked: t1 t4 
+
+### mach-empty-workdir: HERDR_MACHINE= herdr-app-run --dry-run --from m1/t2 --work-dir /l/proj
+mode=workdir bg=no focused=m1/t2 idle=no cwd=-
+herdr-app do space.select --id s1
+rc=0
+asked: t1 t4 
+
+### mach-empty-workspace: HERDR_MACHINE= herdr-app-run --dry-run --from m1/t2 --workspace
+mode=workspace bg=no focused=m1/t2 idle=no cwd=-
+herdr-app-run: --workspace: the focused terminal's directory is not known, give --cwd
+rc=1
+asked: t1 t4 
+
+### mach-get-fails: HERDR_MACHINE=m1 FAIL_GET=m1/t2 FOCUS=p1 herdr-app-run --dry-run --work-dir /r/proj -- make
+mode=workdir bg=no machine=m1
+herdr-app do tab.new --space s2 --folder /r/proj --argv <argv>
+rc=0
+asked: m1/t2 m1/t3 t1 t4 
+
+### fwd-answered: NO_APP=1 HOST=answer HERDR_APP_RUN_VIA=t2 herdr-app-run --tab -- echo hi
+host ran it
+rc=3
+asked: 
+hc: label t2 run.req.<id>={"id":"<id>","cwd":"<tmp>","from":"","args":["--tab","--","echo","hi"]}
+hc: label t2 run.req.<id>= run.ack.<id>= run.res.<id>=
+
+### fwd-nohost-terminal: NO_APP=1 HC_TERMINAL_ID=t2 herdr-app-run --dry-run --tab -- echo hi
+mode=tab (as is) dir=<tmp>
+run: echo hi
+rc=0
+asked: 
+hc: label t2 run.req.<id>={"id":"<id>","cwd":"<tmp>","from":"","args":["--dry-run","--tab","--","echo","hi"]}
+hc: label t2 run.req.<id>= run.ack.<id>= run.res.<id>=
+
+### fwd-nohost-borrowed: NO_APP=1 HERDR_APP_RUN_VIA=t2 herdr-app-run --tab -- echo hi
+herdr-app-run: no host answered within 0.5s (is herdr-app-remote running on the host? HERDR_APP_RUN_NO_FORWARD=1 runs it here)
+rc=1
+asked: 
+hc: label t2 run.req.<id>={"id":"<id>","cwd":"<tmp>","from":"","args":["--tab","--","echo","hi"]}
+hc: label t2 run.req.<id>= run.ack.<id>= run.res.<id>=
+
+### fwd-label-fails: NO_APP=1 FAIL_LABEL=1 HERDR_APP_RUN_VIA=t2 herdr-app-run --tab -- echo hi
+herdr-app-run: could not set the request label on t2 (is herdr-app-remote running on the host? HERDR_APP_RUN_NO_FORWARD=1 runs it here)
+rc=1
+asked: 
+hc: label t2 run.req.<id>={"id":"<id>","cwd":"<tmp>","from":"","args":["--tab","--","echo","hi"]}
+
+### fwd-refused-here: NO_APP=1 HC_TERMINAL_ID=t2 herdr-app-run --dry-run --idle -- echo hi
+mode=idle (as is) dir=<tmp>
+run: echo hi
+rc=0
+asked: 
+
+### fwd-refused-borrowed: NO_APP=1 HERDR_APP_RUN_VIA=t2 herdr-app-run --work-dir /tmp -- echo hi
+herdr-app-run: the host doesn't take --work-dir from a connected machine, and this process has no terminal to run it in
+rc=1
+asked: 
+
+### fwd-ask-borrowed: NO_APP=1 HERDR_APP_RUN_VIA=t2 herdr-app-run --ask-if ^x --tab -- echo hi
+herdr-app-run: the host doesn't take --ask from a connected machine, and this process has no terminal to run it in
+rc=1
+asked: 
+
+### host-filter
+m1/t2	1.1	A
+m1/t2	2.2	B
+
+### host-check-ok
+7.7|/r|m1/t2|--reuse|--tab|--|nvim|.|
+### host-check-other-from
+7.7|/r||x|
+### host-check-id-mismatch
+ERR|the request id does not match its label||
+### host-check-bad-id
+ERR|bad request id||
+### host-check-relative
+ERR|the request has no absolute directory|7.7|
+### host-check-flag
+ERR|--here is not supported for a connected machine|7.7|
+### host-check-not-json
+ERR|bad request|7.7|
+### host-handle-live
+label m1/t2 run.req.7.7= run.ack.7.7=1
+label m1/t2 run.ack.7.7= run.res.7.7={"id":"7.7","code":4,"out":"ran: MACHINE=m1 FROM=m1/t2 CWD=/r --tab -- nvim ."}
+
+### host-handle-withdrawn
+
+### host-handle-refused
+label m1/t2 run.req.7.7= run.ack.7.7=1
+label m1/t2 run.ack.7.7= run.res.7.7={"id":"7.7","code":2,"out":"herdr-app-run: --idle is not supported for a connected machine"}
+
+### host-handle-refused-withdrawn
+

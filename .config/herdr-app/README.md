@@ -217,6 +217,15 @@ Supported, with the TUI's meaning: default (idle shell, else new tab), `--tab`,
 
 - `--reuse` compares the program and directory, not the arguments (`hc` doesn't
   report the command line).
+- One machine counts per run, the target: `HERDR_MACHINE` when it is set (empty
+  for this computer), else the machine of the focused terminal (or `--from`).
+  `--reuse`, `--shell`, `--workspace` and `--work-dir` only look at the
+  target's terminals. Of the machines, only the target is asked what its
+  terminals run (`hc get`; this computer's always are), so a command never
+  waits for another machine. A new tab or split from a
+  machine's terminal opens in its directory there. An idle shell on a machine
+  is typed into only by `--workspace`/`--work-dir`; elsewhere a new tab opens
+  (`hc send` waits for ~3 s of quiet).
 - `--edit` finds a running nvim by its socket, named after the app terminal
   (`nvim/lua/plugins/herdr/server.lua`), so an nvim started before that change
   isn't found until it is restarted. One whose directory contains the file wins
@@ -232,12 +241,14 @@ Supported, with the TUI's meaning: default (idle shell, else new tab), `--tab`,
   typed right after quitting a program lag. If the attach fails it falls back to
   `hc send`. Half-typed text at the prompt is dropped first with Ctrl-C (only an
   idle terminal is typed into, so nothing running is stopped; not on a connected
-  machine, whose terminals are only taken for idle from `hc ls`). The line
+  machine, whose terminals get `hc send` without it). The line
   starts with a space, so atuin (and zsh with `HIST_IGNORE_SPACE`) doesn't keep
   what a key binding typed in the history. `--history` types it as it is (the
   jobs popup's Run again: the command goes to the top of the history).
-- A focused terminal on a connected machine is never typed into (its program is
-  not visible from here), so the command opens in a new tab there.
+- A focused terminal on a connected machine is never typed into (`hc send`
+  waits ~3 s for quiet), so the command opens in a new tab there; only
+  `--workspace`/`--work-dir` type into an idle shell of the machine. A machine
+  terminal that doesn't answer `hc get` never counts as idle.
 - `--idle` is the app's own: the focused terminal if it is idle, else the first
   idle one of the focused space (it goes on screen), else a new tab. With a
   command it is typed there, after a line `cd -- DIR` when `--cwd DIR` is given
@@ -268,21 +279,32 @@ calls `herdr-run` or `herdr-app-run` (lazygit's edit command in a popup, a
 television channel's script) has no window to talk to, so the call is handed to
 the host:
 
-1. On the machine, `herdr-app-run` finds no app and sets the label `run.req`
-   on its own terminal (the original arguments, the directory it was called in,
-   the asking terminal from `$HERDR_APP_RUN_FROM`). A process with no terminal
-   of its own, such as a television channel's action (the tv mod runs it with
-   `hc exec --on`), names one in `$HERDR_APP_RUN_VIA`; the tv mod sets it to the
-   terminal that was focused, together with `HERDR_RUN_TARGET=app` and
-   `HERDR_APP_RUN_FROM`. Without it such a process has no way to ask:
-   `edit-file` would start `$EDITOR` with no tty and nothing would happen.
+1. On the machine, `herdr-app-run` finds no app and sets the label
+   `run.req.<id>` on its own terminal (the original arguments, the directory it
+   was called in, the asking terminal from `$HERDR_APP_RUN_FROM`). A label per
+   request, so two requests on one terminal at once don't clash. A process with
+   no terminal of its own, such as a television channel's action (the tv mod
+   runs it with `hc exec --on`), names one in `$HERDR_APP_RUN_VIA`; the tv mod
+   sets it to the terminal that was focused, together with
+   `HERDR_RUN_TARGET=app` and `HERDR_APP_RUN_FROM`. Without it such a process
+   has no way to ask: `edit-file` would start `$EDITOR` with no tty and nothing
+   would happen.
 2. `hc` pushes label changes to this computer as events. `bin/herdr-app-remote`
    (started by `mods/remote-run/`, a block of 0 px in the layout) waits on
    `hc events`, so it reacts at once; nothing is polled. It checks the request,
-   sets `run.ack` and runs `herdr-app-run` here with `HERDR_MACHINE` naming the
-   machine, then sets `run.res` (`id`, `code`, `out`).
+   sets `run.ack.<id>` and runs `herdr-app-run` here with `HERDR_MACHINE`
+   naming the machine, then sets `run.res.<id>` (`id`, `code`, `out`).
 3. The caller prints the output and exits with the code, so `&& kill $PPID` in
    lazygit's config works as on this computer.
+
+When no host answers within `HERDR_APP_RUN_ACK_TIMEOUT` seconds (default 2), a
+caller in a terminal runs the command there as is; one that only borrowed a
+terminal (`$HERDR_APP_RUN_VIA`) fails with a message instead, since a program
+with no terminal would hang. The same goes for the options the host refuses
+(see below): they run in place in a terminal, and fail without one. A request
+left on a terminal by a client that died never runs later. The host and the
+machine need the same version of
+both scripts: the label names are the protocol.
 
 `--edit` then works as it does here: an nvim of that machine whose directory
 contains the file is focused and gets the file (`:drop`), else one in the same
@@ -341,6 +363,14 @@ a time. The machine needs `hc` (found through `$HC_BIN`, `PATH`, then
 config with `server.lua` (its socket). `herdr-app-remote start|stop|status`
 manages the listener by hand. `--dry-run` goes through the same path, so the
 plan it prints is the host's.
+
+## Tests
+
+`tests/herdr-app-run.sh` runs `herdr-app-run` and `herdr-app-remote` against a
+fake `herdr-app` and `hc` (local and machine terminals, forwarding, the host's
+checks) and compares what they did with `tests/herdr-app-run.expected`.
+`--update` rewrites that file (check its diff); a pattern runs only some cases
+(`tests/herdr-app-run.sh 'remote-*'`). Nothing of the live session is touched.
 
 ## Mod guides
 
