@@ -1,0 +1,784 @@
+#!/usr/bin/env python3
+"""Usage: tv-fzf [-q QUERY] [--list] [CHANNEL [DIR]] [-- FZF_ARGS...]
+
+Runs a television channel (cable/**/*.toml) in fzf: same source, preview, keys and actions as `tv`, but a channel with
+a `live_command` is searched live (fzf's own filter is off and the command is asked on every keystroke), which is
+what tv's matcher can't do. Without CHANNEL it lists the channels and runs the one you pick; --list prints them.
+Enter (or the channel's `output` template) prints the entry when the channel binds no action to it.
+
+What is read from a channel (the producer says what it is; this script, as a consumer, decides how fzf shows it):
+  [source] command (a string, or a list of {name, run}: ctrl-s cycles them), ansi, entry_delimiter, display,
+           output, filter_order, live_command ({} is the query; empty query: the source). `no_sort` is for tv's own
+           matcher and ignored: fzf ranks the matches, except for a live channel (its command ranks them) and one with
+           filter_order = "source" (the matches keep the order of the list, e.g. newest first)
+  [preview] command, env, offset (scrolls the preview to a line), query (TV_PREVIEW_QUERY), format is left alone: a
+           markdown preview is rendered to ANSI by its own script (TV_PREVIEW_COLS is set to the pane's width)
+  [source] color, states, title, detail, badges: the row is drawn like herdr-app's tv mod does (bar, bold title, dim
+           detail, pills at the right edge, shortened by a badge's `format`: age, short; see "row decoration" in its
+           mods/README.md), else display
+  [source] frecency = true (only then: missing or false is off), frecency_key: what you used most comes first (the
+           store of scripts/tv-frecency, shared with herdr-app's tv mod); while typing it breaks fzf's ties
+  [ui] filter_help (the header), layout (portrait: preview below); [ui.preview_panel] size, header, footer
+  [keybindings] KEY = "actions:NAME"; [actions.NAME] command, mode (execute: leaves fzf, like tv's; fork: runs, stays
+           and reloads the list; when it fails, its error shows in the header until the next fork action)
+  Everything else (colours, badges, states, machine, ...) is for tv or herdr-app's tv mod and ignored.
+Templates ({}, {split:SEP:N}, {strip_ansi}, ...) are filled the way tv does for the operations in OPS below; a value
+goes into the command with ' as '\\'' because channels quote the placeholder. Differences from tv: fzf strips ANSI
+codes from the entry it hands to previews and actions, and a template of tv's that is not in OPS is an error.
+
+Internal subcommands (called by the fzf bindings): _rows _list _preview _act _fork _render _next.
+Env: TELEVISION_CONFIG (default ${XDG_CONFIG_HOME:-~/.config}/television), TV_FZF_BIN (the fzf to run), TV_FZF_WIDTH
+(columns of the list, default: worked out from the terminal and the preview size once at start, so a resize or ctrl-/
+shows after the next reload; 0 or unknown: badges follow the detail, hints stay on one line), XDG_RUNTIME_DIR (the
+state file). Sets TV_ROWS_FORMAT=plain for a channel that decorates its rows, TV_PREVIEW_COLS and TV_PREVIEW_QUERY for
+previews. fzf's commands run in bash (--with-shell).
+Needs python3 (3.11+: tomllib), bash and fzf (0.60+: transform-footer).
+"""
+import functools
+import itertools
+import json
+import os
+import re
+import shlex
+import signal
+import subprocess
+import sys
+import tempfile
+import tomllib
+import unicodedata
+
+CFG = os.environ.get("TELEVISION_CONFIG") or os.path.join(
+    os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "television"
+)
+ME = os.path.realpath(__file__)
+# One record per entry for fzf: DISPLAY SEP ENTRY [SEP OFFSET]. fzf shows field 1 and hands field 2 to previews and
+# actions as {s2}; an entry's newlines (entry_delimiter channels have two lines) are NL so a record stays one line.
+SEP, NL = "\x1f", "\x1d"
+ANSI = re.compile(r"\x1b\[[0-9;:?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+# {op|op:arg:arg}, {} alone (the entry) and {N} or {A..B} (tv's shorthand for {split: :N}: the entry's words); not
+# ${VAR:-x} (shell), not jq's {(.x)}
+FIELD = r"-?\d*(?:\.\.-?\d*)?"
+TEMPLATE = re.compile(r"(?<!\$)\{((?:[a-z_]+|" + FIELD + r")(?:[:|][^{}]*)?)?\}")
+
+
+def list_cols():
+    """TV_FZF_WIDTH, the columns of fzf's list (set by run(), or by the user); 0 (unknown, not a number): no alignment."""
+    try:
+        return max(int(os.environ.get("TV_FZF_WIDTH") or 0), 0)
+    except ValueError:
+        return 0
+
+
+def die(msg):
+    sys.exit(f"tv-fzf: {msg}")
+
+
+# ---- templates ---------------------------------------------------------------------------------------------------
+
+
+def unesc(s):
+    return s.replace("\\t", "\t").replace("\\n", "\n").replace("\\r", "\r")
+
+
+def pick(parts, spec):
+    """split's index: N, -N or A..B (joined back is the caller's job)."""
+    if ".." in spec:
+        a, _, b = spec.partition("..")
+        return parts[int(a) if a else None : int(b) if b else None]
+    i = int(spec)
+    return parts[i] if -len(parts) <= i < len(parts) else ""
+
+
+def op_split(v, a):
+    sep, spec = unesc(a[0]), (a[1] if len(a) > 1 else "0")
+    r = pick(v.split(sep), spec)
+    return sep.join(r) if isinstance(r, list) else r
+
+
+def op_sed(v, a):  # s/pattern/replacement/flags, or replace:pattern:replacement
+    if a and a[0].startswith("s/"):
+        _, pat, rep, *fl = a[0].split("/")
+        return re.sub(pat, rep, v, count=0 if "g" in "".join(fl) else 1)
+    return re.sub(a[0], a[1] if len(a) > 1 else "", v)
+
+
+def op_extract(v, a):  # regex_extract:pattern[:group]; without a group, the first one if the pattern has any
+    m = re.search(a[0], v)
+    return (m.group(int(a[1])) if len(a) > 1 else m.group(1 if m.re.groups else 0)) if m else ""
+
+
+OPS = {
+    "split": op_split,
+    "strip_ansi": lambda v, a: ANSI.sub("", v),
+    "trim": lambda v, a: v.strip(),
+    "upper": lambda v, a: v.upper(),
+    "lower": lambda v, a: v.lower(),
+    "append": lambda v, a: v + unesc(a[0]),
+    "prepend": lambda v, a: unesc(a[0]) + v,
+    "replace": op_sed,
+    "regex_extract": op_extract,
+    "take": lambda v, a: v[: int(a[0])],
+    "skip": lambda v, a: v[int(a[0]) :],
+}
+
+
+@functools.cache  # the same few templates are parsed for every row of a list
+def parse(expr):
+    """((op, (args)), ...) of "op:arg|op:arg". A `\\:` or `\\|` is a literal colon or bar; a bar not followed by an
+    operation name (`{split:|:1}`) is the separator itself, not the end of a step."""
+    steps, cur, i = [[""]], "", 0
+    while i < len(expr):
+        ch = expr[i]
+        if ch == "\\" and expr[i + 1 : i + 2] in (":", "|"):
+            cur += expr[i + 1]
+            i += 2
+            continue
+        if ch == ":":
+            steps[-1][-1] += cur
+            steps[-1].append("")
+            cur = ""
+        elif ch == "|" and re.match(r"[a-z_]+(?::|\||$)", expr[i + 1 :]):
+            steps[-1][-1] += cur
+            steps.append([""])
+            cur = ""
+        else:
+            cur += ch
+        i += 1
+    steps[-1][-1] += cur
+    # a first step that is a field index is the shorthand for splitting the entry at spaces
+    return tuple(("split", (" ", st[0])) if re.fullmatch(FIELD, st[0]) and st[0] and i == 0 else (st[0], tuple(st[1:]))
+                 for i, st in enumerate(steps))
+
+
+def apply(expr, entry):
+    v = entry
+    for name, args in parse(expr):
+        v = OPS[name](v, args)
+    return v
+
+
+def render(tpl, entry, quote=False):
+    """Fills every template of tpl with entry; quote=True escapes ' for a placeholder inside single quotes."""
+
+    def sub(m):
+        # text that only looks like a template (jq's {name: .x}, a shell's %{file}) stays as it is
+        if m.group(1) and parse(m.group(1))[0][0] not in OPS:
+            return m.group(0)
+        v = apply(m.group(1), entry) if m.group(1) else entry
+        return v.replace("'", "'\\''") if quote else v
+
+    return TEMPLATE.sub(sub, tpl)
+
+
+def has_template(tpl):
+    return any(not m.group(1) or parse(m.group(1))[0][0] in OPS for m in TEMPLATE.finditer(tpl))
+
+
+# ---- channels ----------------------------------------------------------------------------------------------------
+
+
+def channel_files():
+    """Channel files, ours first: `custom` before the other folders, as tv does for equal names."""
+    found = []
+    for root, dirs, files in os.walk(os.path.join(CFG, "cable"), followlinks=True):
+        dirs.sort()
+        found += [os.path.join(root, f) for f in sorted(files) if f.endswith(".toml")]
+    return sorted(found, key=lambda p: (os.sep + "custom" + os.sep not in p, p))
+
+
+def load(path):
+    with open(path, "rb") as f:
+        return tomllib.load(f)
+
+
+def channels():
+    out = {}
+    for p in channel_files():
+        try:
+            c = load(p)
+        except (OSError, tomllib.TOMLDecodeError):
+            continue
+        name = c.get("metadata", {}).get("name") or os.path.basename(p)[:-5]
+        out.setdefault(name, (p, c))
+    return out
+
+
+def summary(c):
+    """First line of a channel's description: some are several paragraphs, and a row must stay one line."""
+    return (c.get("metadata", {}).get("description", "").strip().split("\n") or [""])[0]
+
+
+def find(name):
+    ch = channels()
+    if name not in ch:
+        die(f"unknown channel '{name}' (tv-fzf --list shows them)")
+    return ch[name]
+
+
+def sources(c):
+    s = c.get("source", {}).get("command")
+    if isinstance(s, str):
+        return [("", s)]
+    return [("", x) if isinstance(x, str) else (x.get("name", ""), x["run"]) for x in s or []]
+
+
+def channel_name(path, c):
+    return c.get("metadata", {}).get("name") or os.path.basename(path)[:-5]
+
+
+# ---- frecency (scripts/tv-frecency; the rules are in its usage and in herdr-app's tv mod) ----------------------------
+
+
+def frecency_on(c):
+    s = c.get("source", {})
+    return s.get("frecency") is True and not s.get("live_command")
+
+
+def frecency_key(c, e):
+    tpl, e = c.get("source", {}).get("frecency_key"), ANSI.sub("", e)
+    return ANSI.sub("", render(tpl, e)) if tpl else e
+
+
+def frecency(*args):
+    """tv-frecency's output; empty when it fails (no store yet)."""
+    try:
+        r = subprocess.run([sys.executable, os.path.join(CFG, "scripts", "tv-frecency"), *args],
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=5)  # fmt: skip
+        return r.stdout if r.returncode == 0 else ""
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def used(path, c, entry):
+    """A use of an entry (enter, or an action that leaves fzf), for a channel with frecency."""
+    if frecency_on(c) and entry:
+        frecency("bump", channel_name(path, c), frecency_key(c, entry))
+
+
+def source_index(state):
+    try:
+        with open(state) as f:
+            return int(f.read() or 0)
+    except (OSError, ValueError):
+        return 0
+
+
+# ---- subcommands called by fzf -------------------------------------------------------------------------------
+
+
+def entries(stream, delim):
+    """Entries of a binary stream, ended by delim (default newline)."""
+    d = delim.encode()
+    buf = b""
+    while chunk := stream.read(1 << 16):
+        buf += chunk
+        *done, buf = buf.split(d)
+        yield from (e.decode("utf-8", "replace") for e in done)
+    if buf.strip(b"\n"):
+        yield buf.decode("utf-8", "replace")
+
+
+# herdr-app's tv mod "row decoration" (mods/README.md): a bar coloured by a status word (`color` run through `states`),
+# a bold `title`, a dim `detail` and `badges` as pills. Here the same keys become ANSI in the row fzf shows. A channel
+# that sets none of them keeps its `display` (or first line). Not used: program icons, title_max, widths in px, and
+# the filter text (fzf matches the row as shown).
+PALETTE = {"red": 31, "green": 32, "amber": 33, "blue": 34, "purple": 35, "cyan": 36, "dim": 90}
+BARS = {"solid": "▌", "dots": "┊", "hollow": "▏", "under": "▁"}
+DECORATION = ("color", "title", "detail", "badges")
+
+
+def status(word, states):
+    """(palette name, shape) of a status word: the first rule of `states` whose regex finds it."""
+    for r in states:
+        if re.search(r.get("match", ""), word, re.I):
+            return r.get("color", "none"), r.get("shape", "solid")
+    return "none", "solid"
+
+
+def cells(t):
+    """Columns a text takes on screen: wide characters count 2, combining marks 0."""
+    if t.isascii():  # most rows: one column a character
+        return len(t)
+    return sum(0 if unicodedata.combining(ch) else 2 if unicodedata.east_asian_width(ch) in "WF" else 1 for ch in t)
+
+
+def clip(t, n):
+    """t cut to n columns, ending in an ellipsis when something was cut."""
+    if cells(t) <= n:
+        return t
+    if t.isascii():
+        return t[: n - 1] + "…" if n > 0 else ""
+    while t and cells(t) > n - 1:
+        t = t[:-1]
+    return t + "…" if n > 0 else ""
+
+
+px = lambda v, d: max(int(v or d) // 9, 4)  # noqa: E731  the mod's widths are px: about 9 per column
+
+
+# A badge's `format` (herdr-app's tv mod has the same table, BADGE_FORMATS); unknown or none: the text as it is.
+AGE_UNITS = {"second": "", "minute": "m", "hour": "h", "day": "d", "week": "w", "month": "mo", "year": "y"}
+AGE = re.compile(r"^(\d+) (second|minute|hour|day|week|month|year)s?\b.*$")
+SHORT_WORDS = {"modified": "M", "staged": "M", "staged_new": "A", "staged_deleted": "D", "deleted": "D", "renamed": "R",
+               "untracked": "?", "conflict": "U", "ignored": "!", "gone": "✗"}  # fmt: skip
+
+
+def short(t):
+    if t in SHORT_WORDS:
+        return SHORT_WORDS[t]
+    t = re.sub(r"\bahead (\d+)", r"↑\1", t)
+    return re.sub(r"\bbehind (\d+)", r"↓\1", t).replace(", ", " ")
+
+
+BADGE_FORMATS = {
+    # git's relative dates: the first number and its unit ("1 year, 4 months ago" -> 1y); seconds are "now"
+    "age": lambda t: AGE.sub(lambda m: "now" if m[2] == "second" else m[1] + AGE_UNITS[m[2]], t),
+    "short": short,
+}
+
+
+def pill_items(s, e):
+    """[(text, background colour)] of every badge of an entry, an empty text for a badge the row doesn't have."""
+    states, plain = s.get("states", []), lambda t: ANSI.sub("", render(t, e)).strip()  # noqa: E731
+    items = []
+    for b in s.get("badges", []):
+        col = plain(b.get("color", "dim"))
+        name = col if col in PALETTE else status(col, states)[0]
+        text = BADGE_FORMATS.get(b.get("format"), str)(plain(b.get("text", "")))
+        items.append((clip(text, px(b.get("max"), 140)), PALETTE.get(name, 90) + 10))
+    return items
+
+
+def pill_columns(s, sample, width):
+    """Width of each badge's column, the same for every row so the pills line up: the widest text of the sample of
+    rows (0: no row has that badge). The columns may take half of the list, or what the longest title leaves; the widest
+    column shrinks first, then the last ones go, so the titles keep their room."""
+    cols = [0] * len(s.get("badges", []))
+    longest = 0
+    for e in sample:
+        for i, (t, _) in enumerate(pill_items(s, e)):
+            cols[i] = max(cols[i], cells(t))
+        if s.get("title"):
+            longest = max(longest, cells(ANSI.sub("", render(s["title"], e)).strip()))
+    bar_cols = 2 if "color" in s else 0
+    budget = max(width // 2, width - bar_cols - longest - 2)
+    while sum(c + 3 for c in cols if c) > budget and any(cols):
+        i = max(range(len(cols)), key=lambda k: cols[k])
+        if cols[i] > 4:
+            cols[i] -= 1
+        else:  # the last badge still there goes
+            cols[max(k for k, c in enumerate(cols) if c)] = 0
+    return cols
+
+
+def decorate(s, e, cols=None, width=0):
+    """The row of an entry. With the badge columns of pill_columns and the list's width, the badges sit in their
+    columns at the right edge, and the detail, then the title, give way when the row is too long; without them the
+    badges follow the detail."""
+    states, plain = s.get("states", []), lambda t: ANSI.sub("", render(t, e)).strip()  # noqa: E731
+    bar = ""
+    if "color" in s:
+        name, shape = status(plain(s["color"]), states)
+        bar = f"\x1b[{PALETTE[name]}m{BARS.get(shape, '▌')}\x1b[0m " if name in PALETTE else "  "
+    bar_cols = 2 if "color" in s else 0  # the bar and a space (the bar string holds escape codes)
+    title = plain(s["title"]) if s.get("title") else ""
+    detail = plain(s["detail"]) if s.get("detail") else ""
+    items = pill_items(s, e)
+    if cols is None:  # no columns: each badge is as wide as its text, and empty ones are left out
+        cols = [cells(t) for t, _ in items]
+    pills = []
+    for (t, bg), w in zip(items, cols):
+        if not w:
+            continue
+        if t:
+            pills.append(f"\x1b[30;{bg}m {clip(t, w)}{' ' * (w - cells(clip(t, w)))} \x1b[0m")
+        elif width:  # this row has no such badge: keep the column empty so the others stay aligned
+            pills.append(" " * (w + 2))
+    pill_cols = sum(c + 3 for c in cols if c)
+    if width:
+        room = width - bar_cols - pill_cols - 2  # 2: at least a gap before the pills
+        title = clip(title, room)  # the title comes first: the detail gets what it leaves
+        detail = clip(detail, room - cells(title) - 2) if detail and room - cells(title) > 6 else ""
+    else:  # the mod's title_max is px, for its font; it only matters when there is no exact room
+        title = clip(title, px(s.get("title_max"), 420))
+    left = f"\x1b[1m{title}\x1b[0m" + (f"  \x1b[2m{detail}\x1b[0m" if detail else "")
+    pad = max(2, width - bar_cols - cells(title) - (cells(detail) + 2 if detail else 0) - pill_cols) if width else 2
+    return bar + left + (" " * pad + " ".join(pills) if pills else "")
+
+
+HIDE = 300  # spaces between a decorated row and its match text: more than any terminal is wide
+
+
+def match_text(s, e):
+    """What herdr-app's tv mod matches for a decorated row: `filter`, else `display`, else title and detail."""
+    plain = lambda t: ANSI.sub("", render(t, e)).replace("\n", " ").strip()  # noqa: E731
+    tpl = s.get("filter") or s.get("display")
+    if tpl:
+        return plain(tpl)
+    parts = (plain(s[k]) if s.get(k) else "" for k in ("title", "detail"))
+    return "  ".join(x for x in parts if x)
+
+
+def cmd_rows(path):
+    """stdin: the source's entries; stdout: fzf records."""
+    c = load(path)
+    s = c.get("source", {})
+    delim, display, offset = s.get("entry_delimiter", "\n"), s.get("display"), c.get("preview", {}).get("offset")
+    decorated = any(k in s for k in DECORATION)
+    out = sys.stdout
+    out.reconfigure(line_buffering=True)  # a slow source's first rows reach fzf at once, not with the 8 KB block
+    width = list_cols()
+    rows = (e.lstrip("\n") if delim != "\n" else e for e in entries(sys.stdin.buffer, delim))
+    if frecency_on(c):
+        # what you used most first (the whole list is read before the first row: a channel with frecency is short)
+        try:
+            table = json.loads(frecency("list", channel_name(path, c)) or "{}")
+        except ValueError:
+            table = {}
+        if table:
+            rows = iter(sorted(rows, key=lambda e: -float(table.get(frecency_key(c, e), 0))))
+    cols = None
+    if decorated and width and s.get("badges"):
+        # the badge columns come from the first rows (a list is streamed: its end isn't known yet)
+        head = list(itertools.islice(rows, 200))
+        cols, rows = pill_columns(s, head, width), itertools.chain(head, rows)
+    try:
+        for e in rows:
+            if not e.strip():  # a blank line of the source is no entry (the mod skips them too)
+                continue
+            first = e.split("\n", 1)[0]
+            if decorated:
+                # fzf matches the row as drawn, whose title and detail may be cut: the whole text the mod matches
+                # (`filter`, else `display`, else title and detail) follows, past the right edge (--no-hscroll,
+                # no ellipsis), so a hash or the end of a long name can still be found
+                line = decorate(s, e, cols, width) + " " * HIDE + match_text(s, e)
+            else:
+                line = (render(display, e) if display else first).replace("\n", " ")
+            rec = line + SEP + e.replace("\n", NL)
+            if offset:
+                rec += SEP + render(offset, e).strip()
+            out.write(rec + "\n")
+    except BrokenPipeError:
+        pass
+
+
+def run_source(path, query, state):
+    c = load(path)
+    live = c.get("source", {}).get("live_command")
+    if query and live:
+        cmd = live.replace("{}", query.replace("'", "'\\''"))  # channels quote it: '{}'
+    else:
+        src = sources(c)
+        if not src:
+            die("channel has no source command")
+        cmd = src[source_index(state) % len(src)][1]
+    return cmd
+
+
+def cmd_list(path, query, state):
+    """The channel's list as fzf records: the source (or live_command for a query) through _rows."""
+    cmd = run_source(path, query, state)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # fzf kills a reload it replaces: still clean up the source
+    # a channel that decorates its rows itself wants plain rows (no colours of tv's own, see scripts/tv-rows)
+    decorated = any(k in load(path).get("source", {}) for k in DECORATION)
+    env = {**os.environ, "TV_ROWS_FORMAT": "plain"} if decorated else None
+    p = subprocess.Popen(["bash", "-c", cmd], stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, env=env,
+                         start_new_session=True)  # fmt: skip
+    os.dup2(p.stdout.fileno(), 0)  # let _rows read the command's output as stdin
+    sys.stdin = open(0, "r", closefd=False)
+    try:
+        cmd_rows(path)
+    finally:
+        # fzf may stop reading early (a newer query, or enter): drop the pipe, don't wait for the source
+        p.stdout.close()
+        os.close(0)
+        try:
+            os.killpg(p.pid, signal.SIGTERM)  # the whole pipeline, not only its bash
+        except ProcessLookupError:
+            pass
+        p.wait()
+
+
+def entry_arg(a):
+    return a.replace(NL, "\n")
+
+
+def wrap_hints(text, width):
+    """Key hints ("enter: open  ^s: stage ...", separated by two spaces) on as many lines as the list is wide, so the
+    footer, which fzf draws inside the list's column, is never cut off. Breaks only between hints."""
+    if not width:
+        return text
+    lines, cur = [], ""
+    for h in re.split(r"\s{2,}", text.strip()):
+        if cur and cells(cur) + 2 + cells(h) > width:
+            lines.append(cur)
+            cur = h
+        else:
+            cur = f"{cur}  {h}" if cur else h
+    return "\n".join(lines + [cur])
+
+
+def cmd_render(path, key, entry):
+    """Prints a template of the channel for an entry ('preview.offset', 'ui.preview_panel.header', ...)."""
+    node = load(path)
+    for k in key.split("."):
+        node = node.get(k, {}) if isinstance(node, dict) else {}
+    if isinstance(node, str):
+        text = render(node, entry_arg(entry))
+        if key.endswith("footer"):
+            text = wrap_hints(text, list_cols())
+        sys.stdout.write(text)
+
+
+def exec_template(path, tpl_path, entry, env=None):
+    node = load(path)
+    for k in tpl_path:
+        node = node[k]
+    cmd = render(node, entry_arg(entry), quote=True)
+    os.execvpe("bash", ["bash", "-c", cmd], {**os.environ, **(env or {})})
+
+
+def cmd_preview(path, entry, query):
+    if not entry:
+        return
+    pv = load(path).get("preview", {})
+    env = {k: str(v) for k, v in pv.get("env", {}).items()}
+    env["TV_PREVIEW_COLS"] = os.environ.get("FZF_PREVIEW_COLUMNS", "")
+    if pv.get("query"):
+        env["TV_PREVIEW_QUERY"] = query
+    sys.stdout.flush()
+    exec_template(path, ["preview", "command"], entry, env)
+
+
+def cmd_act(path, name, entry):
+    if entry:
+        c = load(path)
+        if c.get("actions", {}).get(name, {}).get("mode", "fork") == "execute":  # a fork action manages, it's no use
+            used(path, c, entry_arg(entry))
+        # fzf's stdout is a pipe (the selection is read from it): an action, an editor or a pager, needs the terminal
+        try:
+            os.dup2(os.open("/dev/tty", os.O_WRONLY), 1)
+        except OSError:
+            pass
+        exec_template(path, ["actions", name, "command"], entry)
+
+
+def cmd_fork(path, name, entry, state):
+    """Runs a fork action and prints the header (for `transform-header`; the list is reloaded after it): the usual one,
+    and the action's error under it when the action failed (a branch git won't delete, a worktree with changes)."""
+    c = load(path)
+    cmd = render(c["actions"][name]["command"], entry_arg(entry), quote=True) if entry else ""
+    r = subprocess.run(["bash", "-c", cmd], stdin=subprocess.DEVNULL, capture_output=True, text=True) if cmd else None
+    head = header(c, state)
+    if r is not None and r.returncode != 0:
+        lines = [ln.strip() for ln in (r.stderr or r.stdout).splitlines() if ln.strip()]
+        # the line that says what went wrong, not the hints after it
+        msg = next((ln for ln in lines if re.match(r"(error|fatal):", ln, re.I)), lines[0] if lines else "")
+        msg = f"{name} failed" + (f": {msg}" if msg else f" (exit {r.returncode})")
+        head = f"{head}\n\x1b[31m✗ {msg}\x1b[0m" if head else f"\x1b[31m✗ {msg}\x1b[0m"
+    sys.stdout.write(head)
+
+
+def header(c, state):
+    """The header: the name of the current source (when there are several), then the channel's filter_help."""
+    src = sources(c)
+    parts = [src[source_index(state) % len(src)][0]] if len(src) > 1 else []
+    return "\n".join(parts + [c.get("ui", {}).get("filter_help", "")]).strip()
+
+
+def cmd_next(path, state):
+    c = load(path)
+    with open(state, "w") as f:
+        f.write(str((source_index(state) + 1) % max(len(sources(c)), 1)))
+    sys.stdout.write(header(c, state))
+
+
+# ---- the picker --------------------------------------------------------------------------------------------------
+
+
+def me(*args):
+    # fzf's placeholders ({s2}: field 2 with its spaces and tabs kept; {q}) are quoted by fzf itself
+    return " ".join(a if a in ("{s2}", "{q}") else shlex.quote(a) for a in (sys.executable, ME, *args))
+
+
+def build(path, c, query, extra, state):
+    name = c.get("metadata", {}).get("name", "")
+    s, pv, ui = c.get("source", {}), c.get("preview", {}), c.get("ui", {})
+    panel = ui.get("preview_panel", {})
+    acts, keys = c.get("actions", {}), c.get("keybindings", {})
+    live = bool(s.get("live_command"))
+    reload_q = me("_list", path, "{q}", state)
+    fzf = [
+        os.environ.get("TV_FZF_BIN", "fzf"), "--layout=reverse", "--border=rounded", "--info=inline-right",
+        "--highlight-line", "--cycle",  # up on the first row goes to the last, as in herdr-app's tv mod
+        # fzf's own commands run in bash whatever the login shell is (the channels' commands are sh); $SHELL itself is
+        # left alone for the actions (a `cd DIR && $SHELL`)
+        "--with-shell", "bash -c",
+        "--delimiter", SEP, "--with-nth=1", "--border-label", f" {name} ", "--bind", "ctrl-/:toggle-preview",
+    ]  # fmt: skip
+    if s.get("ansi") or any(k in s for k in DECORATION):
+        fzf.append("--ansi")
+    if any(k in s for k in DECORATION):  # the match text past the edge stays out of view (cmd_rows)
+        fzf += ["--no-hscroll", "--ellipsis="]
+    if live or s.get("filter_order") == "source":  # (no_sort is for tv's own sorting, which is worse than fzf's)
+        fzf.append("--no-sort")
+    elif frecency_on(c):  # the list is most used first (_rows): equal matches keep that order
+        fzf.append("--tiebreak=index")
+    if query:
+        fzf += ["--query", query]
+    binds = []
+    if live:
+        # the query is the command's, not a filter: fzf only lists, and the cursor goes back to the best match
+        fzf.append("--disabled")
+        binds.append(f"change:reload({reload_q})+first")
+    if header(c, state):
+        fzf += ["--header", header(c, state)]
+    if pv.get("command"):
+        size = panel.get("size", 50)
+        win = f"{'down' if ui.get('layout') == 'portrait' else 'right'},{size}%,border-rounded"
+        if pv.get("offset"):
+            win += ",+{3}-/3"
+        fzf += ["--preview", f"{me('_preview', path, '{s2}', '{q}')}", "--preview-window", win]
+        if panel.get("header"):
+            binds.append(f"focus:transform-preview-label({me('_render', path, 'ui.preview_panel.header', '{s2}')})")
+    if panel.get("footer"):
+        if has_template(panel["footer"]):
+            binds.append(f"focus:transform-footer({me('_render', path, 'ui.preview_panel.footer', '{s2}')})")
+        else:
+            fzf += ["--footer", wrap_hints(panel["footer"], list_cols())]
+    for key, target in keys.items():
+        if key == "shortcut" or not target.startswith("actions:"):
+            continue
+        a = acts.get(target[8:])
+        if not a:
+            continue
+        run = me("_act", path, target[8:], "{s2}")
+        if a.get("mode", "fork") == "execute":
+            binds.append(f"{key}:become({run})")
+        else:  # fork: run, then show what it changed (or why it failed)
+            # reload-sync: the old list stays until the new one is complete, so the cursor doesn't jump about while
+            # a slow source (git on a cold cache) streams in
+            fork = me("_fork", path, target[8:], "{s2}", state)
+            binds.append(f"{key}:transform-header({fork})+reload-sync({reload_q})")
+    if len(sources(c)) > 1 and "ctrl-s" not in keys:  # a channel's own ctrl-s wins
+        binds.append(f"ctrl-s:transform-header({me('_next', path, state)})+reload({reload_q})")
+    for b in binds:
+        fzf += ["--bind", b]
+    return fzf + extra
+
+
+def pick_channel():
+    ch = channels()
+    rows = "\n".join(f"{n}\t{summary(c)}" for n, (_, c) in sorted(ch.items()))
+    r = subprocess.run(
+        [os.environ.get("TV_FZF_BIN", "fzf"), "--delimiter", "\t", "--with-nth=1", "--layout=reverse", "--cycle",
+         "--border=rounded",
+         "--border-label", " channels ", "--preview", "echo {2}", "--preview-window", "down,5,wrap"],
+        input=rows, text=True, stdout=subprocess.PIPE,
+    )  # fmt: skip
+    return r.stdout.split("\t")[0] if r.returncode == 0 else None
+
+
+def list_width(c):
+    """Columns of fzf's list, for right-aligned badges: the terminal minus the outer border, the gutter, and the
+    preview's share when it is at the right. 0 (unknown) when there is no terminal. An estimate: a resize or ctrl-/
+    shows after the next reload."""
+    for f in (sys.stderr, sys.stdin, sys.stdout):
+        try:
+            cols = os.get_terminal_size(f.fileno()).columns
+            break
+        except (OSError, ValueError):
+            continue
+    else:
+        return 0
+    ui, inner = c.get("ui", {}), cols - 2
+    if c.get("preview", {}).get("command") and ui.get("layout") != "portrait":
+        inner -= round(inner * ui.get("preview_panel", {}).get("size", 50) / 100)
+    return max(inner - 4, 0)
+
+
+def run(args):
+    extra = []
+    if "--" in args:
+        i = args.index("--")
+        args, extra = args[:i], args[i + 1 :]
+    query, rest = "", []
+    it = iter(args)
+    for a in it:
+        if a in ("-q", "--query"):
+            query = next(it, "")
+        elif a == "--list":
+            for n, (_, c) in sorted(channels().items()):
+                print(f"{n}\t{summary(c)}")
+            return 0
+        elif a in ("-h", "--help"):
+            print(__doc__)
+            return 0
+        else:
+            rest.append(a)
+    name = rest[0] if rest else pick_channel()
+    if not name:
+        return 130
+    if len(rest) > 1:
+        os.chdir(rest[1])
+    path, c = find(name)
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, lambda *_: sys.exit(128))  # run the cleanup below
+    os.environ.setdefault("TV_FZF_WIDTH", str(list_width(c)))
+    fd, state = tempfile.mkstemp(prefix="tv-fzf-", dir=os.environ.get("XDG_RUNTIME_DIR") or None)
+    os.close(fd)
+    try:
+        fzf = build(path, c, query, extra, state)
+    except BaseException:
+        os.remove(state)
+        raise
+    src = me("_list", path, query if c.get("source", {}).get("live_command") else "", state)
+    p = subprocess.Popen(["bash", "-c", src], stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, start_new_session=True)
+    try:
+        r = subprocess.run(fzf, stdin=p.stdout, stdout=subprocess.PIPE, text=True)
+    finally:
+        p.stdout.close()
+        try:
+            os.killpg(p.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            os.remove(state)
+        except OSError:
+            pass
+    if r.returncode != 0 or not r.stdout.strip():
+        return r.returncode
+    sel = r.stdout.rstrip("\n").split(SEP)
+    entry = sel[1].replace(NL, "\n") if len(sel) > 1 else sel[0]
+    used(path, c, entry)
+    out = c.get("source", {}).get("output")
+    print(render(out, entry) if out else ANSI.sub("", entry))
+    return 0
+
+
+def main(argv):
+    sub, a = (argv[0] if argv else ""), argv[1:]
+    if sub == "_rows":
+        cmd_rows(a[0])
+    elif sub == "_list":
+        cmd_list(a[0], a[1], a[2])
+    elif sub == "_preview":
+        cmd_preview(a[0], a[1], a[2])
+    elif sub == "_act":
+        cmd_act(a[0], a[1], a[2])
+    elif sub == "_fork":
+        cmd_fork(a[0], a[1], a[2], a[3])
+    elif sub == "_render":
+        cmd_render(a[0], a[1], a[2])
+    elif sub == "_next":
+        cmd_next(a[0], a[1])
+    else:
+        return run(argv)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except BrokenPipeError:  # fzf closed the list before the end
+        os._exit(0)

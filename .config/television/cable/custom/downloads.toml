@@ -24,7 +24,7 @@ states = [
   { match = "new", color = "green", shape = "hollow" },
   { match = ".", color = "amber" },
 ]
-badges = [{ text = "{split:\\t:2}", color = "{split:\\t:2}" }]
+badges = [{ text = "{split:\\t:2}", color = "{split:\\t:2}", format = "short" }]
 
 [preview]
 command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-actions preview '{split:\\t:0}' ''"

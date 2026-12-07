@@ -10,13 +10,15 @@
 # 0 as in `{split:\t:N}`. A channel reads field N of its entries with `{strip_ansi|split:\n:-1|split:\t:N}`.
 # herdr-app's tv mod runs everything with HERDR_RUN_TARGET=app, colours rows itself and gets just the rows (ended by
 # U+001E too, whose delimiter it reads from the channel); there the template above reads the row as it is.
+# TV_ROWS_FORMAT=plain asks for the same plain rows without the rest of that (scripts/tv-fzf sets it for a channel
+# that decorates its rows itself); unknown or missing values keep the colours.
 # Library: lib/status-ansi.sh. Needs awk (POSIX).
 set -euo pipefail
 cfg=${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}
 source "$cfg/scripts/lib/status-ansi.sh"
 
 (($# == 3 || $# == 4)) || { echo "usage: tv-rows CHANNEL.toml STATUS_FIELD LABEL [DETAIL]" >&2; exit 2; }
-if [[ ${HERDR_RUN_TARGET:-} == app ]]; then
+if [[ ${HERDR_RUN_TARGET:-} == app || ${TV_ROWS_FORMAT:-} == plain ]]; then
   awk '{ printf "%s\036", $0 }'
 else
   status_ansi_entries "$@"

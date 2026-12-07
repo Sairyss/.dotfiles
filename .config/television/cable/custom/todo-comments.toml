@@ -29,7 +29,7 @@ states = [
   { match = "new", color = "green", shape = "hollow" },
   { match = ".", color = "amber" },
 ]
-badges = [{ text = "{strip_ansi|split:\\n:-1|split:\\t:2}", color = "{strip_ansi|split:\\n:-1|split:\\t:2}" }]
+badges = [{ text = "{strip_ansi|split:\\n:-1|split:\\t:2}", color = "{strip_ansi|split:\\n:-1|split:\\t:2}", format = "short" }]
 
 [preview]
 command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/bat-line '{strip_ansi|split:\\n:-1|split:\\t:0}' '{strip_ansi|split:\\n:-1|split:\\t:5}'"

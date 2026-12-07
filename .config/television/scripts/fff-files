@@ -6,7 +6,8 @@
 # colours and lays out rows with it): that is `search`, fff's own ranking of a query (herdr-app's tv mod calls it on
 # every keystroke, see the channel's live_command). `list` is every file for television, which then filters and
 # sorts with its own matcher, and prints only the relative path coloured by git status (the channel's `states`, through
-# lib/status-ansi.sh): tv colours a line only as printed, not through a `display` template. What the channel's keys do
+# lib/status-ansi.sh): tv colours a line only as printed, not through a `display` template. With TV_ROWS_FORMAT=plain
+# or under herdr-app, `list` prints the plain rows instead. What the channel's keys do
 # with a file (an absolute path, or one relative to the project) is scripts/file-actions.
 # Needs python3, awk and libfff_c (see fff-search).
 set -euo pipefail
@@ -17,7 +18,10 @@ root() { git rev-parse --show-toplevel 2>/dev/null || pwd; }
 find_files() { python3 -I "$cfg/scripts/fff-search" "$@"; }
 
 case ${1:-} in
-  list)    find_files --limit 100000 "$(root)" | status_ansi_paths "$cfg/cable/custom/fff-files.toml" ;;
+  list)
+    # a consumer that draws the rows itself (TV_ROWS_FORMAT=plain, see tv-rows) gets the rows of `search`
+    if [[ ${HERDR_RUN_TARGET:-} == app || ${TV_ROWS_FORMAT:-} == plain ]]; then find_files --limit 100000 "$(root)"
+    else find_files --limit 100000 "$(root)" | status_ansi_paths "$cfg/cable/custom/fff-files.toml"; fi ;;
   search)  find_files --limit "${FFF_LIMIT:-200}" "$(root)" "${2:-}" ;;
   *) echo "usage: fff-files list | search <query>" >&2; exit 2 ;;
 esac

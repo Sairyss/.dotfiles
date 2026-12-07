@@ -1,0 +1,55 @@
+[metadata]
+name = "git-reflog"
+description = "Git reflog: where HEAD has been, coloured by what happened (commit, checkout, rebase, reset, ...); print the hash, check it out or copy it"
+requirements = ["git"]
+
+[source]
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/git-rows reflog | ${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/tv-rows ${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/cable/custom/git-reflog.toml 4 '{1}  {2}'"
+# tv draws colours only for a list line as printed, so it gets the label of each row coloured by its status and, after
+# a newline, the row itself (scripts/tv-rows); the templates below read the fields of either kind. The mod and tv-fzf get
+# the plain rows.
+ansi = true
+entry_delimiter = "\u001e"
+output = "{strip_ansi|split:\\n:-1|split:\\t:0}"
+no_sort = true
+frecency = false
+# Used only by herdr-app's tv mod, which has no `display` for these rows: the text its filter matches and highlights
+filter = "{split:\\t:1}  {split:\\t:0}"
+# Used only by herdr-app's tv mod and tv-fzf (see mods/README.md, "row decoration"): a bar and a pill in the colour of what
+# happened, the message bold, the hash dimmed after it
+color = "{strip_ansi|split:\\n:-1|split:\\t:4}"
+title = "{strip_ansi|split:\\n:-1|split:\\t:1}"
+detail = "{strip_ansi|split:\\n:-1|split:\\t:0}"
+states = [
+  { match = "^commit", color = "green" },
+  { match = "^(checkout|switch)", color = "blue" },
+  { match = "^(merge|pull)", color = "cyan" },
+  { match = "^(rebase|cherry)", color = "purple" },
+  { match = "^(reset|revert)", color = "red" },
+  { match = ".", color = "dim" },
+]
+badges = [
+  { text = "{strip_ansi|split:\\n:-1|split:\\t:4}", color = "{strip_ansi|split:\\n:-1|split:\\t:4}" },
+  { text = "{strip_ansi|split:\\n:-1|split:\\t:2}", color = "dim", format = "age" },
+]
+
+[preview]
+command = "git show -p --stat --pretty=fuller --color=always '{strip_ansi|split:\\n:-1|split:\\t:0}' --"
+
+[ui.preview_panel]
+header = "{strip_ansi|split:\\n:-1|split:\\t:3}  {strip_ansi|split:\\n:-1|split:\\t:1}"
+footer = "enter: print hash  ^o: check it out  ^y: copy hash"
+
+[keybindings]
+ctrl-o = "actions:checkout"
+ctrl-y = "actions:copy"
+
+[actions.checkout]
+description = "Check the commit out (a detached HEAD)"
+command = "git checkout '{strip_ansi|split:\\n:-1|split:\\t:0}'"
+mode = "execute"
+
+[actions.copy]
+description = "Copy the commit hash to the clipboard"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/git-rows copy '{strip_ansi|split:\\n:-1|split:\\t:0}'"
+mode = "execute"

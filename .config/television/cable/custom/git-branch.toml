@@ -1,0 +1,68 @@
+[metadata]
+name = "git-branch"
+description = "Git branches, local ones first and then remote ones, newest first, with what they are ahead of or behind; switch to one (the enter key), delete a local one or copy its name"
+requirements = ["git"]
+
+[source]
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/git-rows branches | ${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/tv-rows ${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/cable/custom/git-branch.toml 1 '{0}  {3}'"
+# tv draws colours only for a list line as printed, so it gets the label of each row coloured by its status and, after
+# a newline, the row itself (scripts/tv-rows); the templates below read the fields of either kind. The mod and tv-fzf get
+# the plain rows.
+ansi = true
+entry_delimiter = "\u001e"
+output = "{strip_ansi|split:\\n:-1|split:\\t:0}"
+no_sort = true
+frecency = false
+# Used only by herdr-app's tv mod and tv-fzf: while you type, matches stay newest first (local branches, then remote
+# ones) as in lazygit instead of best match first. Both match the branch name (`filter` below); tv-fzf also the
+# drawn row (subject, pills)
+filter_order = "source"
+# Used only by herdr-app's tv mod, which has no `display` for these rows: the text its filter matches and highlights
+filter = "{split:\\t:0}"
+# Used only by herdr-app's tv mod and tv-fzf (see mods/README.md, "row decoration"): a bar for the branch you are on and for
+# remote ones, the subject dimmed after the name, and pills for what it is ahead or behind and its age
+color = "{strip_ansi|split:\\n:-1|split:\\t:1}"
+title = "{strip_ansi|split:\\n:-1|split:\\t:0}"
+detail = "{strip_ansi|split:\\n:-1|split:\\t:4}"
+states = [
+  { match = "current", color = "green" },
+  { match = "remote", color = "blue", shape = "dots" },
+  { match = "gone", color = "red" },
+  { match = "behind", color = "amber" },
+  { match = "ahead", color = "green" },
+  { match = ".", color = "none" },
+]
+badges = [
+  { text = "{strip_ansi|split:\\n:-1|split:\\t:2}", color = "{strip_ansi|split:\\n:-1|split:\\t:2}", format = "short" },
+  { text = "{strip_ansi|split:\\n:-1|split:\\t:3}", color = "dim", format = "age" },
+]
+
+[ui]
+filter_help = "newest first: foo fuzzy   'foo exact   ^foo start   foo$ end   !foo not   a | b or"
+
+[preview]
+command = "git show -p --stat --pretty=fuller --color=always '{strip_ansi|split:\\n:-1|split:\\t:0}' --"
+
+[ui.preview_panel]
+header = "{strip_ansi|split:\\n:-1|split:\\t:0}"
+footer = "enter: switch to it  ^d: delete (local)  ^y: copy name"
+
+[keybindings]
+enter = "actions:checkout"
+ctrl-d = "actions:delete"
+ctrl-y = "actions:copy"
+
+[actions.checkout]
+description = "Switch to the branch (a remote one gets a local branch that tracks it)"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/git-rows checkout '{strip_ansi|split:\\n:-1|split:\\t:0}' '{strip_ansi|split:\\n:-1|split:\\t:1}'"
+mode = "execute"
+
+[actions.delete]
+description = "Delete the local branch (git branch -d: refuses one that is not merged)"
+command = "git branch -d '{strip_ansi|split:\\n:-1|split:\\t:0}'"
+mode = "fork"
+
+[actions.copy]
+description = "Copy the branch name to the clipboard"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/git-rows copy '{strip_ansi|split:\\n:-1|split:\\t:0}'"
+mode = "execute"

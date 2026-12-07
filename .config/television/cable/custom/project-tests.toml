@@ -6,6 +6,9 @@ requirements = ["fd", "rg", "zoxide", "bat"]
 [source]
 command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/project-tests list"
 display = "{split:\t:4}"
+# Used by herdr-app's tv mod and tv-fzf: the tests you run most come first (known by project and path)
+frecency = true
+frecency_key = "{split:\t:2}\t{split:\t:1}"
 
 [preview]
 command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/project-tests preview '{split:\t:1}' '{split:\t:2}'"

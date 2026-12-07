@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+# Usage: git-rows branches|log|reflog|stash|tags|worktrees|remotes|submodules|repos|deletions [git log args...]
+#        git-rows checkout NAME KIND | copy TEXT
+# The rows of the git channels (cable/custom/git-*.toml), tab-separated, one per line, fields counted from 0 as in
+# `{split:\t:N}`. The channels colour and lay them out with their `color`, `title`, `detail` and `badges` keys (the tv
+# mod's "row decoration", also drawn by tv-fzf); a channel with a status field pipes them through tv-rows for tv itself.
+#   branches     name, kind (current|local|remote), track (ahead 1, behind 2 | gone | empty), date, subject; the
+#                local branches come first, then the remote ones, each newest first
+#   log          hash, subject, author, date, first ref (HEAD -> main, origin/main, tag: v1, or empty); extra
+#                arguments go to git log (a revision, a path)
+#   reflog       hash, message, date, selector (HEAD@{0}), action (commit, checkout, rebase, ...)
+#   stash        ref (stash@{0}), subject, date, branch, message (the subject without "WIP on <branch>:")
+#   tags         name, date, subject, kind (annotated|tag)
+#   worktrees    path, branch (or "(detached)"), state (current|main|locked|prunable|empty), hash
+#   remotes      name, fetch url
+#   submodules   path, state (ok|new|modified|conflict|uninitialized), hash, describe
+#   repos        path, folder name, parent directory (git repositories below $HOME, found with fd)
+#   deletions    path, hash of the commit that deleted it, date, subject (newest first)
+#   checkout NAME KIND   switches to a branch: a remote one gets a local branch that tracks it (KIND from `branches`)
+#   copy TEXT    puts TEXT on the clipboard (lib/clipboard.sh), for the channels' "copy" actions
+# Needs git and awk (POSIX); repos also needs fd.
+set -euo pipefail
+source "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/lib/clipboard.sh"
+
+# git: no pager, no quoting of unusual paths, rows must stay one per line
+g() { git --no-pager -c core.quotePath=false "$@"; }
+
+branches() {
+  # local branches first, then remote ones, each newest first (a separate listing: one sort would mix them)
+  local ref
+  for ref in refs/heads refs/remotes; do
+    g for-each-ref --sort=-committerdate \
+      --format='%(refname)%09%(HEAD)%09%(upstream:track,nobracket)%09%(committerdate:relative)%09%(contents:subject)' "$ref"
+  done | awk -F'\t' -v OFS='\t' '
+      $1 ~ /\/HEAD$/ { next }                        # origin/HEAD, a pointer to another branch
+      { name = $1; kind = "local"
+        if (sub(/^refs\/remotes\//, "", name)) kind = "remote"; else sub(/^refs\/heads\//, "", name)
+        if ($2 == "*") kind = "current"
+        print name, kind, $3, $4, $5 }'
+}
+
+log() {
+  g log --date=relative --pretty=format:'%h%x09%s%x09%an%x09%cr%x09%D' "$@" |
+    awk -F'\t' -v OFS='\t' '{ r = $5; sub(/,.*/, "", r); sub(/^HEAD -> /, "", r); print $1, $2, $3, $4, r }'
+}
+
+reflog() {
+  # the date is when HEAD moved (inside the selector with --date), not the commit's own date; the selector itself
+  # is built back as HEAD@{N}
+  g reflog --date=relative --pretty=format:'%h%x09%gs%x09%gd' |
+    awk -F'\t' -v OFS='\t' '{ a = $2; sub(/[ :].*/, "", a); d = $3; sub(/^[^{]*[{]/, "", d); sub(/[}]$/, "", d)
+      print $1, $2, d, "HEAD@{" NR - 1 "}", a }'
+}
+
+stash() {
+  g stash list --pretty=format:'%gd%x09%s%x09%cr' |
+    awk -F'\t' -v OFS='\t' '{ b = $2; m = $2; if (sub(/^(WIP on|On) /, "", b)) { sub(/:.*/, "", b); sub(/^[^:]*: /, "", m) } else b = ""
+      print $1, $2, $3, b, m }'
+}
+
+tags() {
+  g for-each-ref --sort=-creatordate --format='%(refname:short)%09%(creatordate:relative)%09%(contents:subject)%09%(objecttype)' \
+    refs/tags | awk -F'\t' -v OFS='\t' '{ print $1, $2, $3, ($4 == "tag" ? "annotated" : "tag") }'
+}
+
+worktrees() {
+  local here
+  here=$(git rev-parse --show-toplevel 2>/dev/null || true)
+  g worktree list --porcelain | awk -v here="$here" -v OFS='\t' '
+    function flush() { if (path != "") print path, (branch != "" ? branch : "(detached)"), state, hash; path = branch = state = hash = "" }
+    /^worktree / { flush(); path = substr($0, 10); n++; state = (n == 1 ? "main" : ""); if (path == here) state = "current"; next }
+    /^HEAD /     { hash = substr($2, 1, 7); next }
+    /^branch /   { branch = $2; sub(/^refs\/heads\//, "", branch); next }
+    /^locked/    { state = "locked"; next }
+    /^prunable/  { state = "prunable"; next }
+    END          { flush() }'
+}
+
+remotes() { g remote -v | awk -v OFS='\t' '$3 == "(fetch)" { print $1, $2 }'; }
+
+submodules() {
+  # the first character of `git submodule status`: " " in sync, "-" not initialised, "+" other commit, "U" conflict
+  g submodule status | awk -v OFS='\t' '
+    { c = substr($0, 1, 1); st = (c == "-" ? "uninitialized" : c == "+" ? "modified" : c == "U" ? "conflict" : "ok")
+      h = substr($1, (c == " " ? 1 : 2), 7); d = $3; gsub(/[()]/, "", d)
+      print $2, st, h, d }'
+}
+
+repos() {
+  # not the checkouts tools keep for themselves (plugins, packages, caches, wine prefixes): most of what a home holds,
+  # and the slow part of the walk
+  fd -g .git -HL -t d -d 10 --prune "$HOME" -E Library -E node_modules -E .cache -E .local -E .wine -E .cargo \
+    -E .rustup -E .npm -E .nvm -E .bun -E .vscode -E .var -E go/pkg --exec dirname '{}' 2>/dev/null |
+    awk -F/ -v OFS='\t' -v home="$HOME" '{ p = $0; d = p; sub(/\/[^/]*$/, "", d); if (index(d, home) == 1) d = "~" substr(d, length(home) + 1)
+      print p, $NF, d }'
+}
+
+deletions() {
+  g log --diff-filter=D --name-only --date=relative --pretty=format:'%x01%h%x09%cr%x09%s' |
+    awk -F'\t' -v OFS='\t' '/^\001/ { h = substr($1, 2); d = $2; s = $3; next } NF { print $0, h, d, s }'
+}
+
+checkout() {
+  case $2 in
+    current) echo "already on $1" ;;
+    remote) g switch --track "$1" || g switch "${1#*/}" ;;
+    *) g switch "$1" ;;
+  esac
+}
+
+case ${1:-} in
+  checkout) checkout "${2:?checkout needs a branch}" "${3:-local}" ;;
+  branches|log|reflog|stash|tags|worktrees|remotes|submodules|repos|deletions) kind=$1; shift; "$kind" "$@" ;;
+  copy) copy_text "${2:?copy needs the text}" ;;
+  *) echo "usage: git-rows branches|log|reflog|stash|tags|worktrees|remotes|submodules|repos|deletions | checkout NAME KIND | copy TEXT" >&2; exit 2 ;;
+esac

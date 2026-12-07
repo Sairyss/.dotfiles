@@ -1,0 +1,58 @@
+[metadata]
+name = "git-worktrees"
+description = "Git worktrees with their branch and state (the one you are in, the main one, locked or prunable ones); go to one (the enter key: its herdr workspace), remove one or copy its path"
+requirements = ["git"]
+
+[source]
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/git-rows worktrees | ${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/tv-rows ${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/cable/custom/git-worktrees.toml 2 '{1}  {0}'"
+# tv draws colours only for a list line as printed, so it gets the label of each row coloured by its status and, after
+# a newline, the row itself (scripts/tv-rows); the templates below read the fields of either kind. The mod and tv-fzf get
+# the plain rows.
+ansi = true
+entry_delimiter = "\u001e"
+output = "{strip_ansi|split:\\n:-1|split:\\t:0}"
+# Used only by herdr-app's tv mod, which has no `display` for these rows: the text its filter matches and highlights
+filter = "{split:\\t:1}  {split:\\t:0}"
+# Used only by herdr-app's tv mod and tv-fzf (see mods/README.md, "row decoration"): a bar and a pill in the colour of the
+# worktree's state, the branch bold, the folder dimmed after it, and its commit
+color = "{strip_ansi|split:\\n:-1|split:\\t:2}"
+title = "{strip_ansi|split:\\n:-1|split:\\t:1}"
+detail = "{strip_ansi|split:\\n:-1|split:\\t:0}"
+states = [
+  { match = "current", color = "green" },
+  { match = "main", color = "blue" },
+  { match = "locked", color = "amber" },
+  { match = "prunable", color = "red", shape = "dots" },
+  { match = "^$", color = "none" },
+]
+badges = [
+  { text = "{strip_ansi|split:\\n:-1|split:\\t:2}", color = "{strip_ansi|split:\\n:-1|split:\\t:2}" },
+  { text = "{strip_ansi|split:\\n:-1|split:\\t:3}", color = "dim" },
+]
+
+[preview]
+command = "cd '{strip_ansi|split:\\n:-1|split:\\t:0}' && git log --oneline -10 --color=always && echo && git status --short"
+
+[ui.preview_panel]
+header = "{strip_ansi|split:\\n:-1|split:\\t:1}  {strip_ansi|split:\\n:-1|split:\\t:0}"
+footer = "enter: go there  ^d: remove  ^y: copy path"
+
+[keybindings]
+enter = "actions:cd"
+ctrl-d = "actions:remove"
+ctrl-y = "actions:copy"
+
+[actions.cd]
+description = "Go to the worktree: the herdr workspace open there, else a new one (herdr-run --work-dir; outside herdr, a shell in it)"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-actions open '{strip_ansi|split:\\n:-1|split:\\t:0}'"
+mode = "execute"
+
+[actions.remove]
+description = "Remove the selected worktree (git worktree remove: refuses one with changes)"
+command = "git worktree remove '{strip_ansi|split:\\n:-1|split:\\t:0}'"
+mode = "fork"
+
+[actions.copy]
+description = "Copy the worktree path to the clipboard"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/git-rows copy '{strip_ansi|split:\\n:-1|split:\\t:0}'"
+mode = "execute"

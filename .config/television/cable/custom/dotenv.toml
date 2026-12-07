@@ -9,6 +9,10 @@ requirements = ["rg", "bat", "zoxide"]
 # Nothing found: a single placeholder entry (file ".") explaining why the list is empty
 command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/dotenv-vars"
 display = "{split:\\::2} [{split:\\::0}]"
+# Used by herdr-app's tv mod and tv-fzf: the variables you copy most come first, known by file and name only (the
+# line moves, and the value must not be stored)
+frecency = true
+frecency_key = "{split:\\::0}:{split:\\::2|split:=:0}"
 
 [preview]
 # Show the file with the target line highlighted

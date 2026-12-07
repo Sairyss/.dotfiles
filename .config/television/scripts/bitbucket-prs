@@ -10,7 +10,7 @@
 # read:pullrequest:bitbucket for the list, read:user:bitbucket to find out who you are for `mine`, and
 # read:repository:bitbucket). Each comes from the environment, else from `secret-get NAME` (see lib/atlassian.sh).
 # BITBUCKET_ACCOUNT_UUID (optional) skips the lookup of who you are.
-# Needs curl, jq, and xdg-open or open (open), wl-copy, xclip or pbcopy (copy). Shared code: lib/atlassian.sh, lib/preview.sh.
+# Needs curl, jq, and xdg-open or open (open), wl-copy, xclip, pbcopy or a terminal for OSC 52 (copy: lib/clipboard.sh). Shared code: lib/atlassian.sh, lib/preview.sh.
 set -euo pipefail
 
 source "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/lib/atlassian.sh"

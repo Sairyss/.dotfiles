@@ -12,6 +12,22 @@ are documented in `~/.config/herdr-app/mods/README.md`.
   when two channels have the same name the one in `custom` is used.
 - An action only runs when a key is bound to it: add
   `[keybindings] enter = "actions:<name>"`.
+- `no_sort = true` (with `frecency = false`) is for the `tv` CLI, whose own
+  sorting is worse than ours: use it where the source has an order that
+  matters (newest first). The mod and tv-fzf ignore it and rank the matches
+  with their own matcher. Where the order should win over the match (newest
+  first, like lazygit's branch search), set `[source] filter_order = "source"`
+  as well: they then keep the list's order among the matches. `tv` ignores it.
+- An action that manages the list (delete, remove, drop, fetch, restore) uses
+  `mode = "fork"`: the mod and tv-fzf stay open, reload the list and show the
+  command's error when it fails (git refusing an unmerged branch). Only
+  actions that go somewhere (open, switch, run, copy) or need a terminal (a
+  `read` prompt) use `"execute"`.
+- Frecency in the mod and tv-fzf is off unless a channel sets
+  `[source] frecency = true`: use it for lists you go back to (scripts, tests,
+  config files), not for lists ordered by time. Set `frecency_key` when the row
+  has a part that changes (a status, a line number) or a value that must not
+  be stored (a secret).
 - Pass fields between source, preview and actions with tab-separated entries
   and `{split:\t:N}`. Don't set `output` when an action needs other fields of
   the entry.

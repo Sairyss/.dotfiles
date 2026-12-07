@@ -32,7 +32,7 @@ states = [
   { match = "new", color = "green", shape = "hollow" },
   { match = ".", color = "amber" },
 ]
-badges = [{ text = "{strip_ansi|split:\\t:2}", color = "{strip_ansi|split:\\t:2}" }]
+badges = [{ text = "{strip_ansi|split:\\t:2}", color = "{strip_ansi|split:\\t:2}", format = "short" }]
 
 [preview]
 command = "FILE_ACTIONS_ROOT=\"$PWD\" ${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-actions preview '{strip_ansi|split:\\t:0|split:\u00a0:-1}' '{strip_ansi|split:\\t:2}'"

@@ -10,7 +10,7 @@
 # environment, else from `secret-get NAME` ($SECRET_GET, else PATH, else ~/.config/.zsh/scripts/secret-get); the
 # optional BITBUCKET_PIPELINE_USERS only from the environment, as in the mod.
 # The token goes to curl on stdin (-K -), never on a command line.
-# Needs curl, jq, and xdg-open or open (open), wl-copy, xclip or pbcopy (copy). Shared code: lib/atlassian.sh.
+# Needs curl, jq, and xdg-open or open (open), wl-copy, xclip, pbcopy or a terminal for OSC 52 (copy: lib/clipboard.sh). Shared code: lib/atlassian.sh.
 set -euo pipefail
 
 source "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/lib/atlassian.sh"

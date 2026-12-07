@@ -7,6 +7,10 @@ requirements = ["jq", "zoxide"]
 # Output format: script<TAB>project root<TAB>label (the label of a script found through zoxide is prefixed)
 command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/npm-scripts list"
 display = "{split:\\t:2}"
+# Used by herdr-app's tv mod and tv-fzf: the scripts you run most come first (a script is known by its name and
+# project, not by its label, which depends on where you are)
+frecency = true
+frecency_key = "{split:\\t:0}\t{split:\\t:1}"
 
 [preview]
 command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/npm-scripts preview '{split:\\t:0}' '{split:\\t:1}'"

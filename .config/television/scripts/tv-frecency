@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""Usage: tv-frecency list CHANNEL | bump CHANNEL KEY
+
+The frecency store of the channels that opt in (`[source] frecency = true`), shared by herdr-app's tv mod and tv-fzf;
+tv keeps its own. KEY is what identifies an entry: the channel's `[source] frecency_key` template filled with the
+entry, else the entry itself, ANSI codes removed (the consumer works it out).
+  list  prints a JSON object {KEY: score} of the channel; score = uses, halved for every 14 days since the last use
+  bump  records a use of KEY now; a channel keeps its 200 best entries, a key over 400 characters is not kept
+Store: $TV_FRECENCY_FILE, default ${XDG_STATE_HOME:-~/.local/state}/tv-frecency.json = {channel: {KEY: [uses, last
+use in ms]}}. A write takes a lock and replaces the file, so concurrent bumps don't lose each other's use.
+Needs python3.
+"""
+import fcntl
+import json
+import os
+import sys
+import tempfile
+import time
+
+KEEP, KEY_MAX, HALF_LIFE_MS = 200, 400, 14 * 86400000
+STORE = os.environ.get("TV_FRECENCY_FILE") or os.path.join(
+    os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "tv-frecency.json"
+)
+
+
+def load():
+    try:
+        with open(STORE) as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def score(rec, now):
+    try:
+        uses, last = rec
+        return uses * 0.5 ** ((now - last) / HALF_LIFE_MS)
+    except (TypeError, ValueError):
+        return 0
+
+
+def cmd_list(channel):
+    now = time.time() * 1000
+    table = load().get(channel)
+    out = {k: round(score(v, now), 4) for k, v in table.items()} if isinstance(table, dict) else {}
+    json.dump({k: s for k, s in out.items() if s > 0}, sys.stdout)
+
+
+def cmd_bump(channel, key):
+    if not key or len(key) > KEY_MAX:
+        return
+    os.makedirs(os.path.dirname(STORE), exist_ok=True)
+    with open(STORE + ".lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        data, now = load(), time.time() * 1000
+        table = data.get(channel) if isinstance(data.get(channel), dict) else {}
+        old = table.get(key)
+        table[key] = [(old[0] if isinstance(old, list) and old else 0) + 1, now]
+        if len(table) > KEEP:
+            table = dict(sorted(table.items(), key=lambda kv: -score(kv[1], now))[:KEEP])
+        data[channel] = table
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(STORE), prefix=".tv-frecency-")
+        with os.fdopen(fd, "w") as f:
+            json.dump(data, f)
+        os.replace(tmp, STORE)
+
+
+def main(a):
+    if len(a) == 2 and a[0] == "list":
+        cmd_list(a[1])
+    elif len(a) == 3 and a[0] == "bump":
+        cmd_bump(a[1], a[2])
+    else:
+        sys.exit(__doc__.split("\n", 1)[0])
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

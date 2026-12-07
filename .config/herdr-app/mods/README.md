@@ -214,7 +214,7 @@ A native version of `tv` for the channels in `~/.config/television/cable`
 lists the channels, the ones you used most first, then `custom` ones; a
 channel whose tools (`requirements`) are missing is marked. Enter opens a
 channel:
-type to filter, up/down (or `ctrl-n`/`ctrl-p`) to move (a single step wraps
+type to filter, up/down to move (a single step wraps
 around at the first and last row), `ctrl-d`/`ctrl-u` half a page (a channel that
 binds `ctrl-d` itself keeps its own action), enter or a click to run the enter
 action, `esc` to close.
@@ -237,7 +237,9 @@ which does either.
 
 What it reads from a channel: `source.command` (one command, a list, or
 `{ name, run }` entries; `ctrl-s` or the tabs switch between them),
-`source.display`, `source.output`, `source.no_sort`, `source.entry_delimiter`,
+`source.display`, `source.output`, `source.filter_order`,
+`source.frecency` and `source.frecency_key` (see "Frecency" below),
+`source.entry_delimiter`,
 `preview.command` (ANSI colours are kept; for a channel without `format` it
 gets `TV_PREVIEW_COLS`, the columns the preview pane holds, to wrap text at),
 `preview.format`, `preview.query = true` (the command gets `TV_PREVIEW_QUERY`,
@@ -252,14 +254,36 @@ preview that costs an API call), `preview.offset` (a template giving the
 `ui.filter_help` (the hint line under the filter),
 `ui.preview_panel.size` and `.header`, `[keybindings]` and `[actions.*]` with
 `mode = "execute"` (closes, then runs) or `"fork"` (runs, then reloads the
-list). The footer lists the channel's keys as chips; hover one for the
-action's description. Templates are `{}` and `{split:SEP:N}` (`N`, `-N`,
-`N..M`, with `|trim`, `|upper`, `|lower`, `|strip_ansi`).
+list; a failure shows as a toast with the command's error). The footer lists
+the channel's keys as chips; hover one for the action's description.
+Templates are `{}`, `{split:SEP:N}` (`N`, `-N`, `N..M`, with `|trim`,
+`|upper`, `|lower`, `|strip_ansi`) and `{N}` alone, tv's shorthand for
+`{split: :N}` (`git show '{0}'` runs on the entry's first word).
+A `live_command` only gets `{}`: its `{1}` stays an argument of its script.
 
-The filter speaks fzf's extended search, plus regex, in every channel
+The filter speaks fzf's extended search in every channel
 without a `live_command` (with one, the query goes to that command and the
 filter's words only mark the rows). Words must all match; a capital makes a
 word case sensitive.
+
+The words are matched and ranked by fzf itself: the mod writes the rows of the
+list once to a file in a private folder (`mktemp -d` in `$XDG_RUNTIME_DIR`,
+which is memory only, else `/tmp`; never under `~/.config`), because the
+host's `exec` can't feed a command's stdin. It runs `fzf --filter` on that file
+for every query and draws the matches in fzf's order, after a short pause in
+typing. The folder is removed when the picker closes. If the file can't be
+written, the mod's own matcher filters instead. That needs
+`fzf` on this computer (`$TV_FZF_BIN`, else `PATH`, else `~/.local/bin`,
+`~/.fzf/bin`, `/opt/homebrew/bin` or `/usr/local/bin`). `FZF_DEFAULT_OPTS` is
+cleared for it, so the query language stays the one below. A channel with a
+`live_command`, and a computer without fzf, use the mod's own matcher, a port of
+fzf's scoring:
+the best alignment of the letters wins, more points for the start of a word and
+for runs of letters, a cost for gaps. `filter_order = "source"` in a channel's
+`[source]` keeps the order of the list among the matches instead (a list that
+is newest first, like the git branches, stays newest first while you type).
+`no_sort = true` in a channel is for the `tv` CLI, whose own sorting is worse
+than this: the mod ranks every channel with its filter.
 
 | Word | Matches |
 | --- | --- |
@@ -267,8 +291,7 @@ word case sensitive.
 | `'foo` | the text `foo` (exact) |
 | `'foo'` | `foo` as a whole word |
 | `^foo` / `foo$` / `^foo$` | starts with / ends with / is exactly |
-| `/a.b+/` | a JavaScript regex |
-| `!foo` | does not contain `foo`; also `!^foo`, `!foo$`, `!'foo'`, `!/re/` |
+| `!foo` | does not contain `foo`; also `!^foo`, `!foo$`, `!'foo'` |
 | `a \| b` | `a` or `b` (an OR group; the others are AND) |
 | `a\ b` | a space inside a word |
 
@@ -310,8 +333,11 @@ them a row is its `display` text (or, with no `display`, its `filter`, else the 
   `states = [{ match = "^fail", color = "red" }]`.
 - `title`: the bold part of the row.
 - `title_max`: the widest the title gets in px (default 420, a number, not a
-  template); a longer one is cut with "…".
-- `detail`: the dim part after the title.
+  template); a longer one is cut with "…". Only used until the list is
+  measured: then the title gets all the room the badges leave and is cut only
+  when it does not fit.
+- `detail`: the dim part after the title. It gets the room the title leaves:
+  a long title hides it rather than being cut for it (tv-fzf does the same).
 - `program`: a program's name or key, e.g. the `app` an agent reports. The
   row then starts with that program's icon from the app's program table, as
   the agents list draws it. Only programs of agents the app lists right now
@@ -321,8 +347,19 @@ them a row is its `display` text (or, with no `display`, its `filter`, else the 
   status word run through `states`), an optional `icon` (a name from `ICONS` in
   `mods/tv/main.js`, else literal text) and an optional `max` width in px
   (default 140; longer text is cut with "…"). For example
-  `badges = [{ text = "{split:\t:3}", color = "{split:\t:3}" }]`.
-  Channels never hard-code a pill: they only describe it here.
+  `badges = [{ text = "{split:\t:3}", color = "{split:\t:3}" }]`. An optional
+  `format` (not a template) shortens the text on the pill, the colour still
+  comes from the full word: `"age"` turns git's relative dates into `3d`,
+  `2w`, `4mo`, `1y` (`now` for seconds), `"short"` turns `ahead 2, behind 1`
+  into `↑2 ↓1`, `gone` into `✗` and file status words into lazygit's letters
+  (`M`, `A`, `D`, `R`, `?`, `U`, `!`). Other values: the text as it is.
+  tv-fzf draws pills with the same table.
+  Channels never hard-code a pill: they only describe it here. A badge is a
+  column: every row gives it the same width (the widest text of the first 200
+  rows, at most `max`), so the pills line up, and a row without the badge
+  leaves its place empty. Together the columns take at most half of the row,
+  or what the longest title leaves; when they don't fit, the widest shrinks
+  first and the last ones are dropped.
 
 `title` and `detail` replace `display` on screen only: filtering and
 highlighting still use `display`, and the match positions are moved onto the
@@ -340,12 +377,25 @@ Actions that type text into terminals (such as a channel's "paste the path"
 keys) paste without Enter through `mods/review/paste.py`, so the text waits in
 the prompt for you to finish.
 
-Frecency: what you pick comes first before you type, in the channel list and
-in each channel, and gets a bonus while filtering. Enter and `execute` actions
-count as a use; `fork` actions (close, remove, ...) don't. A use halves in
-weight every two weeks; 200 entries are kept per channel, in the app's shared
-state (`shared.json`, not tracked). `frecency = false` or `no_sort` in a
-channel's `[source]` turns it off for that channel.
+Frecency: in the channel list, what you open comes first before you type and
+gets a bonus while filtering (kept in the app's shared state, `shared.json`,
+not tracked). In a channel, only with `frecency = true` in its `[source]`
+(missing or false: off). Its store is
+`~/.config/television/scripts/tv-frecency`, shared with `tv-fzf`; tv keeps its
+own. The list is ordered most used first, as `tv-fzf` orders it; while
+typing, fzf ranks the matches and equal ones keep that order. The mod ranks
+nothing itself. An entry is known by its row without colours, or by the
+`frecency_key` template when parts of the row change or must not be stored
+(a line number, a value). Enter and `execute` actions count as a use; `fork`
+actions (close, remove, ...) don't. A use halves in weight every two weeks;
+200 entries are kept per channel.
+
+Copying: actions run with `TV_CLIPBOARD=stdout`. A script that copies
+(`copy_text` of `~/.config/television/scripts/lib/clipboard.sh`) then prints
+the standard OSC 52 sequence on stdout instead, and the mod puts its text on
+the app's clipboard, so a copy works when the action ran on another machine
+too. Outside the mod `copy_text` uses wl-copy, xclip or pbcopy, and OSC 52 to
+the terminal over SSH or where there is none (herdr-app's terminals take it).
 
 Other keys: `ctrl-t` back to the channel list, `ctrl-r` reload the source,
 `ctrl-k`/`ctrl-j` (or `ctrl-up`/`ctrl-down`) the previous/next filter from

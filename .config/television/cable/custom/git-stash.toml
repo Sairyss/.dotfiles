@@ -1,0 +1,48 @@
+[metadata]
+name = "git-stash"
+description = "Git stash entries with their branch and age; apply, pop or drop one (the enter key applies)"
+requirements = ["git"]
+
+[source]
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/git-rows stash"
+display = "{split:\\t:0}  {split:\\t:4}  ({split:\\t:2})"
+output = "{split:\\t:0}"
+no_sort = true
+frecency = false
+# Used only by herdr-app's tv mod and tv-fzf (see mods/README.md, "row decoration"): the message bold, the stash name dimmed
+# after it, and pills for the branch it was made on and its age
+title = "{split:\\t:4}"
+detail = "{split:\\t:0}"
+badges = [
+  { text = "{split:\\t:3}", color = "blue" },
+  { text = "{split:\\t:2}", color = "dim", format = "age" },
+]
+
+[preview]
+command = "git stash show -p --color=always '{split:\\t:0}'"
+
+[ui]
+layout = "portrait"
+[ui.preview_panel]
+header = "{split:\\t:0}  {split:\\t:4}"
+footer = "enter: apply  ^p: pop (apply and remove)  ^d: drop"
+
+[keybindings]
+enter = "actions:apply"
+ctrl-p = "actions:pop"
+ctrl-d = "actions:drop"
+
+[actions.apply]
+description = "Apply the selected stash"
+command = "git stash apply '{split:\\t:0}'"
+mode = "execute"
+
+[actions.pop]
+description = "Pop the selected stash (apply and remove)"
+command = "git stash pop '{split:\\t:0}'"
+mode = "fork"
+
+[actions.drop]
+description = "Drop the selected stash"
+command = "git stash drop '{split:\\t:0}'"
+mode = "fork"

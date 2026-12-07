@@ -14,7 +14,8 @@
 # --ansi CHANNEL.toml prints for tv itself instead (not with --hits): one line per file, the relative path coloured by its
 # status with the channel's `[source] states` (lib/status-ansi.sh; tv draws colours only for a line as printed, so
 # a channel then has no `display`, and sets `ansi = true`). herdr-app's tv mod runs everything with
-# HERDR_RUN_TARGET=app and gets the rows above as before. A channel reads the path of either kind of line with
+# HERDR_RUN_TARGET=app and gets the rows above as before, as does TV_ROWS_FORMAT=plain (scripts/tv-fzf sets it).
+# A channel reads the path of either kind of line with
 # `{strip_ansi|split:\t:0|split:\u00a0:-1}` and runs scripts/file-actions with FILE_ACTIONS_ROOT=DIR when DIR is not
 # the git root (see there). Needs git and awk (POSIX).
 set -euo pipefail
@@ -108,7 +109,7 @@ rows() {
   }' <(changes) -
 }
 
-if [[ -n $ansi && $hits -eq 0 && ${HERDR_RUN_TARGET:-} != app ]]; then
+if [[ -n $ansi && $hits -eq 0 && ${HERDR_RUN_TARGET:-} != app && ${TV_ROWS_FORMAT:-} != plain ]]; then
   source "$cfg/scripts/lib/status-ansi.sh"
   rows | status_ansi_paths "$ansi"
 else

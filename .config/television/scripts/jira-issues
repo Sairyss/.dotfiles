@@ -9,7 +9,7 @@
 # Settings: JIRA_URL (site, e.g. https://example.atlassian.net), ATLASSIAN_EMAIL (the same account email as for Bitbucket) and JIRA_TOKEN
 # (an Atlassian API token), each from the environment, else from `secret-get NAME` (see lib/atlassian.sh). The
 # token is sent to JIRA_URL only (over https).
-# Needs curl, jq, and xdg-open or open (open), wl-copy, xclip or pbcopy (copy). Shared code: lib/atlassian.sh, lib/preview.sh.
+# Needs curl, jq, and xdg-open or open (open), wl-copy, xclip, pbcopy or a terminal for OSC 52 (copy: lib/clipboard.sh). Shared code: lib/atlassian.sh, lib/preview.sh.
 set -euo pipefail
 
 source "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/lib/atlassian.sh"

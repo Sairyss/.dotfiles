@@ -119,7 +119,7 @@
       "c": "prefix.tv:zsh-history",
       "e": "prefix.tv:dotenv",
       "a": "prefix.tv:herdr-agents",
-      "r": "prefix.tv:herdr-agent-history",
+      "r": "prefix.tv:claude-sessions",
       "p": "prefix.tv:bitbucket-prs",
       "j": "prefix.tv:jira-issues",
       "b": "prefix.tv:bitbucket-pipelines"
@@ -134,7 +134,21 @@
       "c": "prefix.tv:dotfiles",
       "y": "prefix.yazi"
     },
-    "g": "prefix.lazygit",
+    "g": {
+      "_name": "Git",
+      "g": "prefix.lazygit",
+      "b": "prefix.tv:git-branch",
+      "l": "prefix.tv:git-log",
+      "d": "prefix.tv:git-diff",
+      "s": "prefix.tv:git-stash",
+      "r": "prefix.tv:git-reflog",
+      "t": "prefix.tv:git-tags",
+      "w": "prefix.tv:git-worktrees",
+      "o": "prefix.tv:git-remotes",
+      "u": "prefix.tv:git-submodules",
+      "p": "prefix.tv:git-repos",
+      "x": "prefix.tv:git-deletions"
+    },
     "shift-m": {
       "_name": "Mark space",
       "r": "prefix.space-mark-r",

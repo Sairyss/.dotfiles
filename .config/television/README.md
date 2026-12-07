@@ -29,8 +29,10 @@ mixes with them.
   zoxide directories".
 - `scripts/lib/align-rows.sh`: `align_rows`, aligns the columns of a `list`
   output (name padded, then a value) and adds a display field.
-- `scripts/lib/clipboard.sh`: `copy_text`, the clipboard with wl-copy, xclip
-  or pbcopy.
+- `scripts/lib/clipboard.sh`: `copy_text`, the clipboard of the computer you
+  sit at: OSC 52 on stdout for a consumer that sets `TV_CLIPBOARD=stdout`
+  (herdr-app's tv mod), OSC 52 to the terminal over SSH, else wl-copy, xclip
+  or pbcopy, else OSC 52 to the terminal (a machine without a desktop).
 - `scripts/lib/preview.sh`: `render_markdown` and helpers, for previews that
   are Markdown (`[preview] format = "markdown"`).
 - `scripts/lib/atlassian.sh`: settings, API calls and helpers of the Bitbucket
@@ -48,6 +50,33 @@ mixes with them.
 - `scripts/text-search` and `scripts/lib/text-query.sh`: the ripgrep search of
   the grep channel and its query language (pattern, `ext:`, `path:`,
   `type:`, `-w`/`-F`/`-i`/`-s`).
+- `scripts/tv-fzf`: runs a channel in fzf instead of tv (`tv-fzf CHANNEL`,
+  `tv-fzf` alone picks one, `--list` lists them). Same source, preview, keys
+  and actions; a channel with a `live_command` is searched live (fzf's filter
+  is off, the command runs on every keystroke), which tv's matcher can't do.
+  A channel that sets `color`, `states`, `title`, `detail` or `badges` (the
+  mod's "row decoration") gets the same rows: bar, bold title, dim detail and
+  pills at the right edge, in columns (the width is worked out at start: a
+  resize shows after the next reload). A channel with `frecency = true` lists
+  what you used most first, and equal matches keep that order. Not supported:
+  tv's themes, remote machines, program icons. The header of the script lists
+  the keys and variables it reads.
+- `TV_ROWS_FORMAT=plain`: asks `tv-rows`, `file-rows` and `fff-files list`
+  for plain rows (no colours of tv's own) without the rest of what
+  `HERDR_RUN_TARGET=app` does. A consumer that draws the rows itself sets it
+  (`tv-fzf` does for a channel that decorates its rows); other values keep the
+  colours.
+- `scripts/git-rows`: the rows of the git channels (branches, log, reflog,
+  stash, tags, worktrees, remotes, submodules, repositories, deleted files),
+  tab-separated, with the fields each documents at the top. The channels lay
+  them out with `color`, `title`, `detail` and `badges`; a branch switch and
+  a clipboard copy are subcommands too.
+- `scripts/tv-frecency`: the frecency store of the channels with
+  `[source] frecency = true` (`list CHANNEL`, `bump CHANNEL KEY`), shared by
+  herdr-app's tv mod and `tv-fzf`; tv keeps its own. `frecency_key` (a
+  template) says what identifies an entry when the row has parts that change
+  or must not be stored; without it, the row. The store is
+  `${XDG_STATE_HOME:-~/.local/state}/tv-frecency.json` (`$TV_FRECENCY_FILE`).
 - `scripts/dir-preview`: the preview of a directory (top-level directories as a
   tree, like yazi's). Channels pass the depth as a second argument.
 

@@ -1,0 +1,27 @@
+[metadata]
+name = "git-repos"
+description = "Git repositories below your home folder (found with fd); print the path or copy it"
+requirements = ["fd", "git"]
+
+[source]
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/git-rows repos"
+display = "{split:\\t:1}  {split:\\t:2}"
+output = "{split:\\t:0}"
+# Used only by herdr-app's tv mod and tv-fzf (see mods/README.md, "row decoration")
+title = "{split:\\t:1}"
+detail = "{split:\\t:2}"
+
+[preview]
+command = "cd '{split:\\t:0}' && git log -n 200 --pretty=medium --all --graph --color"
+
+[ui.preview_panel]
+header = "{split:\\t:0}"
+footer = "enter: print path  ^y: copy path"
+
+[keybindings]
+ctrl-y = "actions:copy"
+
+[actions.copy]
+description = "Copy the repository path to the clipboard"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/git-rows copy '{split:\\t:0}'"
+mode = "execute"

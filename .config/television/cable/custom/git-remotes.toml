@@ -1,0 +1,41 @@
+[metadata]
+name = "git-remotes"
+description = "Git remotes with their URL; fetch from one or remove it"
+requirements = ["git"]
+
+[source]
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/git-rows remotes"
+display = "{split:\\t:0}  {split:\\t:1}"
+output = "{split:\\t:0}"
+# Used only by herdr-app's tv mod and tv-fzf (see mods/README.md, "row decoration")
+title = "{split:\\t:0}"
+detail = "{split:\\t:1}"
+
+[preview]
+command = "git remote show '{split:\\t:0}'"
+# asks the remote: no preview of the next row ahead of time
+prefetch = false
+
+[ui.preview_panel]
+header = "{split:\\t:0}"
+footer = "^f: fetch  ^d: remove  ^y: copy name"
+
+[keybindings]
+ctrl-f = "actions:fetch"
+ctrl-d = "actions:remove"
+ctrl-y = "actions:copy"
+
+[actions.fetch]
+description = "Fetch from the selected remote"
+command = "git fetch '{split:\\t:0}'"
+mode = "fork"
+
+[actions.remove]
+description = "Remove the selected remote"
+command = "git remote remove '{split:\\t:0}'"
+mode = "fork"
+
+[actions.copy]
+description = "Copy the remote name to the clipboard"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/git-rows copy '{split:\\t:0}'"
+mode = "execute"

@@ -1,0 +1,45 @@
+[metadata]
+name = "git-log"
+description = "Git history of the current branch, newest first, with the branches and tags at each commit; print the hash, check it out or copy it"
+requirements = ["git"]
+
+[source]
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/git-rows log"
+display = "{split:\\t:0}  {split:\\t:1}  ({split:\\t:2}, {split:\\t:3})"
+output = "{split:\\t:0}"
+no_sort = true
+frecency = false
+# Used only by herdr-app's tv mod and tv-fzf (see mods/README.md, "row decoration"): the subject bold, the hash and author
+# dimmed after it, and pills for the branch or tag at that commit and its age
+title = "{split:\\t:1}"
+detail = "{split:\\t:0}  {split:\\t:2}"
+states = [
+  { match = "^tag:", color = "amber" },
+  { match = "/", color = "dim" },
+  { match = ".", color = "blue" },
+]
+badges = [
+  { text = "{split:\\t:4}", color = "{split:\\t:4}" },
+  { text = "{split:\\t:3}", color = "dim", format = "age" },
+]
+
+[preview]
+command = "git show -p --stat --pretty=fuller --color=always '{split:\\t:0}' --"
+
+[ui.preview_panel]
+header = "{split:\\t:0}  {split:\\t:1}"
+footer = "enter: print hash  ^o: check it out  ^y: copy hash"
+
+[keybindings]
+ctrl-o = "actions:checkout"
+ctrl-y = "actions:copy"
+
+[actions.checkout]
+description = "Check the commit out (a detached HEAD)"
+command = "git checkout '{split:\\t:0}'"
+mode = "execute"
+
+[actions.copy]
+description = "Copy the commit hash to the clipboard"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/git-rows copy '{split:\\t:0}'"
+mode = "execute"

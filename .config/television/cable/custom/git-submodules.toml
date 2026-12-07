@@ -1,0 +1,57 @@
+[metadata]
+name = "git-submodules"
+description = "Git submodules, coloured by whether they are in sync, on another commit, not initialised or in conflict; update or sync one"
+requirements = ["git"]
+
+[source]
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/git-rows submodules | ${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/tv-rows ${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/cable/custom/git-submodules.toml 1 '{0}  {3}'"
+# tv draws colours only for a list line as printed, so it gets the label of each row coloured by its status and, after
+# a newline, the row itself (scripts/tv-rows); the templates below read the fields of either kind. The mod and tv-fzf get
+# the plain rows.
+ansi = true
+entry_delimiter = "\u001e"
+output = "{strip_ansi|split:\\n:-1|split:\\t:0}"
+# Used only by herdr-app's tv mod, which has no `display` for these rows: the text its filter matches and highlights
+filter = "{split:\\t:0}  {split:\\t:3}"
+# Used only by herdr-app's tv mod and tv-fzf (see mods/README.md, "row decoration"): a bar and a pill in the colour of the
+# submodule's state, the folder bold, what it is at dimmed after it
+color = "{strip_ansi|split:\\n:-1|split:\\t:1}"
+title = "{strip_ansi|split:\\n:-1|split:\\t:0}"
+detail = "{strip_ansi|split:\\n:-1|split:\\t:3}"
+states = [
+  { match = "^ok", color = "none" },
+  { match = "modified", color = "amber" },
+  { match = "uninitialized", color = "dim", shape = "dots" },
+  { match = "conflict", color = "red" },
+]
+badges = [
+  { text = "{strip_ansi|split:\\n:-1|split:\\t:1}", color = "{strip_ansi|split:\\n:-1|split:\\t:1}" },
+  { text = "{strip_ansi|split:\\n:-1|split:\\t:2}", color = "dim" },
+]
+
+[preview]
+command = "git -C '{strip_ansi|split:\\n:-1|split:\\t:0}' log --oneline -10 --color=always"
+
+[ui.preview_panel]
+header = "{strip_ansi|split:\\n:-1|split:\\t:0}"
+footer = "^u: update (init, recursive)  ^s: sync the URL  ^y: copy path"
+
+[keybindings]
+ctrl-u = "actions:update"
+ctrl-s = "actions:sync"
+ctrl-y = "actions:copy"
+
+[actions.update]
+description = "Update the selected submodule (initialising it, recursively)"
+command = "git submodule update --init --recursive -- '{strip_ansi|split:\\n:-1|split:\\t:0}'"
+mode = "fork"
+
+[actions.sync]
+description = "Sync the selected submodule URL"
+command = "git submodule sync -- '{strip_ansi|split:\\n:-1|split:\\t:0}'"
+mode = "fork"
+
+[actions.copy]
+description = "Copy the submodule path to the clipboard"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/git-rows copy '{strip_ansi|split:\\n:-1|split:\\t:0}'"
+mode = "execute"

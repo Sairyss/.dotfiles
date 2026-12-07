@@ -1,0 +1,40 @@
+[metadata]
+name = "git-deletions"
+description = "Files that were deleted from this repository, newest first, with the commit that deleted them; the enter key gives the deleting commit's hash (tv prints it, herdr-app's tv mod copies it), ctrl-r restores the file"
+requirements = ["git", "bat"]
+
+[source]
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/git-rows deletions"
+display = "{split:\\t:0}  {split:\\t:3}  ({split:\\t:2})"
+output = "{split:\\t:1}"
+no_sort = true
+frecency = false
+# Used only by herdr-app's tv mod and tv-fzf (see mods/README.md, "row decoration"): the path bold, the commit message dimmed
+# after it, and pills for the deleting commit and its age
+title = "{split:\\t:0}"
+detail = "{split:\\t:3}"
+badges = [
+  { text = "{split:\\t:1}", color = "dim" },
+  { text = "{split:\\t:2}", color = "dim", format = "age" },
+]
+
+[preview]
+command = "git show --summary --color=always '{split:\\t:1}' --; echo; git show '{split:\\t:1}^:{split:\\t:0}' | bat -n --color always --file-name '{split:\\t:0}'"
+
+[ui.preview_panel]
+header = "{split:\\t:0}"
+footer = "enter: the deleting commit's hash  ^r: restore the file  ^y: copy path"
+
+[keybindings]
+ctrl-r = "actions:restore_file"
+ctrl-y = "actions:copy"
+
+[actions.restore_file]
+description = "Restore the file as it was before that commit (git checkout)"
+command = "git checkout '{split:\\t:1}^' -- ':/{split:\\t:0}'"
+mode = "fork"
+
+[actions.copy]
+description = "Copy the file path to the clipboard"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/git-rows copy '{split:\\t:0}'"
+mode = "execute"

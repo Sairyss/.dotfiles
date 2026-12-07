@@ -6,7 +6,7 @@
 # Prints a single placeholder entry (file ".") when there is nothing, so the channel explains the empty list.
 # copy puts the value of the variable on that line of the file on the clipboard, read from the file (safe for any
 # quoting) with one pair of surrounding quotes removed; the placeholder (no file) copies nothing.
-# Needs rg (list), wl-copy, xclip or pbcopy (copy).
+# Needs rg (list), wl-copy, xclip, pbcopy or a terminal for OSC 52 (copy: lib/clipboard.sh).
 set -euo pipefail
 source "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/lib/scope-dirs.sh"
 source "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/lib/clipboard.sh"

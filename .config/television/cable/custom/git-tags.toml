@@ -1,0 +1,50 @@
+[metadata]
+name = "git-tags"
+description = "Git tags, newest first; check one out (the enter key), delete it or copy its name"
+requirements = ["git"]
+
+[source]
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/git-rows tags"
+display = "{split:\\t:0}  {split:\\t:2}  ({split:\\t:1})"
+output = "{split:\\t:0}"
+no_sort = true
+frecency = false
+# Used only by herdr-app's tv mod and tv-fzf (see mods/README.md, "row decoration"): the tag bold, its message dimmed after it,
+# and pills for annotated or lightweight and its age
+title = "{split:\\t:0}"
+detail = "{split:\\t:2}"
+states = [
+  { match = "annotated", color = "purple" },
+  { match = ".", color = "dim" },
+]
+badges = [
+  { text = "{split:\\t:3}", color = "{split:\\t:3}" },
+  { text = "{split:\\t:1}", color = "dim", format = "age" },
+]
+
+[preview]
+command = "git show --color=always '{split:\\t:0}' --"
+
+[ui.preview_panel]
+header = "{split:\\t:0}"
+footer = "enter: check it out  ^d: delete the tag  ^y: copy name"
+
+[keybindings]
+enter = "actions:checkout"
+ctrl-d = "actions:delete"
+ctrl-y = "actions:copy"
+
+[actions.checkout]
+description = "Check the tag out (a detached HEAD)"
+command = "git checkout '{split:\\t:0}'"
+mode = "execute"
+
+[actions.delete]
+description = "Delete the tag (locally)"
+command = "git tag -d '{split:\\t:0}'"
+mode = "fork"
+
+[actions.copy]
+description = "Copy the tag name to the clipboard"
+command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/git-rows copy '{split:\\t:0}'"
+mode = "execute"

@@ -20,7 +20,8 @@
 //          match  a case-insensitive regex; color  a palette name (red, green, amber, blue, purple, cyan, dim, or none);
 //          shape  solid (default), dots, hollow or under (a low line). No rule found, or an empty word: no bar.
 //          The mod knows no status words itself: every channel brings its own rules.
-//   title_max  optional (a number, px): the widest the title gets (default 420); longer is cut with "…"
+//   title_max  optional (a number, px): the widest the title gets (default 420); longer is cut with "…". Once the list is
+//          measured the title gets all the room the badges leave instead, and is cut only when it does not fit
 //   title  the bold part of the row, and detail: the dim part after it. They replace `display` on screen only:
 //          filtering and highlighting still use `display`, whose characters are mapped onto the two parts. With no `display`
 //   filter the text the filter matches and highlights, when there is no `display` (tv ignores it): else title and detail
@@ -29,10 +30,13 @@
 //          right now have one: unknown or not running: no icon, no gap.
 //   badges a list of small pills at the right edge, in this order. Each is a table whose values are templates:
 //            badges = [ { text = "{split:\t:3}", color = "{split:\t:3}", icon = "clock" } ]
-//          text   what it says (empty: the pill is left out)
+//          text   what it says (empty: the row has no pill, its column stays empty so the others line up)
 //          color  a palette name or a status word (run through `states`)
 //          icon   optional: the name of an icon (see ICONS), else literal text shown before it
 //          max    optional: widest the pill gets, in px (default BADGE_MAX); a longer text is cut with "…"
+//          format optional, not a template: how the text is shortened on the pill (BADGE_FORMATS; tv-fzf has the same
+//                 table): "age" ("3 days ago" -> 3d, "1 year, 4 months ago" -> 1y), "short" (ahead 2, behind 1 -> ↑2 ↓1,
+//                 git's file status words -> lazygit's letters). The colour still comes from the full word
 //
 // Machines: with a terminal of another machine focused, a channel's commands run on that machine (hc exec --on),
 // unless its `[metadata] machine` says "host": then they run on this computer, with HERDR_APP_RUN_FROM still
@@ -61,7 +65,7 @@
 // multi-select, tv's remote-control/mode keys, `become`, actions that need a tty of their own.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, TextView } from "gpui-base";
-import { exec, hc, appHome, agents, focused, theme, settings, props, closeOverlay, openOverlay, run as runCommand, notify, shared, setShared, checking } from "herdr";
+import { exec, hc, appHome, writeTextFile, agents, focused, theme, settings, props, closeOverlay, openOverlay, run as runCommand, notify, shared, setShared, checking } from "herdr";
 import { alpha } from "./shared-ui.js";
 import { tone, popupTheme, focusBg, focusBorder } from "./shared-theme.js";
 import { LineEditor, NONE, CHANGED } from "./shared-input.js";
@@ -70,8 +74,10 @@ import { fieldLine } from "./shared-textbox.js";
 // ---- Pure helpers (no host calls): template expansion, fuzzy matching, ANSI parsing ----
 
 // ---------------------------------------------------------------------------------------------------------------
-// Templates: {} (the entry), {split:SEP:IDX} (IDX: N, -N, N..M, N.., ..M) and the operations after a `|`
-// ({split:\t:1|trim}, {strip_ansi|split:\\::1}). Anything else in braces (shell's ${VAR:-x}, awk programs, ...) is left alone.
+// Templates: {} (the entry), {split:SEP:IDX} (IDX: N, -N, N..M, N.., ..M), {IDX} alone (tv's shorthand for
+// {split: :IDX}: the entry's words, as `man '{0}'` or `git show '{0}'` of tv's own channels use it) and the operations
+// after a `|` ({split:\t:1|trim}, {strip_ansi|split:\\::1}). The shorthand is for the templates of an entry, not for a
+// live_command, whose `{1}` may be an argument of its own script. Anything else in braces (shell's ${VAR:-x}, awk programs, ...) is left alone.
 // ---------------------------------------------------------------------------------------------------------------
 const ANSI_RE = /\x1b\[[0-9;:?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
 const stripAnsi = (s) => (s.includes("\x1b") ? s.replace(ANSI_RE, "") : s);
@@ -103,8 +109,9 @@ function pick(parts, m, sep) {
 // A template read once (a channel's templates are expanded for every row, 20k of them): its literal pieces and,
 // for each {...}, the chain of stages; a piece that is not a template (`${VAR}`, an unknown stage) stays text.
 const tplCache = new Map();
-function compileTemplate(tpl) {
-  let parts = tplCache.get(tpl);
+function compileTemplate(tpl, fields = true) {
+  const key = fields ? tpl : `\0${tpl}`;
+  let parts = tplCache.get(key);
   if (parts) return parts;
   parts = [];
   let last = 0;
@@ -117,7 +124,9 @@ function compileTemplate(tpl) {
     const stages = [];
     let bad = false;
     for (const stage of head === "" ? more : [head, ...more]) {
-      if (stage.startsWith("split:")) {
+      if (fields && stage === head && stage !== "" && IDX_RE.test(stage)) {
+        stages.push({ sep: " ", idx: IDX_RE.exec(stage) });
+      } else if (stage.startsWith("split:")) {
         const rest = stage.slice(6), cut = rest.lastIndexOf(":");
         if (cut < 0) { bad = true; break; }
         stages.push({ sep: unescapeSep(rest.slice(0, cut)), idx: IDX_RE.exec(rest.slice(cut + 1)) });
@@ -127,7 +136,7 @@ function compileTemplate(tpl) {
     parts.push(bad ? m[0] : stages);
   }
   parts.push(tpl.slice(last));
-  tplCache.set(tpl, parts);
+  tplCache.set(key, parts);
   return parts;
 }
 
@@ -137,9 +146,9 @@ const shq = (s) => `'${s.replace(/'/g, `'\\''`)}'`;
 /** Expands the templates of `tpl` for `entry`. Single quotes in the value are escaped for a '...' context, which is
  *  how every channel quotes its fields. `memo` (a Map the caller keeps for one entry) shares the split of the entry
  *  between its templates: a row's title, detail and colour all cut the same line at the same tab. */
-function expand(tpl, entry, { quote = true, memo = null } = {}) {
+function expand(tpl, entry, { quote = true, memo = null, fields = true } = {}) {
   let out = "";
-  for (const p of compileTemplate(tpl)) {
+  for (const p of compileTemplate(tpl, fields)) {
     if (typeof p === "string") { out += p; continue; }
     let value = entry, first = true;
     for (const st of p) {
@@ -160,28 +169,20 @@ function expand(tpl, entry, { quote = true, memo = null } = {}) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// The filter language, fzf's extended search plus a regex term. Terms are separated by spaces and must all match
+// The filter language, fzf's extended search. Terms are separated by spaces and must all match
 // (AND); `a | b` makes a group of which one must match (OR). Smart case: a capital makes a term case sensitive.
 //   foo        fuzzy: the letters in order, not next to each other      'foo     exact substring
 //   ^foo       starts with     foo$       ends with     ^foo$  the whole text      'foo'  a whole word
-//   /a.b+/     a regular expression (JavaScript; case from the same smart case rule)
-//   !foo       does not contain foo; the same for the other forms: !^foo  !foo$  !'foo'  !/re/
+//   !foo       does not contain foo; the same for the other forms: !^foo  !foo$  !'foo'
 //   a\ b       a space inside a term
 // matchQuery returns the score and the matched character positions (for highlighting), or null.
 // ---------------------------------------------------------------------------------------------------------------
-const FILTER_HELP = "foo fuzzy   'foo exact   ^foo start   foo$ end   !foo not   a | b or   /regex/";
+const FILTER_HELP = "foo fuzzy   'foo exact   ^foo start   foo$ end   !foo not   a | b or";
 
 function parseTerm(raw) {
   let neg = false, kind = "fuzzy";
   if (raw.length > 1 && raw[0] === "!") (neg = true), (raw = raw.slice(1));
-  let re = null;
-  if (raw.length > 2 && raw[0] === "/" && raw.endsWith("/")) {
-    kind = "regex";
-    raw = raw.slice(1, -1);
-    // smart case from the letters typed, not escapes (\W, \S, \D, \B, \uXXXX are not upper case)
-    const letters = raw.replace(/\\(u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|c[A-Za-z]|.)/g, "");
-    try { re = new RegExp(raw, letters !== letters.toLowerCase() ? "g" : "gi"); } catch { return null; } // half typed: ignored
-  } else if (raw.length > 2 && raw[0] === "'" && raw.endsWith("'")) (kind = "word"), (raw = raw.slice(1, -1));
+  if (raw.length > 2 && raw[0] === "'" && raw.endsWith("'")) (kind = "word"), (raw = raw.slice(1, -1));
   else if (raw.length > 1 && raw[0] === "'") (kind = "exact"), (raw = raw.slice(1));
   else {
     const pre = raw.length > 1 && raw[0] === "^", suf = raw.length > 1 && raw.endsWith("$");
@@ -191,7 +192,7 @@ function parseTerm(raw) {
     else if (neg) kind = "exact"; // `!foo` has always been a plain substring
   }
   if (!raw) return null;
-  return { kind, neg, s: raw, cs: raw !== raw.toLowerCase(), re };
+  return { kind, neg, s: raw, cs: raw !== raw.toLowerCase() };
 }
 
 /** The query as AND-ed groups of OR-ed terms: [[term, term], [term]]. */
@@ -210,28 +211,120 @@ function parseQuery(q) {
   return groups;
 }
 
-const SEP = new Set(["/", "_", "-", ".", " ", ":", "\\", "[", "(", "\t"]);
+// fzf's fuzzy matching (its FuzzyMatchV2): the alignment of the term in the text with the best score, not the first
+// one found. A matched character scores 16, more at the start of a word (after a space, a "/", "-", "_" ...) and at a
+// camelCase hump, and for a run of consecutive characters; a gap costs 3 and 1 more for every character it skips.
+// So `mcp` ranks "mcp-sql" above "fix [MCP] limit" above letters spread over a long line. This is the mod's own
+// matcher, for when fzf itself cannot filter (see "fzf as the filter"): it keeps every match, like fzf, and ranks.
+const FZ = { match: 16, gapStart: -3, gapExt: -1, boundary: 8, nonWord: 8, camel: 7, consecutive: 4, firstMult: 2, white: 10, delim: 9 };
+// character classes: 0 other, 1 white, 2 delimiter, 3 lower, 4 upper, 5 number (ASCII from a table, by char code)
+const ASCII_CLASS = new Uint8Array(128);
+for (let c = 0; c < 128; c++) {
+  const ch = String.fromCharCode(c);
+  ASCII_CLASS[c] = ch >= "a" && ch <= "z" ? 3 : ch >= "A" && ch <= "Z" ? 4 : ch >= "0" && ch <= "9" ? 5
+    : ch === " " || ch === "\t" || ch === "\n" ? 1 : "/,:;|".includes(ch) ? 2 : 0;
+}
+function charClass(text, i) {
+  if (i < 0) return 1; // the start of the text counts as white space before it
+  const k = text.charCodeAt(i);
+  if (k < 128) return ASCII_CLASS[k];
+  const c = text[i];
+  if (c.toLowerCase() !== c.toUpperCase()) return c === c.toLowerCase() ? 3 : 4;
+  return 0;
+}
+function bonusFor(prev, cls) {
+  if (cls >= 3) {
+    if (prev === 1) return FZ.white;
+    if (prev === 2) return FZ.delim;
+    if (prev === 0) return FZ.boundary;
+  }
+  if ((prev === 3 && cls === 4) || (prev !== 5 && cls === 5)) return FZ.camel;
+  if (cls === 0 || cls === 2) return FZ.nonWord;
+  if (cls === 1) return FZ.white;
+  return 0;
+}
+
+// Scratch buffers of fuzzy(), grown as needed and reused: it runs for every row on every keystroke, and allocating its
+// tables per call cost more than filling them.
+const NEG = -1e9;
+let fzCap = 0, fzFromCap = 0, fzBest, fzPrev, fzCb, fzPrevCb, fzBonus, fzFrom;
+function fzBuffers(W, m) {
+  if (W > fzCap) {
+    fzCap = Math.max(W, fzCap * 2, 256);
+    [fzBest, fzPrev, fzCb, fzPrevCb, fzBonus] = Array.from({ length: 5 }, () => new Int32Array(fzCap));
+  }
+  if (W * m > fzFromCap) (fzFromCap = Math.max(W * m, fzFromCap * 2, 4096)), (fzFrom = new Int32Array(fzFromCap));
+}
 
 function fuzzy(term, text, lower) {
   const hay = term.cs ? text : lower;
   const needle = term.cs ? term.s : term.s.toLowerCase();
-  // forward scan to the first place the whole needle fits, then back to tighten the start
-  let j = 0, end = -1;
-  for (let i = 0; i < hay.length && j < needle.length; i++) if (hay[i] === needle[j]) (j++, (end = i));
-  if (j < needle.length) return null;
-  const pos = new Array(needle.length);
-  j = needle.length - 1;
-  for (let i = end; i >= 0 && j >= 0; i--) if (hay[i] === needle[j]) pos[j--] = i;
-  let score = 0;
-  for (let k = 0; k < pos.length; k++) {
-    const p = pos[k], prev = text[p - 1];
-    score += 16;
-    if (p === 0 || SEP.has(prev)) score += 10;
-    else if (prev === prev?.toLowerCase() && text[p] !== text[p].toLowerCase()) score += 8; // camelCase hump
-    if (k > 0) score += pos[k - 1] === p - 1 ? 8 : -Math.min(6, p - pos[k - 1] - 1);
+  const m = needle.length, n = hay.length;
+  // does it fit at all, and in which window: from the first place of the first character to the last place the
+  // last one can be (scanning back from the end)
+  let j = 0, lo = -1;
+  for (let i = 0; i < n && j < m; i++) if (hay[i] === needle[j]) (j++, lo < 0 && (lo = i));
+  if (j < m) return null;
+  let hi = -1;
+  j = m - 1;
+  for (let i = n - 1; i >= lo && j >= 0; i--) if (hay[i] === needle[j]) (j--, hi < 0 && (hi = i));
+  const W = hi - lo + 1;
+  // the bonus of a place is only needed where a character of the term is: worked out there, on first use
+  const bonusAt = (i) => bonusFor(charClass(text, lo + i - 1), charClass(text, lo + i));
+  if (m === 1) {
+    // one character: its best place alone, no alignment to find
+    const c = needle[0];
+    let end = -1, score = NEG;
+    for (let i = hay.indexOf(c, lo); i >= 0 && i <= hi; i = hay.indexOf(c, i + 1)) {
+      const v = FZ.match + bonusAt(i - lo) * FZ.firstMult;
+      if (v > score) (score = v), (end = i);
+    }
+    return { score, pos: [end] };
   }
-  score -= Math.min(pos[0], 12) * 0.5;
-  score -= (text.length - needle.length) * 0.05;
+  fzBuffers(W, m);
+  const bonus = fzBonus.fill(-1, 0, W);
+  const bon = (i) => (bonus[i] >= 0 ? bonus[i] : (bonus[i] = bonusAt(i)));
+  let prevBest = fzPrev, best = fzBest, prevCb = fzPrevCb, cb = fzCb;
+  const from = fzFrom;
+  for (let r = 0; r < m; r++) {
+    best.fill(NEG, 0, W);
+    const nr = needle[r], fr = r * W;
+    let run = NEG, runAt = -1;
+    for (let i = 0; i < W; i++) {
+      if (r > 0 && i >= 2 && prevBest[i - 2] > NEG) {
+        const v = prevBest[i - 2] + (i - 2);
+        if (v > run) (run = v), (runAt = i - 2);
+      }
+      if (hay[lo + i] !== nr) continue;
+      const bi = bon(i);
+      if (r === 0) {
+        best[i] = FZ.match + bi * FZ.firstMult;
+        cb[i] = bi;
+        continue;
+      }
+      let top = NEG, topCb = 0, topFrom = -1;
+      if (run > NEG) (top = run - i - 1 + FZ.match + bi), (topCb = bi), (topFrom = runAt); // after a gap
+      if (i >= 1 && prevBest[i - 1] > NEG) {
+        // right after the previous character: the run keeps the bonus of its first character
+        const chunk = prevCb[i - 1];
+        let b = bi, c = chunk;
+        if (b >= FZ.boundary && b > chunk) c = b;
+        else b = Math.max(b, FZ.consecutive, chunk);
+        const v = prevBest[i - 1] + FZ.match + b;
+        if (v > top) (top = v), (topCb = c), (topFrom = i - 1);
+      }
+      best[i] = top;
+      cb[i] = topCb;
+      from[fr + i] = topFrom;
+    }
+    [prevBest, best] = [best, prevBest];
+    [prevCb, cb] = [cb, prevCb];
+  }
+  let end = -1, score = NEG;
+  for (let i = 0; i < W; i++) if (prevBest[i] > score) (score = prevBest[i]), (end = i);
+  if (end < 0) return null;
+  const pos = new Array(m);
+  for (let r = m - 1, i = end; r >= 0; r--) (pos[r] = lo + i), (i = from[r * W + i]);
   return { score, pos };
 }
 
@@ -241,15 +334,7 @@ const isWordCh = (c) => c !== undefined && /[\p{L}\p{N}_]/u.test(c);
 function matchTerm(t, text, lower) {
   let m = null;
   if (t.kind === "fuzzy") m = fuzzy(t, text, lower);
-  else if (t.kind === "regex") {
-    t.re.lastIndex = 0;
-    const pos = [];
-    for (let r; (r = t.re.exec(text)) && pos.length < 400; ) {
-      if (r[0] === "") { t.re.lastIndex++; continue; }
-      for (let i = 0; i < r[0].length; i++) pos.push(r.index + i);
-    }
-    if (pos.length) m = { score: 20 * pos.length + 10, pos };
-  } else {
+  else {
     const hay = t.cs ? text : lower, needle = t.cs ? t.s : t.s.toLowerCase();
     let at = -1;
     if (t.kind === "prefix") at = hay.startsWith(needle) ? 0 : -1;
@@ -358,8 +443,8 @@ function parseAnsi(text, maxLines = 500) {
   return lines;
 }
 
-// ---- Frecency: shared "tv.frecency" = { channel: { entry: [uses, last used ms] } } ----
-// The channel list has its own table under CHANNELS. A use counts for half after two weeks.
+// ---- Frecency of the channel list: shared "tv.frecency" = { "~channels": { name: [uses, last used ms] } } ----
+// A use counts for half after two weeks. The entries of a channel have their own store (see "Frecency of entries").
 const CHANNELS = "~channels", FREC_KEEP = 200;
 const frecencyOf = ([uses, last]) => uses * Math.pow(0.5, (Date.now() - last) / (14 * 86400000));
 const frecTable = (channel) => {
@@ -370,8 +455,8 @@ const frecTable = (channel) => {
 const frecOf = (table, key) => (Object.hasOwn(table, key) && Array.isArray(table[key]) ? frecencyOf(table[key]) : 0);
 function bump(channel, key) {
   if (key.length > 400) return; // a long line is not worth remembering (the store is rewritten on every use)
-  const all = { ...(shared("tv.frecency") ?? {}) };
-  delete all[""]; // left by an earlier version whose channel-list key was cut short by the store
+  // only the channel list's table is kept: earlier versions kept one per channel here (now scripts/tv-frecency)
+  const all = {};
   const table = { ...frecTable(channel) };
   table[key] = [(Object.hasOwn(table, key) ? table[key][0] ?? 0 : 0) + 1, Date.now()];
   const keys = Object.keys(table);
@@ -381,6 +466,19 @@ function bump(channel, key) {
 }
 // what a well used entry adds to a fuzzy score (about one good character match per doubling)
 const frecBonus = (f) => Math.min(60, Math.log2(1 + f) * 16);
+
+// ---- Frecency of entries: scripts/tv-frecency, the store shared with tv-fzf ----
+// Only for a channel with `[source] frecency = true` (missing or false: off; tv's own frecency is separate). An entry
+// is known by `[source] frecency_key` (a template, for rows whose other parts change or hold what must not be stored),
+// else by its row, without ANSI codes. The list is ordered most used first (a stable sort: the rest keep the source's
+// order), as tv-fzf orders it; while typing, fzf ranks the matches and its equal ones keep that order
+// (--tiebreak=index). The mod itself ranks nothing.
+const TV_SCRIPTS = '"${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts"';
+const frecencyOn = (def) => def?.source?.frecency === true;
+const frecKey = (def, e) =>
+  (e.fk ??= stripAnsi(def.source?.frecency_key ? expand(def.source.frecency_key, e.raw, { quote: false }) : e.raw));
+const tvFrecency = (args) => exec("sh", ["-c", `exec ${TV_SCRIPTS}/tv-frecency "$@"`, "sh", ...args], { timeout: 5000 });
+
 
 // ---- Filter history: shared "tv.history" = { channel: [query, ...] }, newest first, HISTORY_KEEP per channel ----
 // (the channel list's under CHANNELS). A filter is remembered when you leave it: a channel opened, back to the list, or
@@ -442,14 +540,46 @@ function decorate(clean, text, src) {
     }
   }
   const badges = (Array.isArray(src.badges) ? src.badges : [])
-    .map((b) => ({ text: field(b.text).replace(/_/g, " "), color: field(b.color), icon: b.icon ?? "", max: Number(b.max) || 0 }))
-    .filter((b) => b.text);
+    .map((b) => ({ text: (BADGE_FORMATS[b.format] ?? String)(field(b.text)).replace(/_/g, " "), color: field(b.color), icon: b.icon ?? "", max: Number(b.max) || 0 }));
   return { status: field(src.color).toLowerCase(), program: field(src.program).toLowerCase(), badges, title, detail, tAt, dAt };
 }
 
 // ---- The mod ----
 // a live_command still running this long (ms) no longer makes a new query wait for it (runSource())
 const LIVE_WAIT = 1000;
+// ---- Clipboard from actions ----
+// Actions run with TV_CLIPBOARD=stdout (on this computer or another machine, without a terminal): a copy prints the
+// standard OSC 52 sequence (ESC ] 52 ; c ; BASE64 BEL) on stdout instead of copying there (scripts/lib/clipboard.sh
+// does), and the mod puts the text on the app's clipboard. The last one printed wins; none: the stdout is ignored.
+const OSC52_RE = /\x1b\]52;[a-z0-9]*;([A-Za-z0-9+/=]*)(?:\x07|\x1b\\)/g;
+const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+function osc52Text(out) {
+  let b64 = null;
+  for (const m of (out ?? "").matchAll(OSC52_RE)) b64 = m[1];
+  if (b64 == null) return null;
+  // base64 to bytes, then the bytes as UTF-8 (no atob or TextDecoder assumed in the host)
+  const bytes = [];
+  let acc = 0, bits = 0;
+  for (const ch of b64.replace(/=+$/, "")) {
+    const v = B64.indexOf(ch);
+    if (v < 0) return null;
+    acc = (acc << 6) | v;
+    bits += 6;
+    if (bits >= 8) (bits -= 8), bytes.push((acc >> bits) & 0xff);
+  }
+  let text = "";
+  for (let i = 0; i < bytes.length; ) {
+    const b = bytes[i];
+    const n = b < 0x80 ? 1 : b >= 0xf0 ? 4 : b >= 0xe0 ? 3 : b >= 0xc0 ? 2 : 1;
+    let cp = n === 1 ? b : b & (0xff >> (n + 1));
+    for (let k = 1; k < n; k++) cp = (cp << 6) | ((bytes[i + k] ?? 0) & 0x3f);
+    text += String.fromCodePoint(cp);
+    i += n;
+  }
+  return text;
+}
+
+const FZF_DEBOUNCE = 80; // ms of no typing before fzf is asked (see "fzf as the filter")
 const SCROLL_GUTTER = 10; // px kept free at the right of a list for its scrollbar thumb (4px wide, 2px from the edge)
 const POPUP_H = 880, GAP = 10, ROW = 30, PREVIEW_FONT = 13, LINE = 17, MAX_ENTRIES = 100000, MAX_SHOWN = 2000, PREVIEW_LINES = 600;
 // preview timing (ms): moves closer than PREVIEW_HOLD are a held key (wait for it to stop); a preview not there
@@ -461,7 +591,7 @@ const PREFETCH = true;
 // popup is closed and opened again at the other size, carrying the channel, source, filter and selection over
 // (shared "tv.carry"); the app reports no focused terminal then, so the one that was focused goes along.
 const MAX_KEYS = ["alt-m"];
-const NAV = { up: -1, down: 1, "ctrl-p": -1, "ctrl-n": 1, pageup: -10, pagedown: 10 };
+const NAV = { up: -1, down: 1, pageup: -10, pagedown: 10 }; // (ctrl-n/ctrl-p are free for the channels' actions)
 
 // Everything a channel runs (source, preview, actions) knows it runs for the app: its scripts then talk to the app's
 // spaces (herdr-app) instead of the terminal UI's, and herdr-run places commands from the terminal that was focused.
@@ -510,6 +640,18 @@ function stateOf(t, rules, word) {
 const BADGE_MAX = 140;
 
 // icons a badge can name (svg files of the app's workspace-chrome mod)
+// A badge's `format` (see "Row decoration" at the top); unknown or none: the text as it is. Keep in step with tv-fzf's.
+const AGE_UNITS = { second: "", minute: "m", hour: "h", day: "d", week: "w", month: "mo", year: "y" };
+const SHORT_WORDS = {
+  modified: "M", staged: "M", staged_new: "A", staged_deleted: "D", deleted: "D", renamed: "R", untracked: "?",
+  conflict: "U", ignored: "!", gone: "✗",
+};
+const BADGE_FORMATS = {
+  // git's relative dates: the first number and its unit ("1 year, 4 months ago" -> 1y); seconds are "now"
+  age: (s) => s.replace(/^(\d+) (second|minute|hour|day|week|month|year)s?\b.*$/, (_m, n, u) => (u === "second" ? "now" : n + AGE_UNITS[u])),
+  short: (s) => SHORT_WORDS[s] ?? s.replace(/\bahead (\d+)/g, "↑$1").replace(/\bbehind (\d+)/g, "↓$1").replace(/, /g, " "),
+};
+
 const ICONS = Object.fromEntries(["server", "clock", "layers", "folder", "git-branch", "monitor", "check", "files", "file-text", "archive", "pin", "settings"].map((n) => [n, `mods/workspace-chrome/${n}.svg`]));
 
 // "ctrl-d" -> "^d", "enter" -> "⏎", for the key chips
@@ -623,6 +765,10 @@ export default class Tv extends View {
   async close() {
     if (!this.closed && !this.resizing) this.remember();
     this.closed = true;
+    if (this.fzfDir) exec("rm", ["-rf", "--", this.fzfDir]).catch(() => {});
+    this.fzfDir = null;
+    this.fzfOpt = undefined; // (the next picker makes its own folder)
+    this.fzfIn = null;
     this.token++;
     this.ptoken++;
   }
@@ -663,6 +809,8 @@ export default class Tv extends View {
   }
 
   openChannel(c, cx) {
+    this.probeFzf(); // (once: whether fzf can filter the lists)
+    this.fzfIn = null;
     this.remember();
     this.hist = null;
     this.ch = c;
@@ -684,9 +832,11 @@ export default class Tv extends View {
     this.handle.focus();
     if (!k) bump(CHANNELS, c.name); // a reopen at another size (alt-m) is not another use
     this.runSource(cx);
+    this.loadFrecency(cx);
   }
 
   back(cx) {
+    this.fzfIn = null;
     this.remember();
     this.hist = null;
     this.ch = null;
@@ -743,7 +893,7 @@ export default class Tv extends View {
       this.pvGen = (this.pvGen ?? 0) + 1;
     }
     const live = this.liveCommand();
-    const run = live ? expand(live, this.query) : src.run;
+    const run = live ? expand(live, this.query, { fields: false }) : src.run;
     // one live_command at a time (exec can't stop one): typing meanwhile only notes the newest query (edited()), for
     // LIVE_WAIT; a run that takes longer (a hung command, a slow machine) no longer holds new queries back
     this.liveAgain = false;
@@ -779,6 +929,7 @@ export default class Tv extends View {
           const text = (tpl ? stripAnsi(expand(tpl, clean, { quote: false })) : own || clean).replace(/\t/g, "    ");
           return new Entry(clean, text, src2);
         });
+      if (!live) this.entries = this.byFrecency(this.entries);
       this.refilter(!keepSel);
       const byRaw = (raw) => this.view.findIndex((v) => this.entries[v.i].raw === raw);
       if (prevSel != null) {
@@ -793,9 +944,52 @@ export default class Tv extends View {
         this.reveal();
       }
       if (prevSel != null) this.reveal();
+      // with a query, fzf ranks the new list as it does while typing (the mod's matcher showed it meanwhile)
+      const terms = parseQuery(this.query);
+      if (terms.length && !this.liveCommand()) this.fzfSearch(cx, terms, this.view[this.sel] ? this.entries[this.view[this.sel].i].raw : undefined);
       cx.notify();
       this.schedulePreview(cx);
     });
+  }
+
+  // the frecency table of the open channel (see "Frecency of entries"); the list is ranked again once it is read
+  loadFrecency(cx) {
+    this.frec = {};
+    const ch = this.ch;
+    if (!frecencyOn(ch?.def)) return;
+    cx.spawn(async (cx) => {
+      let t = {};
+      try {
+        const r = await tvFrecency(["list", ch.name]);
+        if (r.code === 0) t = JSON.parse(r.stdout || "{}");
+      } catch {
+        /* no store yet, or no python: no frecency */
+      }
+      if (this.closed || this.ch !== ch || !Object.keys(t).length) return;
+      this.frec = t;
+      if (!this.entries.length || this.liveCommand()) return;
+      this.entries = this.byFrecency(this.entries);
+      if (!this.fzfSearch(cx, parseQuery(this.query))) this.refilter(true);
+      cx.notify();
+    });
+  }
+
+  // the list most used first (see "Frecency of entries"); the same array when the channel has no frecency
+  byFrecency(entries) {
+    if (!this.frec || !Object.keys(this.frec).length || !frecencyOn(this.ch?.def)) return entries;
+    const f = entries.map((e) => {
+      const k = frecKey(this.ch.def, e);
+      return Object.hasOwn(this.frec, k) ? Number(this.frec[k]) || 0 : 0;
+    });
+    return entries.map((e, i) => i).sort((a, b) => f[b] - f[a] || a - b).map((i) => entries[i]);
+  }
+
+  // a use of an entry, for the channel's frecency
+  used(e) {
+    if (!frecencyOn(this.ch?.def)) return;
+    const k = frecKey(this.ch.def, e);
+    tvFrecency(["bump", this.ch.name, k]).catch(() => {});
+    if (this.frec) this.frec[k] = (Number(this.frec[k]) || 0) + 1; // (the picker may be opened again before it is read)
   }
 
   // the open channel's live_command, if it has one (the first source only: it replaces filtering the list)
@@ -804,31 +998,122 @@ export default class Tv extends View {
     return typeof c === "string" && c && this.srcIdx === 0 ? c : "";
   }
 
+  // ---- fzf as the filter ------------------------------------------------------------------------------------------
+  // The matches of a list are found and ranked by `fzf --filter` (the matcher of the terminal and of tv-fzf), the mod
+  // only draws them, as it does for what a `live_command` prints. The host's exec can't feed a command's stdin, so the
+  // rows are written once per list to a file in a private folder (mktemp -d in $XDG_RUNTIME_DIR, memory only, else
+  // /tmp; never the app's config folder, which may be published) and fzf reads them from there for every query; the
+  // folder goes when the picker closes. probeFzf() finds fzf and makes the folder once per picker. Without fzf, when
+  // the file can't be written, and for a channel with a live_command, the mod's own matcher filters. fzf prints no match positions: the rows it returns are
+  // highlighted by the mod's matcher, as they are drawn.
+  async probeFzf() {
+    if (this.fzfOpt !== undefined) return;
+    this.fzfOpt = null;
+    try {
+      // $TV_FZF_BIN (as for tv-fzf), else PATH, else the usual install places: the app may not have the shell's PATH
+      const find = 'for f in "${TV_FZF_BIN:-}" fzf "$HOME/.local/bin/fzf" "$HOME/.fzf/bin/fzf" /opt/homebrew/bin/fzf /usr/local/bin/fzf; do [ -n "$f" ] && command -v "$f" && exit 0; done; exit 1';
+      const w = await exec("sh", ["-c", find], { timeout: 3000 });
+      if (w.code !== 0 || !w.stdout.trim()) return;
+      const d = await exec("sh", ["-c", 'umask 077; mktemp -d "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/herdr-tv.XXXXXX"'], { timeout: 3000 });
+      if (d.code !== 0 || !d.stdout.trim().startsWith("/")) return;
+      if (this.closed) return void exec("rm", ["-rf", "--", d.stdout.trim()]).catch(() => {});
+      this.fzfBin = w.stdout.trim().split("\n")[0];
+      this.fzfDir = d.stdout.trim();
+      this.fzfOpt = "file";
+    } catch {
+      /* no fzf: the mod's matcher */
+    }
+  }
+
+  // Starts asking fzf for the current query; false when the mod's matcher has to filter (see above). keepRaw: the
+  // entry to select once the answer is there (a reload keeps its selection), else the first row, or the row the
+  // user moved to while waiting.
+  fzfSearch(cx, terms, keepRaw) {
+    if (!this.fzfOpt || !terms.length || !this.entries.length || this.liveCommand()) return false;
+    // one line per row, "index US text": fzf matches the text (field 2) and prints the whole line back
+    if (this.fzfIn?.entries !== this.entries) {
+      const text = this.entries.map((e, i) => `${i}\x1f${e.text.replace(/[\x1f\r\n]/g, " ")}`).join("\n") + "\n";
+      // (a write that fails is seen by the query that waits for it: the mod's matcher from then on)
+      // a new file per list (writeTextFile only creates one with `null`); the one before is removed
+      const old = this.fzfIn?.path, path = `${this.fzfDir}/rows-${(this.fzfGen = (this.fzfGen ?? 0) + 1)}.txt`;
+      const written = writeTextFile(path, text, null).then(() => true, () => false);
+      if (old) exec("rm", ["-f", "--", old]).catch(() => {});
+      this.fzfIn = { entries: this.entries, written, path };
+    }
+    const q = this.query, tok = (this.fzfTok = (this.fzfTok ?? 0) + 1);
+    // `filter_order = "source"`: the matches keep the order of the list. A channel with frecency: its list is most
+    // used first (see "Frecency of entries"), and fzf's equal matches keep that order
+    const src = this.ch.def.source ?? {};
+    const order = src.filter_order === "source" ? ["--no-sort"] : frecencyOn(this.ch.def) ? ["--tiebreak=index"] : [];
+    const args = [`--filter=${q}`, "--delimiter", "\x1f", "--nth", "2", ...order];
+    const written = this.fzfIn.written, input = this.fzfIn.path, entries = this.entries, selAt = this.sel;
+    this.fzfWait = tok; // (see press(): a key that acts on the selection doesn't wait for the answer)
+    cx.spawn(async (cx) => {
+      // typing on: only the last query is asked (the list stays as it is meanwhile)
+      await cx.sleep(FZF_DEBOUNCE);
+      if (this.closed || tok !== this.fzfTok || q !== this.query) return;
+      let r;
+      try {
+        if (!(await written)) throw new Error("the rows could not be written");
+        // the user's FZF_DEFAULT_OPTS (--exact, ...) must not change the query language the hint describes
+        const env = ["FZF_DEFAULT_OPTS=", "FZF_DEFAULT_OPTS_FILE=", `TV_FZF_IN=${input}`];
+        r = await exec("env", [...env, "sh", "-c", 'exec "$0" "$@" < "$TV_FZF_IN"', this.fzfBin, ...args], { timeout: 10000 });
+      } catch {
+        r = { code: 2, stdout: "" };
+      }
+      if (this.closed || tok !== this.fzfTok || q !== this.query || entries !== this.entries) return;
+      this.fzfWait = null;
+      if (r.code !== 0 && r.code !== 1) {
+        // fzf failed (1 is "no match"): the mod's matcher from now on
+        this.fzfOpt = null;
+        this.refilter(true);
+      } else {
+        // every match, as the mod's matcher keeps them; their marks are worked out for the rows drawn only (posOf)
+        const hits = [];
+        for (const l of r.stdout.split("\n")) {
+          const k = l.indexOf("\x1f"), i = k < 0 ? -1 : Number(l.slice(0, k));
+          if (entries[i]) hits.push({ i, pos: undefined });
+        }
+        this.markTerms = terms;
+        const moved = this.sel !== selAt;
+        this.view = hits;
+        const at = keepRaw != null ? this.view.findIndex((v) => entries[v.i].raw === keepRaw) : -1;
+        if (at >= 0) (this.sel = at), this.reveal();
+        else if (moved) this.sel = Math.min(this.sel, Math.max(0, this.view.length - 1));
+        else (this.sel = 0), this.toTop();
+      }
+      cx.notify();
+      this.schedulePreview(cx);
+    });
+    return true;
+  }
+
   refilter(resetSel) {
+    this.fzfWait = null; // the list is up to date now (an answer still on its way replaces it when it comes)
     const terms = parseQuery(this.query);
     if (this.liveCommand()) {
       // the command ranked and filtered already: keep its order, highlight what the query matches
       // (`live_highlight = false`: the command has its own query language, which the filter's terms don't describe)
       const mark = terms.length && this.ch.def.source?.live_highlight !== false;
-      this.view = this.entries.slice(0, MAX_SHOWN * 50).map((e, i) => ({ i, pos: mark ? matchQuery(terms, e.text, e.lower)?.pos ?? null : null }));
+      // the marks are worked out for the rows drawn only (pos undefined until then, see posOf): the list can be long
+      this.markTerms = mark ? terms : null;
+      this.view = this.entries.slice(0, MAX_SHOWN * 50).map((_e, i) => ({ i, pos: mark ? undefined : null }));
       if (resetSel) (this.sel = 0), this.toTop();
       else this.sel = Math.min(this.sel, Math.max(0, this.view.length - 1));
       return;
     }
-    const noSort = !!this.ch.def.source?.no_sort;
-    // like tv: what you used most comes first, before you type anything (frecency = false or no_sort turn it off)
-    const table = this.ch.def.source?.frecency === false || noSort ? {} : frecTable(this.ch.name);
-    const hot = (i) => frecOf(table, this.entries[i].raw);
+    // The mod's own matcher, for when fzf can't filter (see "fzf as the filter"); it ranks as fzf does, equal matches
+    // in the list's order (most used first for a channel with frecency). `no_sort` is for tv's own matcher only
     if (!terms.length) {
-      const all = this.entries.slice(0, MAX_SHOWN * 50).map((_e, i) => ({ i, pos: null, f: hot(i) }));
-      this.view = Object.keys(table).length ? [...all.filter((v) => v.f > 0).sort((a, b) => b.f - a.f), ...all.filter((v) => v.f === 0)] : all;
+      this.view = this.entries.slice(0, MAX_SHOWN * 50).map((_e, i) => ({ i, pos: null }));
     } else {
       const hits = [];
       for (let i = 0; i < this.entries.length; i++) {
         const m = matchQuery(terms, this.entries[i].text, this.entries[i].lower);
-        if (m) hits.push({ i, pos: m.pos, score: m.score + frecBonus(hot(i)) });
+        if (m) hits.push({ i, pos: m.pos, score: m.score });
       }
-      if (!noSort) hits.sort((a, b) => b.score - a.score || a.i - b.i);
+      // `filter_order = "source"`: the source is ordered by what matters (newest first): matches keep that order
+      if (this.ch.def.source?.filter_order !== "source") hits.sort((a, b) => b.score - a.score || a.i - b.i);
       this.view = hits;
     }
     if (resetSel) {
@@ -842,7 +1127,7 @@ export default class Tv extends View {
     return v ? this.entries[v.i] : null;
   }
 
-  // A single step (up/down, ctrl-n/p, j/k) wraps past the first/last row; page jumps, home and end stop at the ends.
+  // A single step (up/down, j/k) wraps past the first/last row; page jumps, home and end stop at the ends.
   move(by, cx) {
     const n = this.ch ? this.view.length : this.channelRows().length;
     if (!n) return;
@@ -975,6 +1260,44 @@ export default class Tv extends View {
     });
   }
 
+  // The width (px) a row's content has: the list's share of the body, minus the row's padding, border and the
+  // scrollbar. 0 until the body is measured.
+  rowRoom() {
+    if (!this.bodyW) return 0;
+    const def = this.ch?.def;
+    const pct = def?.ui?.preview_panel?.size ?? 50;
+    const split = !!def?.preview?.command && def?.ui?.layout !== "portrait";
+    return Math.max(0, (split ? (this.bodyW * (100 - pct)) / 100 - GAP : this.bodyW) - 30);
+  }
+
+  // The width (px) of each badge's column, the same for every row so the pills line up: the widest text of the first
+  // rows (an estimate: the font is not measured), at most the badge's `max`; 0 for a badge no row has. The columns
+  // may take half of the row, or what the longest title leaves: the widest shrinks first, then the last ones go, so
+  // the titles keep their room. Worked out once per list and size.
+  badgeCols() {
+    const src = this.ch?.def.source ?? {}, room = this.rowRoom();
+    if (!room || !Array.isArray(src.badges) || !src.badges.length || !this.entries.length) return null;
+    const key = `${room}|${this.entries.length}`;
+    if (this.colsMemo?.entries === this.entries && this.colsMemo.key === key) return this.colsMemo.cols;
+    const sample = this.entries.slice(0, 200), cols = src.badges.map(() => 0);
+    let title = 0;
+    for (const e of sample) {
+      e.badges.forEach((b, i) => {
+        if (b.text) cols[i] = Math.max(cols[i], Math.min(b.max || BADGE_MAX, Math.ceil(b.text.length * 6.2) + 16 + (ICONS[b.icon] ? 15 : 0)));
+      });
+      title = Math.max(title, e.title.length * 7.8);
+    }
+    const bar = src.color ? 11 : 0, budget = Math.max(room / 2, room - bar - title);
+    const used = () => cols.reduce((n, c) => n + (c ? c + 6 : 0), 0);
+    while (used() > budget && cols.some(Boolean)) {
+      const i = cols.indexOf(Math.max(...cols));
+      if (cols[i] > 40) cols[i] -= 10;
+      else cols[cols.map((c, k) => (c ? k : -1)).filter((k) => k >= 0).pop()] = 0;
+    }
+    this.colsMemo = { entries: this.entries, key, cols };
+    return cols;
+  }
+
   // How many monospace columns the preview pane holds (0: not measured yet), for TV_PREVIEW_COLS: a preview that
   // wraps its text (markdown) fits the pane, whose lines are not wrapped. A character is taken as 8px wide at the
   // preview's 13px, a little more than usual, so a line is never cut at the edge.
@@ -1017,6 +1340,13 @@ export default class Tv extends View {
       return true;
     }
     const name = this.bindings()[key];
+    if ((name || key === "enter") && this.fzfWait) {
+      // typed, then a key at once: fzf hasn't answered yet, so the list is still the one before the last keystroke.
+      // The mod's matcher filters now (its answer is dropped) and the key acts on that.
+      this.fzfTok++;
+      this.fzfWait = null;
+      this.refilter(true);
+    }
     if (name) return this.act(name, cx), true;
     if (key === "enter") return this.select(cx), true;
     return false;
@@ -1027,7 +1357,7 @@ export default class Tv extends View {
     const e = this.current();
     if (!e) return;
     const out = expand(this.ch.def.source?.output ?? "{}", e.raw, { quote: false });
-    bump(this.ch.name, e.raw);
+    this.used(e);
     // the app's own clipboard: no tool (wl-copy, xclip, pbcopy) needed
     let ok = true;
     try { cx.write_to_clipboard(out); } catch { ok = false; }
@@ -1039,11 +1369,18 @@ export default class Tv extends View {
     const a = this.ch.def.actions?.[name];
     const e = this.current();
     if (!a || !a.command || !e) return;
-    const cmd = expand(a.command, e.raw);
+    // (see "Clipboard from actions")
+    const cmd = `TV_CLIPBOARD=stdout; export TV_CLIPBOARD; ${expand(a.command, e.raw)}`;
     const run = () => sh(cmd, this.cwd(), 600000, this.was, this.hostOnly());
     const channel = this.ch.name;
     // the full error also goes to the clipboard: a toast can't be selected
     const failed = (r) => {
+      const copied = r.code ? null : osc52Text(r.stdout);
+      if (copied != null) {
+        let ok = true;
+        try { cx.write_to_clipboard(copied); } catch { ok = false; }
+        notify({ title: ok ? "Copied" : "Could not copy", body: copied.slice(0, 120), level: ok ? "info" : "warning", timeout: 2500 });
+      }
       if (!r.code) return;
       const full = (r.stderr || r.stdout).trim();
       try { cx.write_to_clipboard(`${channel}: ${name} failed\n${full}`); } catch {}
@@ -1059,7 +1396,7 @@ export default class Tv extends View {
       });
       return;
     }
-    bump(channel, e.raw); // not for "fork" actions: those manage entries (close, remove), they aren't uses
+    this.used(e); // not for "fork" actions: those manage entries (close, remove), they aren't uses
     this.dismiss();
     run().then(failed).catch(() => {});
   }
@@ -1077,8 +1414,10 @@ export default class Tv extends View {
       });
       return cx.notify();
     }
-    if (this.ch) this.refilter(true);
-    else (this.sel = 0), this.toTop(); // the channel list filters in render()
+    if (this.ch) {
+      if (this.fzfSearch(cx, parseQuery(this.query))) return cx.notify(); // the list follows when fzf answers
+      this.refilter(true);
+    } else (this.sel = 0), this.toTop(); // the channel list filters in render()
     cx.notify();
     this.schedulePreview(cx);
   }
@@ -1165,11 +1504,13 @@ export default class Tv extends View {
   }
 
   // A badge (see `badges` at the top): a small pill, in the colour of a palette name or of a status word.
-  pill(t, b) {
+  pill(t, b, w = 0) {
+    if (w && !b.text) return div().flex_none().w(w); // a row without this badge keeps its column empty
     const c = tone(t, b.color) ?? stateOf(t, this.ch.def.source?.states, b.color).color ?? t.dim;
     const icon = ICONS[b.icon];
-    // a long text (a person's name) is cut with "…" at `max` px (default BADGE_MAX), so the pills after it stay in view
-    return h_flex().flex_none().max_w(b.max || BADGE_MAX).gap(4).items_center().px(7).py(1).rounded(5).text_size(10).border_1().border_color(alpha(c, 0.45)).bg(alpha(c, 0.12)).text_color(c)
+    // a long text (a person's name) is cut with "…" at `max` px (default BADGE_MAX), so the pills after it stay in view;
+    // with a column width (badgeCols) every pill of the column is that wide
+    return (w ? h_flex().flex_none().w(w).justify_center() : h_flex().flex_none().max_w(b.max || BADGE_MAX)).gap(4).items_center().px(7).py(1).rounded(5).text_size(10).border_1().border_color(alpha(c, 0.45)).bg(alpha(c, 0.12)).text_color(c)
       .when(!!icon, (d) => d.child(svg(icon).size(11).text_color(c)))
       .when(!icon && !!b.icon, (d) => d.child(b.icon))
       .child(div().min_w(0).truncate().child(b.text));
@@ -1198,14 +1539,25 @@ export default class Tv extends View {
     const src = this.ch.def.source ?? {}, st = stateOf(t, src.states, e.status), c = st.color;
     const bar = src.color ? this.signBar(c, st.shape, on) : null;
     const slice = (from, len) => (pos ?? []).filter((p) => p >= from && p < from + len).map((p) => p - from);
+    const cols = this.badgeCols(), room = this.rowRoom();
+    // the title gets what is left of the row: its width minus the bar, the program icon, the pills and the 6px gaps
+    // between all of them (title_max, in px for a font, only when the list is not measured yet). Counting a gap short
+    // would push the pills of a long title past the edge, off line with the rows that have a spacer.
+    const shown = cols ? cols.filter(Boolean).length : 0;
+    const pillsW = cols ? cols.reduce((n, w) => n + w, 0) : 0;
+    // (after the title comes the detail, with a 10px margin, or else a spacer that pushes the pills to the right edge)
+    const logo = src.program ? this.programIcon(t, e.program) : null; // (none for an unknown or a not running program)
+    const items = (bar ? 1 : 0) + (logo ? 1 : 0) + 1 + (e.detail || shown ? 1 : 0) + shown;
+    // the title comes first: the detail gets what it leaves (its 10px margin counted), down to nothing
+    const keep = e.detail ? 10 : 0;
+    const titleMax = room ? Math.max(60, room - (bar ? 5 : 0) - (logo ? 14 : 0) - pillsW - (items - 1) * 6 - keep - 4) : Number(src.title_max) || 420;
     const parts = e.title
       ? [
-          h_flex().flex_none().max_w(Number(src.title_max) || 420).truncate().font_semibold().children(this.segs(t, e.title, e.tAt >= 0 ? slice(e.tAt, e.title.length) : null, c)),
+          h_flex().flex_none().max_w(titleMax).truncate().font_semibold().children(this.segs(t, e.title, e.tAt >= 0 ? slice(e.tAt, e.title.length) : null, c)),
           ...(e.detail ? [h_flex().flex_1().min_w(0).overflow_hidden().ml(10).text_size(12).text_color(t.dim).children(this.segs(t, e.detail, e.dAt >= 0 ? slice(e.dAt, e.detail.length) : null))] : []),
         ]
       : [h_flex().flex_1().min_w(0).overflow_hidden().children(this.segs(t, e.text, pos, c))];
-    const pills = e.badges.map((b) => this.pill(t, b));
-    const logo = src.program ? this.programIcon(t, e.program) : null;
+    const pills = cols ? e.badges.map((b, i) => (cols[i] ? this.pill(t, b, cols[i]) : null)).filter(Boolean) : e.badges.filter((b) => b.text).map((b) => this.pill(t, b));
     return h_flex().flex_1().min_w(0).gap(6).items_center().when(!!bar, (d) => d.child(bar)).when(!!logo, (d) => d.child(logo)).children(parts).when(pills.length > 0 && !!e.title && !e.detail, (d) => d.child(div().flex_1().min_w(0))).children(pills);
   }
 
@@ -1292,8 +1644,17 @@ export default class Tv extends View {
         return h_flex().id(`tve-${v.i}`).h(ROW).flex_none().px(10).gap(8).items_center().rounded(7).cursor_pointer().text_size(13).text_color(t.foreground).when(!!mono, (d) => d.font_family(mono))
           .border_1().border_color(focusBorder(t, on)).when(on, (d) => d.bg(focusBg(t))).hover((s) => s.bg(t.hover))
           .on_click((_e, cx) => (this.sel = i, this.press("enter", cx), cx.notify(), this.schedulePreview(cx)))
-          .child(this.rowBody(t, this.entries[v.i], v.pos, on));
+          .child(this.rowBody(t, this.entries[v.i], this.posOf(v), on));
       })));
+  }
+
+  // the match positions of a row in view; a live_command's rows and fzf's matches get theirs when first drawn
+  posOf(v) {
+    if (v.pos === undefined) {
+      const e = this.entries[v.i];
+      v.pos = (this.markTerms && e && matchQuery(this.markTerms, e.text, e.lower)?.pos) || null;
+    }
+    return v.pos;
   }
 
   // A link in a preview (see TEXT_FORMATS): only web addresses, in the browser of this computer
@@ -1405,8 +1766,10 @@ export default class Tv extends View {
       .child(div().id("tv-body").flex_1().min_h(0).w_full()
         .on_size_change((size, cx) => {
           const h = Math.round(size.height / settings().zoom), w = Math.round(size.width / settings().zoom);
+          const wasW = this.bodyW;
           this.bodyW = w;
           if (h !== this.bodyH) (this.bodyH = h), cx.notify();
+          else if (w !== wasW) cx.notify();
         })
         .child(body.size_full())))
       .child(this.footer(t));
