@@ -16,6 +16,8 @@ What is read from a channel (the producer says what it is; this script, as a con
   [source] color, states, title, detail, badges: the row is drawn like herdr-app's tv mod does (bar, bold title, dim
            detail, pills at the right edge, shortened by a badge's `format`: age, short; see "row decoration" in its
            mods/README.md), else display
+  [source] filter: the text the filter searches, as in herdr-app's tv mod (with `filter`, or decorated rows: that text,
+           else `display`, else title and detail; it sits past the right edge, so fzf's highlights don't show)
   [source] frecency = true (only then: missing or false is off), frecency_key: what you used most comes first (the
            store of scripts/tv-frecency, shared with herdr-app's tv mod); while typing it breaks fzf's ties
   [ui] filter_help (the header), layout (portrait: preview below); [ui.preview_panel] size, header, footer
@@ -51,8 +53,9 @@ CFG = os.environ.get("TELEVISION_CONFIG") or os.path.join(
     os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "television"
 )
 ME = os.path.realpath(__file__)
-# One record per entry for fzf: DISPLAY SEP ENTRY [SEP OFFSET]. fzf shows field 1 and hands field 2 to previews and
-# actions as {s2}; an entry's newlines (entry_delimiter channels have two lines) are NL so a record stays one line.
+# One record per entry for fzf: DISPLAY SEP MATCH SEP ENTRY [SEP OFFSET]. fzf shows DISPLAY and hands ENTRY to
+# previews and actions as {s3}; an entry's newlines (entry_delimiter channels have two lines) are NL so a record stays
+# one line. MATCH is what the filter searches when the channel says (see hidden_match), as herdr-app's tv mod does.
 SEP, NL = "\x1f", "\x1d"
 ANSI = re.compile(r"\x1b\[[0-9;:?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 # {op|op:arg:arg}, {} alone (the entry) and {N} or {A..B} (tv's shorthand for {split: :N}: the entry's words); not
@@ -280,8 +283,8 @@ def entries(stream, delim):
 
 # herdr-app's tv mod "row decoration" (mods/README.md): a bar coloured by a status word (`color` run through `states`),
 # a bold `title`, a dim `detail` and `badges` as pills. Here the same keys become ANSI in the row fzf shows. A channel
-# that sets none of them keeps its `display` (or first line). Not used: program icons, title_max, widths in px, and
-# the filter text (fzf matches the row as shown).
+# that sets none of them keeps its `display` (or first line). Not used: program icons and widths in px (title_max
+# only when the list's width is unknown).
 PALETTE = {"red": 31, "green": 32, "amber": 33, "blue": 34, "purple": 35, "cyan": 36, "dim": 90}
 BARS = {"solid": "▌", "dots": "┊", "hollow": "▏", "under": "▁"}
 DECORATION = ("color", "title", "detail", "badges")
@@ -406,17 +409,24 @@ def decorate(s, e, cols=None, width=0):
     return bar + left + (" " * pad + " ".join(pills) if pills else "")
 
 
-HIDE = 300  # spaces between a decorated row and its match text: more than any terminal is wide
+HIDE = 300  # spaces after a row that has a MATCH field: more than any terminal is wide, so MATCH stays out of view
+
+
+def hidden_match(s):
+    """Whether the filter searches MATCH instead of the row as drawn: a channel with `filter`, or one whose rows are
+    decorated (their text is cut and has pills). Then both consumers search the same text; fzf can only search what it
+    shows, so MATCH is shown past the right edge (and its highlights with it). Otherwise the drawn row is the text."""
+    return bool(s.get("filter")) or any(k in s for k in DECORATION)
 
 
 def match_text(s, e):
-    """What herdr-app's tv mod matches for a decorated row: `filter`, else `display`, else title and detail."""
+    """What herdr-app's tv mod matches: `filter`, else `display`, else title and detail, else the row."""
     plain = lambda t: ANSI.sub("", render(t, e)).replace("\n", " ").strip()  # noqa: E731
     tpl = s.get("filter") or s.get("display")
     if tpl:
         return plain(tpl)
     parts = (plain(s[k]) if s.get(k) else "" for k in ("title", "detail"))
-    return "  ".join(x for x in parts if x)
+    return "  ".join(x for x in parts if x) or ANSI.sub("", e).replace("\n", " ")
 
 
 def cmd_rows(path):
@@ -424,7 +434,7 @@ def cmd_rows(path):
     c = load(path)
     s = c.get("source", {})
     delim, display, offset = s.get("entry_delimiter", "\n"), s.get("display"), c.get("preview", {}).get("offset")
-    decorated = any(k in s for k in DECORATION)
+    decorated, hidden = any(k in s for k in DECORATION), hidden_match(s)
     out = sys.stdout
     out.reconfigure(line_buffering=True)  # a slow source's first rows reach fzf at once, not with the 8 KB block
     width = list_cols()
@@ -448,13 +458,13 @@ def cmd_rows(path):
                 continue
             first = e.split("\n", 1)[0]
             if decorated:
-                # fzf matches the row as drawn, whose title and detail may be cut: the whole text the mod matches
-                # (`filter`, else `display`, else title and detail) follows, past the right edge (--no-hscroll,
-                # no ellipsis), so a hash or the end of a long name can still be found
-                line = decorate(s, e, cols, width) + " " * HIDE + match_text(s, e)
+                line = decorate(s, e, cols, width)
             else:
                 line = (render(display, e) if display else first).replace("\n", " ")
-            rec = line + SEP + e.replace("\n", NL)
+            match = ""
+            if hidden:  # (see hidden_match: past the right edge, with --no-hscroll and no ellipsis)
+                line, match = line + " " * HIDE, match_text(s, e).replace(SEP, " ")
+            rec = line + SEP + match + SEP + e.replace("\n", NL)
             if offset:
                 rec += SEP + render(offset, e).strip()
             out.write(rec + "\n")
@@ -597,8 +607,8 @@ def cmd_next(path, state):
 
 
 def me(*args):
-    # fzf's placeholders ({s2}: field 2 with its spaces and tabs kept; {q}) are quoted by fzf itself
-    return " ".join(a if a in ("{s2}", "{q}") else shlex.quote(a) for a in (sys.executable, ME, *args))
+    # fzf's placeholders ({s3}: the entry, with its spaces and tabs kept; {q}) are quoted by fzf itself
+    return " ".join(a if a in ("{s3}", "{q}") else shlex.quote(a) for a in (sys.executable, ME, *args))
 
 
 def build(path, c, query, extra, state):
@@ -614,12 +624,14 @@ def build(path, c, query, extra, state):
         # fzf's own commands run in bash whatever the login shell is (the channels' commands are sh); $SHELL itself is
         # left alone for the actions (a `cd DIR && $SHELL`)
         "--with-shell", "bash -c",
-        "--delimiter", SEP, "--with-nth=1", "--border-label", f" {name} ", "--bind", "ctrl-/:toggle-preview",
+        "--delimiter", SEP, "--border-label", f" {name} ", "--bind", "ctrl-/:toggle-preview",
     ]  # fmt: skip
     if s.get("ansi") or any(k in s for k in DECORATION):
         fzf.append("--ansi")
-    if any(k in s for k in DECORATION):  # the match text past the edge stays out of view (cmd_rows)
-        fzf += ["--no-hscroll", "--ellipsis="]
+    if hidden_match(s):  # the filter searches MATCH, which stays out of view (cmd_rows)
+        fzf += ["--with-nth=1,2", "--nth=2", "--no-hscroll", "--ellipsis="]
+    else:
+        fzf.append("--with-nth=1")
     if live or s.get("filter_order") == "source":  # (no_sort is for tv's own sorting, which is worse than fzf's)
         fzf.append("--no-sort")
     elif frecency_on(c):  # the list is most used first (_rows): equal matches keep that order
@@ -637,13 +649,13 @@ def build(path, c, query, extra, state):
         size = panel.get("size", 50)
         win = f"{'down' if ui.get('layout') == 'portrait' else 'right'},{size}%,border-rounded"
         if pv.get("offset"):
-            win += ",+{3}-/3"
-        fzf += ["--preview", f"{me('_preview', path, '{s2}', '{q}')}", "--preview-window", win]
+            win += ",+{4}-/3"
+        fzf += ["--preview", f"{me('_preview', path, '{s3}', '{q}')}", "--preview-window", win]
         if panel.get("header"):
-            binds.append(f"focus:transform-preview-label({me('_render', path, 'ui.preview_panel.header', '{s2}')})")
+            binds.append(f"focus:transform-preview-label({me('_render', path, 'ui.preview_panel.header', '{s3}')})")
     if panel.get("footer"):
         if has_template(panel["footer"]):
-            binds.append(f"focus:transform-footer({me('_render', path, 'ui.preview_panel.footer', '{s2}')})")
+            binds.append(f"focus:transform-footer({me('_render', path, 'ui.preview_panel.footer', '{s3}')})")
         else:
             fzf += ["--footer", wrap_hints(panel["footer"], list_cols())]
     for key, target in keys.items():
@@ -652,13 +664,13 @@ def build(path, c, query, extra, state):
         a = acts.get(target[8:])
         if not a:
             continue
-        run = me("_act", path, target[8:], "{s2}")
+        run = me("_act", path, target[8:], "{s3}")
         if a.get("mode", "fork") == "execute":
             binds.append(f"{key}:become({run})")
         else:  # fork: run, then show what it changed (or why it failed)
             # reload-sync: the old list stays until the new one is complete, so the cursor doesn't jump about while
             # a slow source (git on a cold cache) streams in
-            fork = me("_fork", path, target[8:], "{s2}", state)
+            fork = me("_fork", path, target[8:], "{s3}", state)
             binds.append(f"{key}:transform-header({fork})+reload-sync({reload_q})")
     if len(sources(c)) > 1 and "ctrl-s" not in keys:  # a channel's own ctrl-s wins
         binds.append(f"ctrl-s:transform-header({me('_next', path, state)})+reload({reload_q})")
@@ -749,7 +761,7 @@ def run(args):
     if r.returncode != 0 or not r.stdout.strip():
         return r.returncode
     sel = r.stdout.rstrip("\n").split(SEP)
-    entry = sel[1].replace(NL, "\n") if len(sel) > 1 else sel[0]
+    entry = sel[2].replace(NL, "\n") if len(sel) > 2 else sel[-1]
     used(path, c, entry)
     out = c.get("source", {}).get("output")
     print(render(out, entry) if out else ANSI.sub("", entry))

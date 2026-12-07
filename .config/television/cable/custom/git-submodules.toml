@@ -11,7 +11,7 @@ command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/sc
 ansi = true
 entry_delimiter = "\u001e"
 output = "{strip_ansi|split:\\n:-1|split:\\t:0}"
-# Used only by herdr-app's tv mod, which has no `display` for these rows: the text its filter matches and highlights
+# Used by herdr-app's tv mod and tv-fzf (tv ignores it): the text the filter searches; the mod also highlights it
 filter = "{split:\\t:0}  {split:\\t:3}"
 # Used only by herdr-app's tv mod and tv-fzf (see mods/README.md, "row decoration"): a bar and a pill in the colour of the
 # submodule's state, the folder bold, what it is at dimmed after it

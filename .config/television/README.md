@@ -57,7 +57,10 @@ mixes with them.
   A channel that sets `color`, `states`, `title`, `detail` or `badges` (the
   mod's "row decoration") gets the same rows: bar, bold title, dim detail and
   pills at the right edge, in columns (the width is worked out at start: a
-  resize shows after the next reload). A channel with `frecency = true` lists
+  resize shows after the next reload). The filter searches the same text as
+  the mod: `filter`, else `display`, else title and detail; for a channel with
+  `filter` or decorated rows that text sits past the right edge, so fzf shows
+  no highlights there. A channel with `frecency = true` lists
   what you used most first, and equal matches keep that order. Not supported:
   tv's themes, remote machines, program icons. The header of the script lists
   the keys and variables it reads.

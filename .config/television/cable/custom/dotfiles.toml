@@ -6,6 +6,9 @@ requirements = ["fd", "bat", "git"]
 [source]
 command = "fd -t f -t l --hidden --exclude .git . \"${XDG_CONFIG_HOME:-$HOME/.config}\" | ${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-rows --root \"${XDG_CONFIG_HOME:-$HOME/.config}\""
 display = "{split:\\t:1}"
+# Used only by herdr-app's tv mod and tv-fzf: what the filter matches, the file name first (so ^foo is a name that
+# starts with foo), then the path
+filter = "{split:\\t:3}  {split:\\t:1}"
 # Used by herdr-app's tv mod and tv-fzf: the files you open most come first (known by path: the git status changes)
 frecency = true
 frecency_key = "{split:\\t:0}"

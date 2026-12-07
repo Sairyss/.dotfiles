@@ -320,7 +320,8 @@ machines itself); the default is `"focused"`.
 
 Row decoration: some channels use these optional `[source]` keys, templates
 like `display`, that tv ignores. A channel sets only the ones it wants; without
-them a row is its `display` text (or, with no `display`, its `filter`, else the title and the detail).
+them a row is its match text: `filter`, else `display`, else the title and the
+detail.
 
 - `color`: a status word. A bar in front of the row and the text take the
   colour and bar shape that `states` gives it. Empty: no bar.
@@ -361,13 +362,16 @@ them a row is its `display` text (or, with no `display`, its `filter`, else the 
   or what the longest title leaves; when they don't fit, the widest shrinks
   first and the last ones are dropped.
 
-`title` and `detail` replace `display` on screen only: filtering and
-highlighting still use `display`, and the match positions are moved onto the
-two parts (the detail is found in `display` first, then the title outside it).
-A channel with no `display` (television's own picker draws colours only for a
-line as printed, so a channel that colours its list there has none) sets
-`filter`, a template for the text the filter matches and highlights; without
-it that text is the title and the detail. tv ignores `filter`.
+`title` and `detail` replace the text on screen only: filtering and
+highlighting use the match text, and the match positions are moved onto the
+two parts (the detail is found in it first, then the title outside it).
+`filter` is a template for the text the filter matches and highlights; it
+comes before `display` (which a channel that colours its list for television's
+own picker doesn't have). Without either, it is the title and the detail. fzf's
+`^` and `$` anchor to its start and end, so the file channels put the file
+name first: `^foo` is a name that starts with foo. tv ignores `filter`;
+tv-fzf searches the same text (past the right edge of its rows, so it shows no
+highlights there).
 
 Such channels end their rows with U+001E (`entry_delimiter`) and the mod gets
 them from `scripts/tv-rows` or `file-rows --ansi` as plain rows, because

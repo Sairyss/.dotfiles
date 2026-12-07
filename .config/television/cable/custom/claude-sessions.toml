@@ -21,7 +21,7 @@ frecency = false
 # newline, the row itself (scripts/tv-rows); the templates below read the fields of either kind. The mod gets the plain rows.
 ansi = true
 entry_delimiter = "\u001e"
-# Used only by herdr-app's tv mod, which has no `display` for these rows: the text its filter matches and highlights
+# Used by herdr-app's tv mod and tv-fzf (tv ignores it): the text the filter searches; the mod also highlights it
 filter = "{split:\t:4}"
 output = "{strip_ansi|split:\n:-1|split:\t:0}"
 # Used only by herdr-app's tv mod (see mods/README.md, "row decoration"): sessions that are open in a terminal get a bar

@@ -17,7 +17,7 @@ live_command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/televisio
 # itself (scripts/tv-rows); the templates below read the fields of either kind. The mod gets the plain rows.
 ansi = true
 entry_delimiter = "\u001e"
-# Used only by herdr-app's tv mod, which has no `display` for these rows: the text its filter matches and highlights
+# Used by herdr-app's tv mod and tv-fzf (tv ignores it): the text the filter searches; the mod also highlights it
 filter = "{split:\\t:1}:{split:\\t:5}  {split:\\t:6}"
 # Used only by herdr-app's tv mod (see mods/README.md, "row decoration"): a bar, the name and a pill in the colour
 # of the git status (scripts/file-rows), and the rest dimmed after the name, like the fff-files channel

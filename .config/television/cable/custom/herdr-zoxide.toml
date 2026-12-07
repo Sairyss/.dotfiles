@@ -13,7 +13,7 @@ command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/sc
 # itself (scripts/tv-rows); the templates below read the fields of either kind. The mod gets the plain rows.
 ansi = true
 entry_delimiter = "\u001e"
-# Used only by herdr-app's tv mod, which has no `display` for these rows: the text its filter matches and highlights
+# Used by herdr-app's tv mod and tv-fzf (tv ignores it): the text the filter searches; the mod also highlights it
 filter = "{split:\t:7}"
 # Used only by herdr-app's tv mod (see mods/README.md, "row decoration"): open workspaces get a green bar, a
 # bold name, the directory dimmed after it and, in this order, pills: the machine (rows of another machine) and "open"; closed zoxide directories are plain

@@ -9,7 +9,7 @@ requirements = ["python3", "git", "bat", "herdr"]
 # `no_sort` keeps fff's order (recently changed first) while the list is filtered.
 command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/fff-files list"
 ansi = true
-# Used only by herdr-app's tv mod, which has no `display` for these rows: the text its filter matches and highlights
+# Used by herdr-app's tv mod and tv-fzf (tv ignores it): the text the filter searches; the mod also highlights it
 filter = "{split:\\t:1}"
 no_sort = true
 frecency = false

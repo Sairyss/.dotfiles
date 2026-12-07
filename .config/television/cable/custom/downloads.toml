@@ -7,6 +7,9 @@ requirements = ["fd", "bat"]
 # newest first (ls -t over fd's batch): the 200 most recent downloads
 command = "fd -t f . \"$HOME/Downloads\" -X ls -t -- 2>/dev/null | head -200 | ${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-rows --no-status --root \"$HOME/Downloads\""
 display = "{split:\\t:1}"
+# Used only by herdr-app's tv mod and tv-fzf: what the filter matches, the file name first (so ^foo is a name that
+# starts with foo), then the path
+filter = "{split:\\t:3}  {split:\\t:1}"
 # Used only by herdr-app's tv mod (see mods/README.md, "row decoration"): a bar, the name and a pill in the colour
 # of the git status (scripts/file-rows), and the rest dimmed after the name, like the fff-files channel
 color = "{split:\\t:2}"

@@ -14,10 +14,9 @@ output = "{strip_ansi|split:\\n:-1|split:\\t:0}"
 no_sort = true
 frecency = false
 # Used only by herdr-app's tv mod and tv-fzf: while you type, matches stay newest first (local branches, then remote
-# ones) as in lazygit instead of best match first. Both match the branch name (`filter` below); tv-fzf also the
-# drawn row (subject, pills)
+# ones) as in lazygit instead of best match first. Both match only the branch name (`filter` below)
 filter_order = "source"
-# Used only by herdr-app's tv mod, which has no `display` for these rows: the text its filter matches and highlights
+# Used by herdr-app's tv mod and tv-fzf (tv ignores it): the text the filter searches; the mod also highlights it
 filter = "{split:\\t:0}"
 # Used only by herdr-app's tv mod and tv-fzf (see mods/README.md, "row decoration"): a bar for the branch you are on and for
 # remote ones, the subject dimmed after the name, and pills for what it is ahead or behind and its age

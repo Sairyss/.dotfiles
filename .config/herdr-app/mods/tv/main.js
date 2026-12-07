@@ -22,9 +22,10 @@
 //          The mod knows no status words itself: every channel brings its own rules.
 //   title_max  optional (a number, px): the widest the title gets (default 420); longer is cut with "…". Once the list is
 //          measured the title gets all the room the badges leave instead, and is cut only when it does not fit
-//   title  the bold part of the row, and detail: the dim part after it. They replace `display` on screen only:
-//          filtering and highlighting still use `display`, whose characters are mapped onto the two parts. With no `display`
-//   filter the text the filter matches and highlights, when there is no `display` (tv ignores it): else title and detail
+//   title  the bold part of the row, and detail: the dim part after it. They replace the text on screen only:
+//          filtering and highlighting use the match text, whose characters are mapped onto the two parts
+//   filter the match text: what the filter searches and highlights (tv ignores it; tv-fzf searches it too). Without it:
+//          `display`, else title and detail, else the row
 //   program a program's name or key (an agent's `app`, e.g. the one a terminal reports): the row starts with that
 //          program's icon from the app's program table, as the agents list draws it. Only programs of agents the app lists
 //          right now have one: unknown or not running: no icon, no gap.
@@ -522,6 +523,7 @@ class Entry {
   get title() { return this.d.title; }
   get detail() { return this.d.detail; }
   get tAt() { return this.d.tAt; }
+  get tAt2() { return this.d.tAt2; }
   get dAt() { return this.d.dAt; }
 }
 
@@ -539,9 +541,13 @@ function decorate(clean, text, src) {
       break;
     }
   }
+  // and its last occurrence, when the text repeats it (a file channel matches "name  path", whose path ends with the
+  // name): matches there are drawn on the title too, so `txt$` or `foo/bar` light up the name
+  const last = title ? text.lastIndexOf(title) : -1;
+  const tAt2 = last > tAt && tAt >= 0 && (dAt < 0 || last >= dAt + detail.length || last + title.length <= dAt) ? last : -1;
   const badges = (Array.isArray(src.badges) ? src.badges : [])
     .map((b) => ({ text: (BADGE_FORMATS[b.format] ?? String)(field(b.text)).replace(/_/g, " "), color: field(b.color), icon: b.icon ?? "", max: Number(b.max) || 0 }));
-  return { status: field(src.color).toLowerCase(), program: field(src.program).toLowerCase(), badges, title, detail, tAt, dAt };
+  return { status: field(src.color).toLowerCase(), program: field(src.program).toLowerCase(), badges, title, detail, tAt, tAt2, dAt };
 }
 
 // ---- The mod ----
@@ -921,12 +927,13 @@ export default class Tv extends View {
         .slice(0, MAX_ENTRIES)
         .map((raw) => {
           const clean = stripAnsi(raw);
-          // no `display` (tv needs none for rows it colours itself): the match text is `filter`, else the title and the
-          // detail, else the row
+          // the match text: `filter` (what the channel says is matched, as tv-fzf reads it too), else `display`, else
+          // the title and the detail, else the row
           const part = (tpl) => (tpl ? stripAnsi(expand(tpl, clean, { quote: false })).replace(/\s+/g, " ").trim() : "");
-          const tpl = display || src2.filter;
+          const tpl = src2.filter || display;
           const own = tpl ? "" : [part(src2.title), part(src2.detail)].filter(Boolean).join("  ");
-          const text = (tpl ? stripAnsi(expand(tpl, clean, { quote: false })) : own || clean).replace(/\t/g, "    ");
+          // (trimmed, as tv-fzf trims it: `^foo` must not depend on a leading space)
+          const text = (tpl ? stripAnsi(expand(tpl, clean, { quote: false })).trim() : own || clean).replace(/\t/g, "    ");
           return new Entry(clean, text, src2);
         });
       if (!live) this.entries = this.byFrecency(this.entries);
@@ -1553,7 +1560,7 @@ export default class Tv extends View {
     const titleMax = room ? Math.max(60, room - (bar ? 5 : 0) - (logo ? 14 : 0) - pillsW - (items - 1) * 6 - keep - 4) : Number(src.title_max) || 420;
     const parts = e.title
       ? [
-          h_flex().flex_none().max_w(titleMax).truncate().font_semibold().children(this.segs(t, e.title, e.tAt >= 0 ? slice(e.tAt, e.title.length) : null, c)),
+          h_flex().flex_none().max_w(titleMax).truncate().font_semibold().children(this.segs(t, e.title, e.tAt >= 0 ? [...slice(e.tAt, e.title.length), ...(e.tAt2 >= 0 ? slice(e.tAt2, e.title.length) : [])] : null, c)),
           ...(e.detail ? [h_flex().flex_1().min_w(0).overflow_hidden().ml(10).text_size(12).text_color(t.dim).children(this.segs(t, e.detail, e.dAt >= 0 ? slice(e.dAt, e.detail.length) : null))] : []),
         ]
       : [h_flex().flex_1().min_w(0).overflow_hidden().children(this.segs(t, e.text, pos, c))];

@@ -6,8 +6,8 @@ requirements = ["git", "bat"]
 [source]
 command = "cd \"$(git rev-parse --show-toplevel)\" && git -c core.quotePath=false ls-files | ${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-rows --ansi ${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/cable/custom/git-files.toml"
 ansi = true
-# Used only by herdr-app's tv mod, which has no `display` for these rows: the text its filter matches and highlights
-filter = "{split:\\t:1}"
+# Used by herdr-app's tv mod and tv-fzf (tv ignores it): the text the filter searches; the mod also highlights it
+filter = "{split:\\t:3}  {split:\\t:1}"
 # Used only by herdr-app's tv mod (see mods/README.md, "row decoration"): a bar, the name and a pill in the colour
 # of the git status (scripts/file-rows), and the rest dimmed after the name, like the fff-files channel
 color = "{strip_ansi|split:\\t:2}"
