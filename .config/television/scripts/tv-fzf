@@ -638,7 +638,8 @@ def build(path, c, query, extra, state):
         fzf.append("--tiebreak=index")
     if query:
         fzf += ["--query", query]
-    binds = []
+    # ctrl-d/ctrl-u (PAGE_KEYS) first, so a channel's own ctrl-d (delete) bound below wins
+    binds = list(PAGE_KEYS[:2])
     if live:
         # the query is the command's, not a filter: fzf only lists, and the cursor goes back to the best match
         fzf.append("--disabled")
@@ -651,6 +652,8 @@ def build(path, c, query, extra, state):
         if pv.get("offset"):
             win += ",+{4}-/3"
         fzf += ["--preview", f"{me('_preview', path, '{s3}', '{q}')}", "--preview-window", win]
+        # page keys scroll the preview by half (PAGE_KEYS); shift-up/down, fzf's own, a line
+        binds += PAGE_KEYS[2:]
         if panel.get("header"):
             binds.append(f"focus:transform-preview-label({me('_render', path, 'ui.preview_panel.header', '{s3}')})")
     if panel.get("footer"):
@@ -679,13 +682,20 @@ def build(path, c, query, extra, state):
     return fzf + extra
 
 
+# ctrl-d/ctrl-u half a page of the list, page keys half the preview, as in herdr-app's tv mod (fzf's own ctrl-d quits on
+# an empty query, its ctrl-u clears it)
+PAGE_KEYS = ["ctrl-d:half-page-down", "ctrl-u:half-page-up", "page-up:preview-half-page-up",
+             "page-down:preview-half-page-down"]
+
+
 def pick_channel():
     ch = channels()
     rows = "\n".join(f"{n}\t{summary(c)}" for n, (_, c) in sorted(ch.items()))
     r = subprocess.run(
         [os.environ.get("TV_FZF_BIN", "fzf"), "--delimiter", "\t", "--with-nth=1", "--layout=reverse", "--cycle",
          "--border=rounded",
-         "--border-label", " channels ", "--preview", "echo {2}", "--preview-window", "down,5,wrap"],
+         "--border-label", " channels ", "--preview", "echo {2}", "--preview-window", "down,5,wrap",
+         *[x for k in PAGE_KEYS for x in ("--bind", k)]],
         input=rows, text=True, stdout=subprocess.PIPE,
     )  # fmt: skip
     return r.stdout.split("\t")[0] if r.returncode == 0 else None

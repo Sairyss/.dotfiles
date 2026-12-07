@@ -585,6 +585,12 @@ function osc52Text(out) {
   return text;
 }
 
+const FZF_MAX = 1000; // fzf's best matches the mod reads back; all rows are searched (see fzfSearch)
+const FZF_ROW = 100000;
+// a row's first FZF_ROW characters, not ending in half a surrogate pair (a write of half a character can fail)
+const cutRow = (t) => (t.length <= FZF_ROW ? t : t.slice(0, /[\ud800-\udbff]/.test(t[FZF_ROW - 1]) ? FZF_ROW - 1 : FZF_ROW));
+const FZF_PART = 300000; // characters of rows in one file for fzf (see fzfSearch)
+const FZF_FAILS = 3;
 const FZF_DEBOUNCE = 80; // ms of no typing before fzf is asked (see "fzf as the filter")
 const SCROLL_GUTTER = 10; // px kept free at the right of a list for its scrollbar thumb (4px wide, 2px from the edge)
 const POPUP_H = 880, GAP = 10, ROW = 30, PREVIEW_FONT = 13, LINE = 17, MAX_ENTRIES = 100000, MAX_SHOWN = 2000, PREVIEW_LINES = 600;
@@ -598,6 +604,9 @@ const PREFETCH = true;
 // (shared "tv.carry"); the app reports no focused terminal then, so the one that was focused goes along.
 const MAX_KEYS = ["alt-m"];
 const NAV = { up: -1, down: 1, pageup: -10, pagedown: 10 }; // (ctrl-n/ctrl-p are free for the channels' actions)
+// Scroll the preview, as in tv's config and fzf: pageup/pagedown half its height (they move the list by 10 rows when
+// there's no preview to scroll), shift-up/shift-down a line. A markdown preview scrolls itself (wheel) only.
+const PREVIEW_KEYS = { pageup: -0.5, pagedown: 0.5, "shift-up": -1, "shift-down": 1 };
 
 // Everything a channel runs (source, preview, actions) knows it runs for the app: its scripts then talk to the app's
 // spaces (herdr-app) instead of the terminal UI's, and herdr-run places commands from the terminal that was focused.
@@ -823,6 +832,7 @@ export default class Tv extends View {
     this.srcIdx = 0;
     this.entries = [];
     this.view = [];
+    this.matchTotal = null;
     this.sel = 0;
     this.cache.clear();
     this.preview = { key: null, lines: null, busy: false };
@@ -872,6 +882,7 @@ export default class Tv extends View {
     this.srcIdx = i;
     this.entries = [];
     this.view = [];
+    this.matchTotal = null;
     this.sel = 0;
     this.cache.clear();
     this.preview = { key: null, lines: null, busy: false };
@@ -1039,21 +1050,34 @@ export default class Tv extends View {
     if (!this.fzfOpt || !terms.length || !this.entries.length || this.liveCommand()) return false;
     // one line per row, "index US text": fzf matches the text (field 2) and prints the whole line back
     if (this.fzfIn?.entries !== this.entries) {
-      const text = this.entries.map((e, i) => `${i}\x1f${e.text.replace(/[\x1f\r\n]/g, " ")}`).join("\n") + "\n";
-      // (a write that fails is seen by the query that waits for it: the mod's matcher from then on)
-      // a new file per list (writeTextFile only creates one with `null`); the one before is removed
-      const old = this.fzfIn?.path, path = `${this.fzfDir}/rows-${(this.fzfGen = (this.fzfGen ?? 0) + 1)}.txt`;
-      const written = writeTextFile(path, text, null).then(() => true, () => false);
-      if (old) exec("rm", ["-f", "--", old]).catch(() => {});
-      this.fzfIn = { entries: this.entries, written, path };
+      // New files per list (writeTextFile only creates one with `null`), PREFIX-0001.txt, ...: the host writes at most
+      // 1 MiB a file, so the rows go in parts of FZF_PART characters (3 bytes a character at most: under 1 MiB), and
+      // fzf reads them back in order. The parts of the list before are removed. (A write that fails is seen by the
+      // query that waits for it: the mod's matcher for that query, and a toast.)
+      const old = this.fzfIn?.prefix, prefix = `${this.fzfDir}/rows-${(this.fzfGen = (this.fzfGen ?? 0) + 1)}`;
+      const parts = [];
+      let part = "";
+      this.entries.forEach((e, i) => {
+        // (a row's first FZF_ROW characters: one huge row must not make a part over the host's limit)
+        const line = `${i}\x1f${cutRow(e.text).replace(/[\x1f\r\n]/g, " ")}\n`;
+        if (part.length + line.length > FZF_PART && part) (parts.push(part), (part = ""));
+        part += line;
+      });
+      if (part) parts.push(part);
+      const written = Promise.all(parts.map((t, k) => writeTextFile(`${prefix}-${String(k + 1).padStart(4, "0")}.txt`, t, null)))
+        .then(() => "", (err) => `writing ${prefix}-*.txt: ${err?.message ?? err}`);
+      if (old) exec("sh", ["-c", 'rm -f -- "$1"-*.txt', "sh", old]).catch(() => {});
+      this.fzfIn = { entries: this.entries, written, prefix, parts: parts.length };
     }
     const q = this.query, tok = (this.fzfTok = (this.fzfTok ?? 0) + 1);
     // `filter_order = "source"`: the matches keep the order of the list. A channel with frecency: its list is most
     // used first (see "Frecency of entries"), and fzf's equal matches keep that order
     const src = this.ch.def.source ?? {};
     const order = src.filter_order === "source" ? ["--no-sort"] : frecencyOn(this.ch.def) ? ["--tiebreak=index"] : [];
-    const args = [`--filter=${q}`, "--delimiter", "\x1f", "--nth", "2", ...order];
-    const written = this.fzfIn.written, input = this.fzfIn.path, entries = this.entries, selAt = this.sel;
+    // (the separator as fzf's regex `\x1f`, not the character itself: the host refuses control characters in arguments)
+    // (control characters, such as a pasted tab, as spaces: the host refuses them in arguments; words split on both)
+    const args = [`--filter=${q.replace(/[\x00-\x1f\x7f]/g, " ")}`, "--delimiter", "\\x1f", "--nth", "2", ...order];
+    const written = this.fzfIn.written, input = this.fzfIn.prefix, nParts = this.fzfIn.parts, entries = this.entries, selAt = this.sel;
     this.fzfWait = tok; // (see press(): a key that acts on the selection doesn't wait for the answer)
     cx.spawn(async (cx) => {
       // typing on: only the last query is asked (the list stays as it is meanwhile)
@@ -1061,26 +1085,42 @@ export default class Tv extends View {
       if (this.closed || tok !== this.fzfTok || q !== this.query) return;
       let r;
       try {
-        if (!(await written)) throw new Error("the rows could not be written");
+        const werr = await written;
+        if (werr) throw new Error(werr);
         // the user's FZF_DEFAULT_OPTS (--exact, ...) must not change the query language the hint describes
-        const env = ["FZF_DEFAULT_OPTS=", "FZF_DEFAULT_OPTS_FILE=", `TV_FZF_IN=${input}`];
-        r = await exec("env", [...env, "sh", "-c", 'exec "$0" "$@" < "$TV_FZF_IN"', this.fzfBin, ...args], { timeout: 10000 });
-      } catch {
-        r = { code: 2, stdout: "" };
+        // fzf searches every row; only its best FZF_MAX matches come back, then "#TOTAL", the number of all matches
+        // (pipefail: the exit status is fzf's, 1 for no match)
+        const env = ["FZF_DEFAULT_OPTS=", "FZF_DEFAULT_OPTS_FILE=", `TV_FZF_IN=${input}`, `TV_FZF_MAX=${FZF_MAX}`, `TV_FZF_PARTS=${nParts}`];
+        // (a part of the rows gone, e.g. a cleaned tmp: an error, not "no match" or fewer matches)
+        const pipe = 'set -o pipefail; for ((k = 1; k <= TV_FZF_PARTS; k++)); do f=$(printf "%s-%04d.txt" "$TV_FZF_IN" "$k"); [ -e "$f" ] || { echo "$f is gone" >&2; exit 3; }; done; cat "$TV_FZF_IN"-*.txt | "$0" "$@" | awk -v n="$TV_FZF_MAX" \'NR <= n; END { print "#" NR }\'';
+        r = await exec("env", [...env, "bash", "-c", pipe, this.fzfBin, ...args], { timeout: 10000 });
+      } catch (err) {
+        r = { code: 2, stdout: "", stderr: String(err?.message ?? err) };
       }
       if (this.closed || tok !== this.fzfTok || q !== this.query || entries !== this.entries) return;
       this.fzfWait = null;
       if (r.code !== 0 && r.code !== 1) {
-        // fzf failed (1 is "no match"): the mod's matcher from now on
-        this.fzfOpt = null;
+        // fzf failed (1 is "no match"): the mod's matcher for this query; said once per picker, with the reason
+        // The rows are written again for the next query (their files may be gone); after FZF_FAILS failures in a row
+        // the mod's matcher takes over for the picker, so a broken fzf doesn't slow every keystroke
+        this.fzfIn = { prefix: this.fzfIn?.prefix }; // (no list: the next query writes one, and removes these)
+        if ((this.fzfFails = (this.fzfFails ?? 0) + 1) >= FZF_FAILS) this.fzfOpt = null;
+        if (!this.fzfWarned) {
+          this.fzfWarned = true;
+          notify({ title: "tv: fzf failed, the built-in matcher filters", body: (r.stderr || `exit ${r.code}`).trim().slice(-200), level: "warning" });
+        }
         this.refilter(true);
       } else {
-        // every match, as the mod's matcher keeps them; their marks are worked out for the rows drawn only (posOf)
+        // fzf's best FZF_MAX matches, in its order (the count says how many there are in all); their marks are worked out for the rows drawn only (posOf)
+        this.fzfFails = 0;
         const hits = [];
+        let total = null;
         for (const l of r.stdout.split("\n")) {
+          if (l[0] === "#") total = Number(l.slice(1));
           const k = l.indexOf("\x1f"), i = k < 0 ? -1 : Number(l.slice(0, k));
           if (entries[i]) hits.push({ i, pos: undefined });
         }
+        this.matchTotal = Number.isFinite(total) && total > hits.length ? total : null;
         this.markTerms = terms;
         const moved = this.sel !== selAt;
         this.view = hits;
@@ -1096,6 +1136,7 @@ export default class Tv extends View {
   }
 
   refilter(resetSel) {
+    this.matchTotal = null; // (all matches are in the view: see fzfSearch for when only the best are)
     this.fzfWait = null; // the list is up to date now (an answer still on its way replaces it when it comes)
     const terms = parseQuery(this.query);
     if (this.liveCommand()) {
@@ -1318,6 +1359,16 @@ export default class Tv extends View {
   // scrolls the preview to the line of preview.offset (a template giving a 1-based line), else to the top. With
   // `keep` (the same group as the preview before) the text only moves when the line is not comfortably in view,
   // and then just far enough: stepping through the matches of a file doesn't make the whole text jump.
+  // by: a fraction of the preview's height (-0.5, 0.5) or lines (-1, 1). False when the channel has no preview; with
+  // one, the key is used even when there is nothing to scroll (loading, empty, markdown), so it never moves the list
+  scrollPreview(by) {
+    if (!this.ch?.def.preview?.command) return false;
+    if (this.preview.format || !this.preview.lines?.length || !this.previewH) return true;
+    const px = Math.abs(by) < 1 ? Math.max(LINE, Math.floor((this.previewH * Math.abs(by)) / LINE) * LINE) : LINE;
+    this.previewPx = Math.max(0, this.previewPx + Math.sign(by) * px); // (windowed() keeps it above the end)
+    return true;
+  }
+
   previewTo(entry, keep = false) {
     const tpl = this.ch.def.preview?.offset;
     const line = tpl ? Number(expand(tpl, entry.raw, { quote: false })) : 0;
@@ -1422,7 +1473,23 @@ export default class Tv extends View {
       return cx.notify();
     }
     if (this.ch) {
-      if (this.fzfSearch(cx, parseQuery(this.query))) return cx.notify(); // the list follows when fzf answers
+      const terms = parseQuery(this.query);
+      if (this.fzfSearch(cx, terms)) return cx.notify(); // the list follows when fzf answers
+      if (terms.length && this.entries.length > 2000) {
+        // the mod's own matcher on a long list: once typing pauses, as fzf is asked (it takes a while per keystroke)
+        // (press(): a key that acts filters first, as for a pending fzf answer, and this one is dropped)
+        const q = this.query, entries = this.entries, selAt = this.sel;
+        const tok = (this.fzfWait = this.fzfTok = (this.fzfTok ?? 0) + 1);
+        cx.spawn(async (cx) => {
+          await cx.sleep(FZF_DEBOUNCE);
+          if (this.closed || tok !== this.fzfTok || this.fzfWait !== tok || q !== this.query || entries !== this.entries) return;
+          // the selection moved meanwhile: it stays where the user put it
+          this.refilter(this.sel === selAt);
+          cx.notify();
+          this.schedulePreview(cx);
+        });
+        return cx.notify();
+      }
       this.refilter(true);
     } else (this.sel = 0), this.toTop(); // the channel list filters in render()
     cx.notify();
@@ -1456,6 +1523,7 @@ export default class Tv extends View {
     if (k === "escape") return this.dismiss(), cx.stop_propagation();
     if (this.ch && k !== "enter" && this.bindings()[k]) return this.act(this.bindings()[k], cx), cx.stop_propagation();
     if (MAX_KEYS.includes(k)) return this.toggleMax(), cx.stop_propagation();
+    if (k in PREVIEW_KEYS && this.scrollPreview(PREVIEW_KEYS[k])) return stop();
     if (k in NAV) return this.move(NAV[k], cx), cx.stop_propagation();
     // like neovim: half the visible rows (a channel's own ctrl-d, such as "delete", was taken above)
     if (k === "ctrl-d" || k === "ctrl-u") return this.move((k === "ctrl-d" ? 1 : -1) * Math.max(2, Math.floor(this.listPx / ROW / 2)), cx), cx.stop_propagation();
@@ -1733,7 +1801,11 @@ export default class Tv extends View {
     const inChannel = !!this.ch;
     const rows = inChannel ? null : this.channelRows();
     const srcs = inChannel ? sourcesOf(this.ch.def) : [];
-    const count = inChannel ? `${this.view.length}${this.view.length === this.entries.length ? "" : ` / ${this.entries.length}`}` : `${rows.length}`;
+    // matches / rows; with fzf's best FZF_MAX of more matches shown: "1000 of 6444 / 19859"
+    const matches = this.matchTotal ?? this.view.length;
+    const count = inChannel
+      ? `${this.view.length < matches ? `${this.view.length} of ` : ""}${matches}${matches === this.entries.length ? "" : ` / ${this.entries.length}`}`
+      : `${rows.length}`;
     const hasPreview = inChannel && !!this.ch.def.preview?.command;
     this.listPx = inChannel ? this.split(hasPreview, this.ch.def.ui?.layout === "portrait").list : this.bodyH;
     const portrait = this.ch?.def.ui?.layout === "portrait";

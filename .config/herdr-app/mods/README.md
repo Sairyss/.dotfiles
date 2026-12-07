@@ -216,8 +216,11 @@ channel whose tools (`requirements`) are missing is marked. Enter opens a
 channel:
 type to filter, up/down to move (a single step wraps
 around at the first and last row), `ctrl-d`/`ctrl-u` half a page (a channel that
-binds `ctrl-d` itself keeps its own action), enter or a click to run the enter
-action, `esc` to close.
+binds `ctrl-d` itself keeps its own action), `pageup`/`pagedown` scroll the
+preview by half its height (as in tv and tv-fzf) and `shift-up`/`shift-down`
+by a line (as in tv-fzf); without a preview the page keys move 10 rows, and a
+markdown preview ignores them (it scrolls with the wheel only), enter or a click to run the enter action, `esc`
+to close.
 
 `alt-m`, the icon next to Esc or the footer chip makes it full screen
 and back to the usual size (`width` in `mods/tv/mod.json`). An overlay can't be
@@ -267,12 +270,17 @@ filter's words only mark the rows). Words must all match; a capital makes a
 word case sensitive.
 
 The words are matched and ranked by fzf itself: the mod writes the rows of the
-list once to a file in a private folder (`mktemp -d` in `$XDG_RUNTIME_DIR`,
+list once to files in a private folder (`mktemp -d` in `$XDG_RUNTIME_DIR`,
 which is memory only, else `/tmp`; never under `~/.config`), because the
-host's `exec` can't feed a command's stdin. It runs `fzf --filter` on that file
-for every query and draws the matches in fzf's order, after a short pause in
-typing. The folder is removed when the picker closes. If the file can't be
-written, the mod's own matcher filters instead. That needs
+host's `exec` can't feed a command's stdin. The rows go in parts of 300,000
+characters, as the host writes at most 1 MiB a file. It runs `fzf --filter` on
+them for every query, after a short pause in typing. fzf searches every row,
+but only its best 1,000 matches come back and are drawn, in fzf's order; the
+count then says so: `1000 of 6444 / 19859` (shown, matches, rows). The folder
+is removed when the picker closes. If the files can't be written or fzf fails,
+the mod's own matcher filters that query instead, and a toast says why (once
+per picker); after three failures in a row it filters for the rest of the
+picker. That needs
 `fzf` on this computer (`$TV_FZF_BIN`, else `PATH`, else `~/.local/bin`,
 `~/.fzf/bin`, `/opt/homebrew/bin` or `/usr/local/bin`). `FZF_DEFAULT_OPTS` is
 cleared for it, so the query language stays the one below. A channel with a
