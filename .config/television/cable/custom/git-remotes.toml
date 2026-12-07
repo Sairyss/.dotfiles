@@ -18,11 +18,11 @@ prefetch = false
 
 [ui.preview_panel]
 header = "{split:\\t:0}"
-footer = "^f: fetch  ^d: remove  ^y: copy name"
+footer = "^f: fetch  ^x: remove  ^y: copy name"
 
 [keybindings]
 ctrl-f = "actions:fetch"
-ctrl-d = "actions:remove"
+ctrl-x = "actions:remove"
 ctrl-y = "actions:copy"
 
 [actions.fetch]

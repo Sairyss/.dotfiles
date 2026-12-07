@@ -39,12 +39,12 @@ command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/sc
 
 [ui.preview_panel]
 header = "{strip_ansi|split:\\n:-1|split:\\t:2}  ({strip_ansi|split:\\n:-1|split:\\t:4})"
-footer = "enter: jump to the agent  ^b: next finished/blocked  ^d: close its tab"
+footer = "enter: jump to the agent  ^b: next finished/blocked  ^x: close its tab"
 
 [keybindings]
 enter = "actions:focus"
 ctrl-b = "actions:waiting"
-ctrl-d = "actions:close"
+ctrl-x = "actions:close"
 
 [actions.focus]
 description = "Show the agent's space and tab and focus its terminal (herdr-app do pane.focus)"

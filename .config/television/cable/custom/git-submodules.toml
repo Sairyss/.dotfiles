@@ -34,10 +34,10 @@ command = "git -C '{strip_ansi|split:\\n:-1|split:\\t:0}' log --oneline -10 --co
 
 [ui.preview_panel]
 header = "{strip_ansi|split:\\n:-1|split:\\t:0}"
-footer = "^u: update (init, recursive)  ^s: sync the URL  ^y: copy path"
+footer = "⌥u: update (init, recursive)  ^s: sync the URL  ^y: copy path"
 
 [keybindings]
-ctrl-u = "actions:update"
+alt-u = "actions:update"
 ctrl-s = "actions:sync"
 ctrl-y = "actions:copy"
 

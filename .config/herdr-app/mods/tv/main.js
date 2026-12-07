@@ -814,12 +814,21 @@ export default class Tv extends View {
     const frec = frecTable(CHANNELS);
     const hot = (c) => frecOf(frec, c.name);
     const terms = parseQuery(this.query);
+    // a channel whose name is the query comes first, then names that start with it, then names that contain it: the
+    // fuzzy score (which also reads the description and the frecency) only orders channels within the same tier
+    // (from the parsed term, so `^tel` or `'tel` rank like `tel`; several terms or a negated one: no tiers)
+    const only = terms.length === 1 && terms[0].length === 1 && !terms[0][0].neg ? terms[0][0] : null;
+    const q = only ? String(only.s ?? "").toLowerCase() : "";
+    const tier = (c) => {
+      const n = c.name.toLowerCase();
+      return !q ? 0 : n === q ? 3 : n.startsWith(q) ? 2 : n.includes(q) ? 1 : 0;
+    };
     const out = [];
     for (const c of this.channels ?? []) {
       const m = terms.length ? matchQuery(terms, `${c.name} ${c.desc}`) : { score: 0, pos: [] };
-      if (m) out.push({ c, score: m.score + frecBonus(hot(c)), hot: hot(c), pos: m.pos.filter((i) => i < c.name.length) });
+      if (m) out.push({ c, tier: tier(c), score: m.score + frecBonus(hot(c)), hot: hot(c), pos: m.pos.filter((i) => i < c.name.length) });
     }
-    out.sort((a, b) => b.score - a.score || b.hot - a.hot || Number(b.c.custom) - Number(a.c.custom) || a.c.name.localeCompare(b.c.name));
+    out.sort((a, b) => b.tier - a.tier || b.score - a.score || b.hot - a.hot || Number(b.c.custom) - Number(a.c.custom) || a.c.name.localeCompare(b.c.name));
     return out;
   }
 
@@ -1525,7 +1534,7 @@ export default class Tv extends View {
     if (MAX_KEYS.includes(k)) return this.toggleMax(), cx.stop_propagation();
     if (k in PREVIEW_KEYS && this.scrollPreview(PREVIEW_KEYS[k])) return stop();
     if (k in NAV) return this.move(NAV[k], cx), cx.stop_propagation();
-    // like neovim: half the visible rows (a channel's own ctrl-d, such as "delete", was taken above)
+    // like neovim: half the visible rows (channels must not bind ctrl-d/ctrl-u)
     if (k === "ctrl-d" || k === "ctrl-u") return this.move((k === "ctrl-d" ? 1 : -1) * Math.max(2, Math.floor(this.listPx / ROW / 2)), cx), cx.stop_propagation();
     if (k in HISTORY_KEYS) return this.stepHistory(HISTORY_KEYS[k], cx), cx.stop_propagation();
     if (k === "ctrl-t" && this.ch) return this.back(cx), cx.stop_propagation();

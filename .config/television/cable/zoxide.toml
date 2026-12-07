@@ -13,7 +13,7 @@ command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/sc
 
 [keybindings]
 enter = "actions:cd"
-ctrl-d = "actions:remove"
+ctrl-x = "actions:remove"
 
 [actions.cd]
 description = "Change to the selected directory"

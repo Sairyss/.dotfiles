@@ -27,11 +27,11 @@ command = "git show --color=always '{split:\\t:0}' --"
 
 [ui.preview_panel]
 header = "{split:\\t:0}"
-footer = "enter: check it out  ^d: delete the tag  ^y: copy name"
+footer = "enter: check it out  ^x: delete the tag  ^y: copy name"
 
 [keybindings]
 enter = "actions:checkout"
-ctrl-d = "actions:delete"
+ctrl-x = "actions:delete"
 ctrl-y = "actions:copy"
 
 [actions.checkout]

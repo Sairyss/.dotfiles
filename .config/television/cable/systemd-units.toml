@@ -21,7 +21,7 @@ ctrl-s = "actions:start"
 f2 = "actions:stop"
 ctrl-r = "actions:restart"
 ctrl-e = "actions:enable"
-ctrl-d = "actions:disable"
+ctrl-x = "actions:disable"
 
 [actions.start]
 description = "Start the selected service"

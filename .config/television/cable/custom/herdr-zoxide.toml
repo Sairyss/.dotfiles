@@ -34,15 +34,14 @@ command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/sc
 [ui.preview_panel]
 header = "{strip_ansi|split:\n:-1|split:\t:2}  {strip_ansi|split:\n:-1|split:\t:5}"
 # tv's status bar can't list a channel's own keys, so they are shown here
-footer = "enter: jump  ^e: nvim  ^g: lazygit  ^a: claude  ^d: close workspace"
+footer = "enter: jump  ^e: nvim  ^g: lazygit  ^a: claude  ^x: close workspace"
 
 [keybindings]
 enter = "actions:open"
 ctrl-e = "actions:nvim"
 ctrl-g = "actions:lazygit"
 ctrl-a = "actions:claude"
-ctrl-d = "actions:close"
-# ctrl-x = "actions:remove"
+ctrl-x = "actions:close"
 
 [actions.open]
 description = "Jump to the directory (herdr-run: this pane if idle, else the workspace open there, else a new one)"

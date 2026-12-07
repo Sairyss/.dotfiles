@@ -12,7 +12,7 @@ env = { BAT_THEME = "ansi" }
 
 [keybindings]
 enter = "actions:open"
-ctrl-d = "actions:delete"
+ctrl-x = "actions:delete"
 ctrl-m = "actions:move"
 
 [actions.open]

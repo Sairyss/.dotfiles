@@ -44,11 +44,11 @@ command = "git show -p --stat --pretty=fuller --color=always '{strip_ansi|split:
 
 [ui.preview_panel]
 header = "{strip_ansi|split:\\n:-1|split:\\t:0}"
-footer = "enter: switch to it  ^d: delete (local)  ^y: copy name"
+footer = "enter: switch to it  ^x: delete (local)  ^y: copy name"
 
 [keybindings]
 enter = "actions:checkout"
-ctrl-d = "actions:delete"
+ctrl-x = "actions:delete"
 ctrl-y = "actions:copy"
 
 [actions.checkout]

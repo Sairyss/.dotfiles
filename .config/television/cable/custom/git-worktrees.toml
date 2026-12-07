@@ -35,11 +35,11 @@ command = "cd '{strip_ansi|split:\\n:-1|split:\\t:0}' && git log --oneline -10 -
 
 [ui.preview_panel]
 header = "{strip_ansi|split:\\n:-1|split:\\t:1}  {strip_ansi|split:\\n:-1|split:\\t:0}"
-footer = "enter: go there  ^d: remove  ^y: copy path"
+footer = "enter: go there  ^x: remove  ^y: copy path"
 
 [keybindings]
 enter = "actions:cd"
-ctrl-d = "actions:remove"
+ctrl-x = "actions:remove"
 ctrl-y = "actions:copy"
 
 [actions.cd]

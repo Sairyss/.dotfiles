@@ -101,7 +101,8 @@ Before copying a block between scripts, check whether it belongs in a library.
   television's own keys and can't be extended. A channel's own keys go in the
   preview panel footer (`[ui.preview_panel] footer`), which is only visible
   while the preview is shown. The action picker (`ctrl-x` by default) lists
-  every action with its description.
+  every action with its description (a channel that binds `ctrl-x` hides it,
+  see "Keys" below).
 - **An action without a key never runs.** Bind it in `[keybindings]`.
 - **Previews run on every selection change.** Keep them cheap. A directory
   preview uses `dir-preview`, whose `--git-ignore` keeps `node_modules` and
@@ -164,6 +165,22 @@ What this costs in tv:
 tv has no live search: a channel's `live_command` is read only by the mod (tv
 0.15.9 runs the source once and filters it itself; see television issue #973).
 
-`config.toml` binds `ctrl-d` and `ctrl-u` to a page down and up of the results
-(a channel that binds `ctrl-d` itself keeps its action); `ctrl-u` no longer
-clears the filter, use `ctrl-w`. The mod moves half a page, as neovim does.
+## Keys
+
+`config.toml` binds `ctrl-d` and `ctrl-u` to a page down and up of the results;
+`ctrl-u` no longer clears the filter, use `ctrl-w`. The mod and tv-fzf move
+half a page, as neovim does.
+
+A channel's `[keybindings]` must not take the keys reserved for navigation and
+filter editing: `up`/`down`, `ctrl-d`/`ctrl-u`, page keys, `ctrl-w`, `ctrl-v`,
+`alt-d`, or the other keys of `config.toml`. `ctrl-n`/`ctrl-p`,
+`ctrl-j`/`ctrl-k` and `ctrl-a`/`ctrl-e` are free for a channel's actions (its
+key wins in tv, the mod and tv-fzf; `procs` binds `ctrl-k`, `git-stash` binds
+`ctrl-p`). Keys that work the same everywhere:
+
+- Delete, remove, drop or close the selected entry: `ctrl-x`. In plain `tv`
+  this hides the action picker (also `ctrl-x`) in that channel; the mod and
+  tv-fzf have none.
+- Update or upgrade it: `alt-u`.
+- No `ctrl-shift-*`: fzf can't bind it, and most terminals send it as the
+  plain `ctrl` key.

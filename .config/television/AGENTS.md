@@ -52,6 +52,8 @@ are documented in `~/.config/herdr-app/mods/README.md`.
 - Every key a channel binds is in its footer, including `ctrl-s` when it has
   several sources.
 - Don't bind `ctrl-m` or `ctrl-i`: most terminals send them as Enter and Tab.
+- Don't bind a reserved navigation or filter key (`ctrl-d`, `ctrl-u`,
+  `ctrl-w`, ...): delete is `ctrl-x`, update `alt-u`. See "Keys" in `README.md`.
 - Don't change what an existing key does (Enter above all) unless asked.
 - A channel whose `live_command` has a query language of its own sets
   `[ui] filter_help`, so the hint under the filter describes that language.

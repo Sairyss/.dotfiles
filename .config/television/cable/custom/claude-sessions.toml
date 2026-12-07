@@ -48,11 +48,11 @@ layout = "landscape"
 size = 60
 header = "Session: {strip_ansi|split:\n:-1|split:\t:1}"
 border_type = "rounded"
-footer = "enter: go to it if open, else resume  ^d: delete  ^s: this space / all projects"
+footer = "enter: go to it if open, else resume  ^x: delete  ^s: this space / all projects"
 
 [keybindings]
 enter = "actions:resume"
-ctrl-d = "actions:delete"
+ctrl-x = "actions:delete"
 
 [actions.resume]
 description = "Go to the session if it is already open in a herdr terminal; else resume it from its directory: in this pane if idle (cd first if needed), else in the workspace already open there, else a new workspace"

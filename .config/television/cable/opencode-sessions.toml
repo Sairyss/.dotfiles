@@ -23,7 +23,7 @@ border_type = "rounded"
 [keybindings]
 shortcut = "f4"
 enter = "actions:resume"
-ctrl-d = "actions:delete"
+ctrl-x = "actions:delete"
 
 [actions.resume]
 description = "Resume session"

@@ -215,8 +215,8 @@ lists the channels, the ones you used most first, then `custom` ones; a
 channel whose tools (`requirements`) are missing is marked. Enter opens a
 channel:
 type to filter, up/down to move (a single step wraps
-around at the first and last row), `ctrl-d`/`ctrl-u` half a page (a channel that
-binds `ctrl-d` itself keeps its own action), `pageup`/`pagedown` scroll the
+around at the first and last row), `ctrl-d`/`ctrl-u` half a page (channels
+must not bind them), `pageup`/`pagedown` scroll the
 preview by half its height (as in tv and tv-fzf) and `shift-up`/`shift-down`
 by a line (as in tv-fzf); without a preview the page keys move 10 rows, and a
 markdown preview ignores them (it scrolls with the wheel only), enter or a click to run the enter action, `esc`

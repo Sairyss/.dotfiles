@@ -38,8 +38,9 @@
 #   --reuse    jump to a terminal of the focused space that runs the same program in the same directory instead
 #              of starting another (looser than herdr-run: the arguments are not compared). A focused terminal
 #              on a connected machine: that machine's terminals, asked of it
-#   --edit FILE [--line N]  open FILE in a running nvim (:drop) and go there; else a new tab with nvim [+N] FILE in
-#              the file's git root. $HERDR_RUN_NVIM replaces nvim. An nvim is found by its socket, named after
+#   --edit FILE [--line N]  open FILE in a running nvim (:drop) and go there; else nvim [+N] FILE in the file's
+#              git root: a new tab of the focused space when it has a terminal in that root, else --workspace's
+#              rules (the space open there, or a new one). $HERDR_RUN_NVIM replaces nvim. An nvim is found by its socket, named after
 #              its terminal (~/.config/nvim/lua/plugins/herdr/server.lua defines the name); one whose directory contains
 #              the file wins in any space, an nvim elsewhere only counts in the focused space
 #
@@ -836,7 +837,18 @@ elif [[ -n $edit_file ]]; then
     if [[ -n $dry ]]; then echo "nvim --server $best_sock --remote-expr \"$expr\""; exit 0; fi
     if "$nvim" --server "$best_sock" --remote-expr "$expr" >/dev/null 2>&1; then exit 0; fi
   fi
-  [[ -z $dry ]] || echo "edit: no nvim to reuse: new tab in $opt_cwd"
+  # No nvim to reuse. A space with a terminal inside the file's project gets a new tab; when the focused one has none
+  # the file belongs to another project: go to the space open in its root, or open one (--workspace's rules)
+  own=
+  for i in "${!T_ID[@]}"; do
+    [[ ${T_SPACE[i]} == "$f_space" && ${T_REMOTE[i]} == 0 ]] || continue
+    [[ ${T_CWD[i]} == "$opt_cwd" || ${T_CWD[i]} == "$opt_cwd"/* ]] && { own=1; break; }
+  done
+  [[ -n $own ]] || mode=workspace
+  if [[ -n $dry ]]; then
+    if [[ -n $own ]]; then echo "edit: no nvim to reuse: new tab in this space for $opt_cwd"
+    else echo "edit: no nvim to reuse: $mode for $opt_cwd"; fi
+  fi
 fi
 
 # --reuse: the same program in the same directory already runs in the focused space (a terminal of the target)

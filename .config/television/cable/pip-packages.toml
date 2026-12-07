@@ -13,8 +13,8 @@ command = "pip show '{}'"
 layout = "portrait"
 
 [keybindings]
-ctrl-u = "actions:upgrade"
-ctrl-d = "actions:uninstall"
+alt-u = "actions:upgrade"
+ctrl-x = "actions:uninstall"
 
 [actions.upgrade]
 description = "Upgrade the selected package"

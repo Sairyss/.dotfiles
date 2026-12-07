@@ -135,7 +135,7 @@ ctrl-j = "select_next_entry"
 up = "select_prev_entry"
 ctrl-p = "select_prev_entry"
 ctrl-k = "select_prev_entry"
-# like neovim: several rows at once (a channel that binds ctrl-d itself keeps its own action)
+# like neovim: several rows at once (channels must not bind ctrl-d/ctrl-u: see README, "Keys")
 ctrl-d = "select_next_page"
 ctrl-u = "select_prev_page"
 

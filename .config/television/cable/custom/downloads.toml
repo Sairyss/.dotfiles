@@ -1,6 +1,6 @@
 [metadata]
 name = "downloads"
-description = "Browse recent files of the Downloads folder; open, copy or paste a path, or hand it to an agent (ctrl-d: trash, ctrl-m: move here)"
+description = "Browse recent files of the Downloads folder; open, copy or paste a path, or hand it to an agent (ctrl-x: trash, ctrl-m: move here)"
 requirements = ["fd", "bat"]
 
 [source]
@@ -33,7 +33,7 @@ badges = [{ text = "{split:\\t:2}", color = "{split:\\t:2}", format = "short" }]
 command = "${TELEVISION_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/television}/scripts/file-actions preview '{split:\\t:0}' ''"
 
 [ui.preview_panel]
-footer = "^d: trash  ^m: move here  enter: open  ^e: open in nvim  ^y: copy path  ⌥y: copy name  ^o: paste in terminal  ^l: paste to agent"
+footer = "^x: trash  ^m: move here  enter: open  ^e: open in nvim  ^y: copy path  ⌥y: copy name  ^o: paste in terminal  ^l: paste to agent"
 
 [keybindings]
 enter = "actions:open"
@@ -42,7 +42,7 @@ ctrl-y = "actions:copy"
 alt-y = "actions:name"
 ctrl-o = "actions:paste"
 ctrl-l = "actions:agent"
-ctrl-d = "actions:delete"
+ctrl-x = "actions:delete"
 ctrl-m = "actions:move"
 
 [actions.open]

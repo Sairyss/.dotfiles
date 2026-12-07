@@ -638,7 +638,7 @@ def build(path, c, query, extra, state):
         fzf.append("--tiebreak=index")
     if query:
         fzf += ["--query", query]
-    # ctrl-d/ctrl-u (PAGE_KEYS) first, so a channel's own ctrl-d (delete) bound below wins
+    # ctrl-d/ctrl-u (PAGE_KEYS) first; channels must not bind them (a channel's own key would still win)
     binds = list(PAGE_KEYS[:2])
     if live:
         # the query is the command's, not a filter: fzf only lists, and the cursor goes back to the best match

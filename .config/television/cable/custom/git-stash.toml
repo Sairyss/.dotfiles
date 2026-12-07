@@ -25,12 +25,12 @@ command = "git stash show -p --color=always '{split:\\t:0}'"
 layout = "portrait"
 [ui.preview_panel]
 header = "{split:\\t:0}  {split:\\t:4}"
-footer = "enter: apply  ^p: pop (apply and remove)  ^d: drop"
+footer = "enter: apply  ^p: pop (apply and remove)  ^x: drop"
 
 [keybindings]
 enter = "actions:apply"
 ctrl-p = "actions:pop"
-ctrl-d = "actions:drop"
+ctrl-x = "actions:drop"
 
 [actions.apply]
 description = "Apply the selected stash"
