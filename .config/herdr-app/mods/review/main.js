@@ -1,6 +1,6 @@
 // Review: comments on terminal text, collected and sent to an agent.
 //
-//   copy mode (mods/copy-mode)  --capture-->  review  --paste (paste.py) or send (hc send)-->  agent
+//   copy mode (mods/copy-mode)  --capture-->  review  --paste or send (both paste.py)-->  agent
 //
 // Copy mode's `c` publishes a capture (the contract is "Capture API" in mods/copy-mode/main.js) and shows
 // the layout block "review" (in the right panel). This mod holds the one panel (the block, props.block) and the dialog that asks
@@ -448,9 +448,6 @@ export default class Review extends View {
     if (target.status === "blocked") {
       return notify({ title: "Agent is waiting for you", body: `${agentLabel(target)} needs an answer first. Nothing was sent.`, level: "warning", timeout: 5000 });
     }
-    if (mode === "paste" && target.address.includes("/")) {
-      return notify({ title: "Can't paste there", body: "Pasting works for agents on this computer. Use Send for that one.", level: "warning", timeout: 5000 });
-    }
     this.sending = mode;
     cx.notify();
     try {
@@ -458,9 +455,16 @@ export default class Review extends View {
       if (mode === "paste") await this.paste(target.address, text);
       else {
         if (utf8Length(text) > 100000) throw new Error("the message is over 100 KB: send fewer comments at a time");
-        // A person's unfinished draft makes `hc send` wait: stop waiting after a while (the draft is left alone).
-        const r = await Promise.race([hc(["send", target.address, text]), new Promise((_, no) => cx.timer.after(60000, () => no(new Error("the agent's prompt has an unfinished draft (the message may still be sent once it is cleared); clear it or use Paste to chat"))))]);
-        if (r.code !== 0) throw new Error(r.stderr.trim() || `hc send exited with ${r.code}`);
+        // Like a paste, then Enter: `hc send` waits for ~3 s of quiet in the terminal, which an agent that keeps redrawing
+        // (or one on another machine) rarely gives. Only when the attach can't be made (exit 1: nothing was typed) it
+        // falls back to `hc send`, which also waits while a person's unfinished draft is in the prompt: stop waiting after
+        // a while (the draft is left alone).
+        try { await this.paste(target.address, text, true); }
+        catch (err) {
+          if (err.code !== 1) throw err;
+          const r = await Promise.race([hc(["send", target.address, text]), new Promise((_, no) => cx.timer.after(60000, () => no(new Error("the agent's prompt has an unfinished draft (the message may still be sent once it is cleared); clear it or use Paste to chat"))))]);
+          if (r.code !== 0) throw new Error(r.stderr.trim() || `hc send exited with ${r.code}`);
+        }
       }
       setShared(K.archive, [{ id: newId(), at: Date.now(), space: curSpace(), mode, target: target.address, items: list }, ...(shared(K.archive) ?? [])].slice(0, ARCHIVE_KEEP));
       const at = Date.now();
@@ -480,15 +484,16 @@ export default class Review extends View {
     }
   }
 
-  // The text goes through a file (any length, nothing on a command line) to paste.py, which deletes it.
-  async paste(terminal, text) {
+  // The text goes through a file (any length, nothing on a command line) to paste.py, which deletes it. submit: Enter too.
+  // A failure has `code` (paste.py's exit code: 1 means nothing was typed; 4 part of it may have been; 5 not submitted).
+  async paste(terminal, text, submit = false) {
     const file = `${appHome()}/data/review-paste-${newId()}.txt`;
     await writeTextFile(file, text, null);
     // paste.py deletes the file itself; if it never ran, the comments must not stay on disk
-    const r = await exec("python3", ["-I", `${appHome()}/mods/review/paste.py`, terminal, file], { timeout: 20000 })
+    const r = await exec("python3", ["-I", `${appHome()}/mods/review/paste.py`, ...(submit ? ["--submit"] : []), terminal, file], { timeout: terminal.includes("/") ? 70000 : 30000 })
       .catch(async (err) => { await exec("rm", ["-f", file]).catch(() => {}); throw err; });
     if (r.code !== 0) await exec("rm", ["-f", file]).catch(() => {});
-    if (r.code !== 0) throw new Error(r.stderr.trim() || "the agent's prompt did not take the paste");
+    if (r.code !== 0) throw Object.assign(new Error(r.stderr.trim() || "the agent's prompt did not take the paste"), { code: r.code });
   }
 
   copy(cx) {

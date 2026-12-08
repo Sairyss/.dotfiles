@@ -1,17 +1,26 @@
 """Paste text into a terminal like a person pasting it, without pressing Enter.
-Usage: paste.py TERMINAL TEXTFILE [HC]   (TEXTFILE is read and then deleted; HC defaults to $HC_BIN, else hc)
+Usage: paste.py [--submit] TERMINAL TEXTFILE [HC]
+(TEXTFILE is read and then deleted; HC defaults to $HC_BIN, else hc)
+--submit presses Enter after the paste (a send); without it the text waits in the prompt as a draft.
 
-`hc send` always presses Enter and `hc keys` types key names, so a draft for an agent's prompt goes in through a
+`hc send` always presses Enter and `hc keys` types key names (and both wait for ~3 s of quiet in the terminal, which
+an agent that keeps redrawing never gives: a send then hangs), so a draft for an agent's prompt goes in through a
 short `hc attach` under a pty: the program sees a bracketed paste (ESC[200~ text ESC[201~), which agents take as
 one block (newlines included) and leave in the prompt for you to read, edit and submit.
 The attach handshake is the one bin/herdr-app-run uses to type commands (it asks for colours, the cell size and
-device attributes first, so those are answered at once). Needs python 3, hc. Local terminals only.
-Exit: 0 pasted; 2 the text file is unreadable or empty; 3 a terminal on another machine; 1 anything else (nothing
-was pasted unless it exits 0)."""
+device attributes first, so those are answered at once). Needs python 3, hc. A terminal of a connected machine
+("machine/t7") works the same through its attach, only with longer waits for the round trips.
+Exit: 0 pasted (and submitted with --submit); 2 the text file is unreadable or empty; 1 failed before anything was
+typed (safe to try another way); 4 failed while typing (part of the text may be in the prompt); 5 pasted but Enter
+could not be pressed (the text waits as a draft)."""
 import fcntl, json, os, pty, select, struct, subprocess, sys, termios, time
 
-term, path = sys.argv[1], sys.argv[2]
-hc = sys.argv[3] if len(sys.argv) > 3 else os.environ.get("HC_BIN", "hc")
+submit = "--submit" in sys.argv[1:]
+args = [a for a in sys.argv[1:] if a != "--submit"]
+term, path = args[0], args[1]
+hc = args[2] if len(args) > 2 else os.environ.get("HC_BIN", "hc")
+remote = "/" in term
+slow = 3 if remote else 1  # a machine answers over ssh: every wait below is longer
 
 try:
     with open(path, encoding="utf-8") as f:
@@ -27,10 +36,8 @@ finally:
 text = "".join(c for c in text.replace("\r\n", "\n").replace("\r", "\n") if c in "\n\t" or ord(c) >= 32)
 if not text.strip():
     sys.exit(2)
-if "/" in term:
-    sys.exit(3)
 
-g = json.loads(subprocess.run([hc, "get", term, "--json"], capture_output=True, text=True, timeout=5).stdout)
+g = json.loads(subprocess.run([hc, "get", term, "--json"], capture_output=True, text=True, timeout=5 * slow).stdout)
 pid, fd = pty.fork()
 if pid == 0:
     # the terminal's own size, so attaching resizes nothing
@@ -70,29 +77,39 @@ def wait(sec, until_da1=False):
 
 code = 1
 try:
-    r = wait(1.0, True)  # the queries; a version that asks none just costs this second
+    r = wait(1.0 * slow, True)  # the queries; a version that asks none just costs this second
     if r == "end":
         sys.exit(1)
     # the first paint: the attach is up (also when it asked no queries, else the paste could go out too early)
-    if r == "da1" and wait(2) != "data":
+    if r == "da1" and wait(2 * slow) != "data":
         sys.exit(1)
-    if r == "" and wait(2) not in ("data", "da1"):
+    if r == "" and wait(2 * slow) not in ("data", "da1"):
         sys.exit(1)
     data = b"\x1b[200~" + text.encode() + b"\x1b[201~"
     view = memoryview(data)
+    code = 4  # from the first write on, a failure may have left part of the text in the prompt
     while view:  # the pty takes a few KB at a time
         select.select([], [fd], [], 2)
         view = view[os.write(fd, view):]
     code = 0
-    try:  # pasted: from here on any error still exits 0
+    try:  # pasted: from here on any error still exits 0 (5: Enter failed)
         # let the program take and draw it: until the attach is quiet for 0.25 s (at most 3 s), then detach
-        deadline = time.time() + 3
-        while time.time() < deadline and wait(0.25) == "data":
-            pass
+        def settle():
+            deadline = time.time() + 3 * slow
+            while time.time() < deadline and wait(0.25 * slow) == "data":
+                pass
+        settle()
+        if submit:  # Enter, once the program has the paste (it would read it as part of the paste otherwise)
+            code = 5
+            os.write(fd, b"\r")
+            code = 0
+            settle()
         os.write(fd, b"\x1c")  # ctrl+\ detaches
-        wait(0.3)
+        wait(0.3 * slow)
     except Exception:
         pass
+except Exception:
+    pass  # exits with the code as it stands
 finally:
     # bounded: ask it to end, then insist; never wait for ever
     gone = False

@@ -85,11 +85,11 @@ const nextKind = (id) => KINDS[KINDS.findIndex((k) => k.id === id) + 1]?.id ?? (
 const STATUS_WORD = { working: "working", blocked: "needs input", done: "done", idle: "idle" };
 
 // Pastes text into an agent's prompt, nothing submitted: through a file (any length, nothing on a command line) to
-// mods/review/paste.py, which deletes it (a bracketed paste, so the agent keeps it as a draft). This computer only.
+// mods/review/paste.py, which deletes it (a bracketed paste, so the agent keeps it as a draft). Also on other machines.
 async function pasteInto(terminal, text) {
   const file = `${appHome()}/data/annotate-handoff-${newId()}.txt`;
   await writeTextFile(file, text, null);
-  const r = await exec("python3", ["-I", `${appHome()}/mods/review/paste.py`, terminal, file], { timeout: 20000 })
+  const r = await exec("python3", ["-I", `${appHome()}/mods/review/paste.py`, terminal, file], { timeout: terminal.includes("/") ? 70000 : 30000 })
     .catch(async (err) => { await exec("rm", ["-f", file]).catch(() => {}); throw err; });
   if (r.code !== 0) await exec("rm", ["-f", file]).catch(() => {});
   if (r.code !== 0) throw new Error(r.stderr.trim() || "the agent's prompt did not take the paste");
@@ -619,8 +619,8 @@ export default class Annotate extends View {
   // ---- P / E: all the comments of Review, to the agent shown ---------------------------------------------------------
   // Review (mods/review) owns the comments and the message (its quotes, context lines, archive and Undo); this only picks
   // the agent and asks it to deliver: it makes the agent shown the one Review delivers to ("review.target", the one you
-  // choose in its panel, which stays so) and runs its command (review.paste: into the prompt, nothing submitted, this
-  // computer only; review.send: typed and submitted, also on other machines). Review's panel must be alive (show it once
+  // choose in its panel, which stays so) and runs its command (review.paste: into the prompt, nothing submitted;
+  // review.send: typed and submitted; both also on other machines). Review's panel must be alive (show it once
   // after a start, ctrl-g P); when the comments are still there a moment later, it was not.
   // The comments of the shown space, as Review lists them (its isMine: no space, or this one).
   reviewCount() { const sp = spaces().find((x) => x.active)?.id ?? null; return (shared("review.items") ?? []).filter((i) => !i.space || i.space === sp).length; }
@@ -629,10 +629,6 @@ export default class Annotate extends View {
     const address = this.address, count = this.reviewCount();
     if (this.busyBox() || !address) return true;
     if (!count) { notify({ title: "No comments", body: "Review has no comments to deliver.", level: "info", timeout: 3000 }); return true; }
-    if (mode === "paste" && address.includes("/")) {
-      notify({ title: "Can't paste there", body: "Pasting works for agents on this computer. Use E (send) for that one.", level: "warning", timeout: 5000 });
-      return true;
-    }
     if (this.isBlocked()) { notify({ title: "Agent is waiting for you", body: "It needs an answer first. Nothing was sent.", level: "warning", timeout: 5000 }); return true; }
     setShared("review.target", address);
     run(mode === "paste" ? "review.paste" : "review.send");
@@ -2782,7 +2778,7 @@ export default class Annotate extends View {
   // The text (the selection or the part under the cursor, else the whole answer; plus your comments on the answer) is
   // pasted into the other agent's prompt, nothing submitted: you read it, edit it, press Enter (the way mods/review
   // pastes, with its paste.py). With no other agent in the space a new Claude starts in a new tab (as `prefix i`);
-  // with others a list asks which one. Agents on other machines are not offered: pasting works on this computer only.
+  // with others a list asks which one. Agents on other machines are offered too (paste.py attaches to them as well).
 
   handoffBody() {
     const inn = this.inner();
@@ -2804,9 +2800,9 @@ export default class Annotate extends View {
     if (this.handoff || this.comp || !this.current()) return true;
     const mine = agents().find((a) => a.address === this.address);
     const space = mine?.space ?? spaces().find((sp) => sp.active)?.id;
-    const targets = agents().filter((a) => a.address !== this.address && a.space === space && !a.address.includes("/"));
+    const targets = agents().filter((a) => a.address !== this.address && a.space === space);
     const canStart = !this.address.includes("/");
-    if (!targets.length && !canStart) { notify({ title: "Handoff", body: "No agent on this computer in this space to hand off to.", level: "warning", timeout: 4000 }); return true; }
+    if (!targets.length && !canStart) { notify({ title: "Handoff", body: "No other agent in this space to hand off to.", level: "warning", timeout: 4000 }); return true; }
     this.handoff = { targets, canStart, sel: 0, busy: null, note: new TextEditor({ multiline: true }) };
     cx.notify();
     return true;

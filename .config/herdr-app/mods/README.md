@@ -525,9 +525,15 @@ links under the cards):
   read it, add to it and send it yourself. Use it for agents that are running; a
   program that never asked for bracketed paste would run each line. It goes
   through `paste.py`, a short `hc attach` that pastes like a person (`hc` has no
-  paste-only command), so it works for agents on this computer only. Nothing
-  touches the clipboard.
-- **Send** (`ctrl-g E`): the same message, typed and submitted with `hc send`.
+  paste-only command), so it works for agents on other machines too (their
+  attach takes a little longer). Nothing touches the clipboard.
+- **Send** (`ctrl-g E`): the same message, pasted the same way and then Enter.
+  `hc send` is not used for it any more: it waits for about 3 seconds of
+  quiet in the terminal, which an agent that keeps redrawing rarely gives, so a
+  send hung. Only when the attach can't be made does it fall back to `hc send`
+  (which also waits while a draft is in the prompt, up to a minute). Sent this
+  way, text already in the prompt is not set aside: it goes out with the
+  message.
 
 The message has every comment with its quote (in a fence the text can't close,
 without the indent the lines share), or for neovim the file and lines. The
@@ -568,8 +574,7 @@ lost. Works for a neovim running in the app on this computer. The code in the
 card is the buffer as it was when you commented; the agent reads the file as it
 is on disk. The panel's language comes from the file's extension.
 
-Not done: paste to agents on other machines; going to a file in a neovim on
-another machine.
+Not done: going to a file in a neovim on another machine.
 
 ## Annotate (`mods/annotate/`)
 
@@ -717,8 +722,8 @@ reporting the focus while the popup is open (`focused()`); `FOLLOW_MS` in
 `main.js` is the check interval.
 
 `P` pastes all of Review's comments into the agent shown (into its prompt,
-nothing submitted, agents on this computer only) and `E` sends them (typed and
-submitted, also for agents on other machines); the footer shows both buttons
+nothing submitted) and `E` sends them (pasted and submitted), both also for
+agents on other machines; the footer shows both buttons
 (`P` with the count) when there are comments. The annotate mod does not build
 the message: it makes the agent shown the one Review delivers to (the same
 `review.target` as choosing it in Review's panel, which then stays chosen) and
@@ -796,9 +801,10 @@ that Claude Code names `group:skill` may need that full name.
 A box at the bottom is a chat with the agent: `i` (or a click) starts typing,
 `Enter` sends what you typed as a prompt, `Shift-Enter` is a new line and `Esc`
 leaves the box (the text stays; the next `Esc` closes the popup). It sends with
-`hc send`, typed and submitted like the Review panel's "Send", so it works for
-agents on other machines too, and the turn it starts shows at once as the live
-card (the polls are quick for 15 seconds after a send). While the agent works,
+`hc send` (the Review panel's "Send" pastes through `paste.py` instead, as
+`hc send` can hang), so it works for agents on other machines too, and the
+turn it starts shows at once as the live card (the polls are quick for 15
+seconds after a send). While the agent works,
 `Enter` queues the message instead: a "QUEUED" card under the answers lists the
 waiting messages, `Up` in the empty box takes the last one back into the box to
 edit (`Enter` queues it again), and when the agent has been idle for about a
@@ -865,8 +871,8 @@ edit it, press Enter), the way Review pastes (`mods/review/paste.py`), and you
 land in that agent's tab. "New agent" starts a Claude (`claude
 --permission-mode auto`, as `prefix i`) in a new tab through `herdr-app-run
 --from <terminal> --tab --background`, and the text is pasted once it shows up
-as an agent. Agents that need an answer are refused, and agents on other
-machines are not listed (pasting works on this computer only).
+as an agent (always on this computer). Agents that need an answer are refused.
+Agents on other machines are listed too.
 
 `/` searches the answers in view (all of the chat's, or the one answer): type,
 `Enter` moves the cursor to the first block with the text and lights every
