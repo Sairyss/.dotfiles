@@ -19,7 +19,9 @@
 // orange, commits green, and the tree opens to them (follow); an @path in a prompt selects that file.
 // Neovim: the tree selects the file of the nvim you are in (its terminal's nvim.file label, published by the nvim
 // config, see nvim/lua/plugins/herdr/app-labels.lua), else of an nvim in the shown tab, opening its folders. It
-// moves when that file (or the nvim) changes (seen as soon as the app reports the label), so the tree stays free to browse in between.
+// moves when that file (or the nvim) changes (seen as soon as the app reports the label), so the tree stays free
+// to browse in between. For a folder on a connected machine it follows that machine's nvims, and Enter hands the
+// file to one of them.
 // Focus: `prefix e` (mods/prefix) gives the tree the keyboard; Esc (with nothing to clear) gives it back to the
 // terminal that had it, like the review panel does.
 // config.json (next to this file, read at start): { "highlights": true | false, "colors": { ... } }.
@@ -33,7 +35,7 @@ import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list, VirtualLi
 import { spaces, panes, agents, terminals, focused, exec, nextCommand, readTextFile, watchFolder, settings, appHome, notify, run, home, shared, openOverlay, window as appWindow } from "herdr";
 import { panelTheme as theme } from "./shared-theme.js";
 import { appRun } from "./shared-run.js";
-import { dirOf, baseName as baseOf } from "./shared-util.js";
+import { dirOf, baseName as baseOf, qualify } from "./shared-util.js";
 import { PANEL_HEAD as HEAD, tone } from "./shared-theme.js";
 
 const NAME = "file-tree";
@@ -533,14 +535,12 @@ export default class FileTree extends View {
 
   // ── opening in neovim ────────────────────────────────────────────────────────────────
   // herdr-app-run --edit: a running nvim whose directory contains the file (any space), else one of this space,
-  // else a new tab with nvim in the file's git root. A folder on another machine has no such nvim to find (the
-  // file has to exist here), so there it is a new nvim in that folder on that machine.
+  // else a new tab with nvim in the file's git root. For a folder on a connected machine HERDR_MACHINE makes it ask
+  // that machine's nvims (their sockets, see "herdr-run on connected machines" in the README) the same way.
   edit(rel) {
     const abs = join(this.root, rel), from = this.terminal ?? "";
-    const args = this.on
-      ? ["--from", from, "--work-dir", dirOf(abs) || "/", "--", "nvim", abs]
-      : ["--from", from, "--edit", abs];
-    appRun(args, { env: this.on ? { HERDR_MACHINE: this.on } : {}, failTitle: "Could not open the file in nvim" });
+    const env = this.on ? { HERDR_MACHINE: this.on } : {};
+    appRun(["--from", from, "--edit", abs], { env, failTitle: "Could not open the file in nvim" });
   }
 
   // Types "@path " into the agent of the shown tab through the clipboard (hc send would press Enter), then
@@ -561,9 +561,12 @@ export default class FileTree extends View {
 
   // ── neovim's current file ────────────────────────────────────────────────────────────
   followNvim(cx) {
-    if (this.on || !this.root || this.hits || this.typing) return;
-    const f = focused(), all = terminals().filter((t) => t.labels?.nvim && t.state === "live" && !t.address.includes("/"));
-    const nvim = all.find((t) => t.address === f?.terminal) ?? all.find((t) => f?.tab && t.labels["herdr.tab"] === f.tab);
+    if (!this.root || this.hits || this.typing) return;
+    // The nvims of the machine shown (this computer: addresses without a machine); their labels and file are
+    // that machine's, like the root.
+    const mine = (t) => (this.on ? t.address.startsWith(`${this.on}/`) : !t.address.includes("/"));
+    const f = focused(), all = terminals().filter((t) => t.labels?.nvim && t.state === "live" && mine(t));
+    const nvim = all.find((t) => t.address === f?.terminal) ?? all.find((t) => f?.tab && qualify(t.address, t.labels["herdr.tab"]) === f.tab);
     const file = nvim?.labels["nvim.file"];
     if (!nvim || !file) return;
     const key = `${nvim.address}|${file}`;
